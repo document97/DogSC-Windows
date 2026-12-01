@@ -1,0 +1,211 @@
+#pragma once
+#include "editor/AppPreferences.h"
+#include <QNetworkAccessManager>
+#include <QUrl>
+#include <QVariantList>
+#include <functional>
+namespace dogsc {
+// Windows privacy switches for one capability ("webcam" or "microphone"):
+// the device-wide switch, the user's switch and the desktop-apps switch.
+struct CapabilityConsent {
+    QString machine, user, desktopApps; // "Allow", "Deny" or empty
+};
+// "granted", or "missing" with 系统限制 / 未授权.
+QVariantMap permissionStatus(const CapabilityConsent &);
+CapabilityConsent readCapabilityConsent(const QString &capability);
+
+// Backing for the settings window: every control reads and writes the same
+// stored keys as the original, so recorder and editor observe the change.
+class AppSettingsController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString section READ section WRITE setSection NOTIFY sectionChanged)
+    Q_PROPERTY(QString projectsFolder READ projectsFolder NOTIFY changed)
+    Q_PROPERTY(QString exportFolder READ exportFolder NOTIFY changed)
+    Q_PROPERTY(QString fileLocationError READ fileLocationError NOTIFY changed)
+    Q_PROPERTY(bool soundEnabled READ soundEnabled WRITE setSoundEnabled NOTIFY changed)
+    Q_PROPERTY(bool singleInstanceEnabled READ singleInstanceEnabled WRITE setSingleInstanceEnabled NOTIFY changed)
+    Q_PROPERTY(QString aiApiBaseUrl READ aiApiBaseUrl WRITE setAiApiBaseUrl NOTIFY changed)
+    Q_PROPERTY(QString aiApiKey READ aiApiKey WRITE setAiApiKey NOTIFY changed)
+    Q_PROPERTY(QString aiModel READ aiModel WRITE setAiModel NOTIFY changed)
+    Q_PROPERTY(QString aiProvider READ aiProvider WRITE setAiProvider NOTIFY changed)
+    Q_PROPERTY(QString aiCustomCliCommand READ aiCustomCliCommand WRITE setAiCustomCliCommand NOTIFY changed)
+    Q_PROPERTY(bool agentBridgeEnabled READ agentBridgeEnabled WRITE setAgentBridgeEnabled NOTIFY changed)
+    Q_PROPERTY(QString agentBridgeDiscoveryPath READ agentBridgeDiscoveryPath CONSTANT)
+    Q_PROPERTY(QString appearance READ appearance WRITE setAppearance NOTIFY changed)
+    Q_PROPERTY(QString previewMode READ previewMode WRITE setPreviewMode NOTIFY changed)
+    Q_PROPERTY(QString defaultExportCodec READ defaultExportCodec WRITE setDefaultExportCodec NOTIFY changed)
+    Q_PROPERTY(QString defaultExportQuality READ defaultExportQuality WRITE setDefaultExportQuality NOTIFY changed)
+    Q_PROPERTY(QString cameraShape READ cameraShape WRITE setCameraShape NOTIFY changed)
+    Q_PROPERTY(bool recordsSystemAudio READ recordsSystemAudio WRITE setRecordsSystemAudio NOTIFY changed)
+    Q_PROPERTY(bool recordsMicrophone READ recordsMicrophone WRITE setRecordsMicrophone NOTIFY changed)
+    Q_PROPERTY(QString microphoneName READ microphoneName NOTIFY changed)
+    Q_PROPERTY(bool didResetWindowState READ didResetWindowState NOTIFY changed)
+    Q_PROPERTY(QVariantList permissions READ permissions NOTIFY permissionsChanged)
+    Q_PROPERTY(bool requiredPermissionsReady READ requiredPermissionsReady NOTIFY permissionsChanged)
+    Q_PROPERTY(QUrl desktopPicture READ desktopPicture NOTIFY desktopPictureChanged)
+    Q_PROPERTY(QString versionDescription READ versionDescription CONSTANT)
+    Q_PROPERTY(bool isFormalRelease READ isFormalRelease CONSTANT)
+    Q_PROPERTY(QString updateAvailability READ updateAvailability NOTIFY updateChanged)
+    Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY changed)
+    Q_PROPERTY(bool checkingUpdates READ checkingUpdates NOTIFY updateChanged)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY updateChanged)
+    Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
+    Q_PROPERTY(QString updateReleaseNotes READ updateReleaseNotes NOTIFY updateChanged)
+    Q_PROPERTY(QString updateDownloadUrl READ updateDownloadUrl NOTIFY updateChanged)
+    Q_PROPERTY(QString updateStatusText READ updateStatusText NOTIFY updateChanged)
+    Q_PROPERTY(bool guideAvailable READ guideAvailable NOTIFY changed)
+  public:
+    using ConsentReader = std::function<CapabilityConsent(const QString &)>;
+    using UpdateFetcher = std::function<void(std::function<void(QByteArray, QString)>)>;
+    AppSettingsController(AppPreferences *, QObject *parent = nullptr);
+    // Tests replace the system services; the defaults use Windows.
+    ConsentReader consentReader = readCapabilityConsent;
+    UpdateFetcher updateFetcher;
+    std::function<void()> soundPlayer;
+    std::function<void(const QString &)> revealer, privacyOpener;
+    static int compareSemver(const QString &a, const QString &b);
+
+    QString section() const {
+        return m_section;
+    }
+    void setSection(const QString &);
+    QString projectsFolder() const {
+        return m_preferences->savedProjectsFolder();
+    }
+    QString exportFolder() const {
+        return m_preferences->exportDirectory();
+    }
+    QString fileLocationError() const {
+        return m_fileLocationError;
+    }
+    bool soundEnabled() const {
+        return m_preferences->exportCompletionSoundEnabled();
+    }
+    void setSoundEnabled(bool);
+    bool singleInstanceEnabled() const {
+        return m_preferences->singleInstanceEnabled();
+    }
+    void setSingleInstanceEnabled(bool);
+    QString aiApiBaseUrl() const {
+        return m_preferences->aiApiBaseUrl();
+    }
+    void setAiApiBaseUrl(const QString &);
+    QString aiApiKey() const {
+        return m_preferences->aiApiKey();
+    }
+    void setAiApiKey(const QString &);
+    QString aiModel() const {
+        return m_preferences->aiModel();
+    }
+    void setAiModel(const QString &);
+    QString aiProvider() const {
+        return m_preferences->aiProvider();
+    }
+    void setAiProvider(const QString &);
+    QString aiCustomCliCommand() const {
+        return m_preferences->aiCustomCliCommand();
+    }
+    void setAiCustomCliCommand(const QString &);
+    bool agentBridgeEnabled() const {
+        return m_preferences->agentBridgeEnabled();
+    }
+    void setAgentBridgeEnabled(bool);
+    QString agentBridgeDiscoveryPath() const;
+    QString appearance() const;
+    void setAppearance(const QString &);
+    QString previewMode() const;
+    void setPreviewMode(const QString &);
+    QString defaultExportCodec() const;
+    void setDefaultExportCodec(const QString &);
+    QString defaultExportQuality() const;
+    void setDefaultExportQuality(const QString &);
+    QString cameraShape() const;
+    void setCameraShape(const QString &);
+    bool recordsSystemAudio() const {
+        return m_preferences->defaultSystemAudioEnabled();
+    }
+    void setRecordsSystemAudio(bool);
+    bool recordsMicrophone() const {
+        return m_preferences->defaultMicrophoneEnabled();
+    }
+    void setRecordsMicrophone(bool);
+    QString microphoneName() const;
+    bool didResetWindowState() const {
+        return m_didResetWindowState;
+    }
+    QVariantList permissions() const {
+        return m_permissions;
+    }
+    bool requiredPermissionsReady() const;
+    QUrl desktopPicture() const {
+        return m_desktopPicture;
+    }
+    QString versionDescription() const;
+    bool isFormalRelease() const {
+        return true;
+    }
+    QString updateAvailability() const;
+    bool autoCheckUpdates() const {
+        return m_preferences->autoCheckUpdatesEnabled();
+    }
+    void setAutoCheckUpdates(bool);
+    bool checkingUpdates() const {
+        return m_checkingUpdates;
+    }
+    bool updateAvailable() const {
+        return m_updateAvailable;
+    }
+    QString latestVersion() const {
+        return m_latestVersion;
+    }
+    QString updateReleaseNotes() const {
+        return m_updateReleaseNotes;
+    }
+    QString updateDownloadUrl() const {
+        return m_updateDownloadUrl;
+    }
+    QString updateStatusText() const {
+        return m_updateStatusText;
+    }
+    bool guideAvailable() const {
+        return m_guideAvailable;
+    }
+    void setGuideAvailable(bool);
+
+    Q_INVOKABLE void chooseProjectsFolder(const QUrl &);
+    Q_INVOKABLE void chooseExportFolder(const QUrl &);
+    Q_INVOKABLE void reveal(const QString &path);
+    Q_INVOKABLE void playSampleSound();
+    Q_INVOKABLE void resetEditorWindowState();
+    Q_INVOKABLE void openPrivacySettings(const QString &pane);
+    Q_INVOKABLE void refreshPermissions();
+    Q_INVOKABLE void refreshDesktopPicture();
+    Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void openUpdateDownload();
+    Q_INVOKABLE void requestFirstLaunchGuide() {
+        emit firstLaunchGuideRequested();
+    }
+    // The export-completion chime, shared with the export flow.
+    static void playExportCompletionSound();
+  signals:
+    void changed();
+    void sectionChanged();
+    void permissionsChanged();
+    void desktopPictureChanged();
+    void updateChanged();
+    void firstLaunchGuideRequested();
+
+  private:
+    void handleUpdatePayload(const QByteArray &payload, const QString &error);
+
+    AppPreferences *m_preferences;
+    QNetworkAccessManager m_nam;
+    QString m_section = QStringLiteral("general");
+    QString m_fileLocationError;
+    bool m_didResetWindowState = false, m_guideAvailable = false;
+    bool m_checkingUpdates = false, m_updateAvailable = false;
+    QString m_latestVersion, m_updateReleaseNotes, m_updateDownloadUrl, m_updateStatusText;
+    QVariantList m_permissions;
+    QUrl m_desktopPicture;
+};
+} // namespace dogsc

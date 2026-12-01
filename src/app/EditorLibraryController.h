@@ -1,0 +1,80 @@
+// Media Library & Multi-Recording Timeline controller (Batch C).
+// Ports DogSCApp/EditorLibraryPanel.swift and RecorderCore/RecordingSourceEditing.swift.
+// Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
+#pragma once
+#include "editor/EditorMediaSession.h"
+#include "editor/EditorPlaybackController.h"
+#include "editor/EditorStore.h"
+#include "storage/ProjectMediaExchange.h"
+#include <QObject>
+#include <QPointer>
+#include <QUrl>
+#include <QVariantList>
+#include <functional>
+
+namespace dogsc {
+class EditorTimelineController;
+
+class EditorLibraryController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool panelVisible READ panelVisible WRITE setPanelVisible NOTIFY stateChanged)
+    Q_PROPERTY(bool isImporting READ isImporting NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList recordingSources READ recordingSources NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList mediaAssets READ mediaAssets NOTIFY libraryChanged)
+    Q_PROPERTY(int recordingSourceCount READ recordingSourceCount NOTIFY libraryChanged)
+    Q_PROPERTY(int mediaAssetCount READ mediaAssetCount NOTIFY libraryChanged)
+
+  public:
+    using VideoDurationProber = std::function<std::optional<double>(const QString &)>;
+    using MediaProber = std::function<ProjectMediaExchange::ProbedLibraryMedia(const QString &)>;
+
+    explicit EditorLibraryController(QObject *parent = nullptr);
+
+    void setProbers(VideoDurationProber videoProber, MediaProber mediaProber);
+    void bind(EditorStore *store, EditorMediaSession *media, EditorPlaybackController *playback,
+              EditorTimelineController *timeline, QString packagePath);
+    void unbind();
+    void refresh();
+
+    bool panelVisible() const {
+        return m_panelVisible;
+    }
+    void setPanelVisible(bool visible);
+    bool isImporting() const {
+        return m_isImporting;
+    }
+    QVariantList recordingSources() const;
+    QVariantList mediaAssets() const;
+    int recordingSourceCount() const;
+    int mediaAssetCount() const;
+
+    Q_INVOKABLE void togglePanel();
+    Q_INVOKABLE void importRecordingProjectUrl(const QUrl &url);
+    Q_INVOKABLE void importRecordingProject(const QString &projectPath);
+    Q_INVOKABLE void importMediaFileUrl(const QUrl &url);
+    Q_INVOKABLE void importMediaFile(const QString &filePath);
+    Q_INVOKABLE void insertRecordingToTimeline(const QString &sourceId);
+    Q_INVOKABLE void removeRecordingSource(const QString &sourceId);
+    Q_INVOKABLE void addMediaAssetToTimeline(const QString &assetId,
+                                             const QString &targetMode = QStringLiteral("overlay"));
+    Q_INVOKABLE void removeMediaAsset(const QString &assetId);
+
+  signals:
+    void stateChanged();
+    void libraryChanged();
+    void errorOccurred(const QString &message);
+
+  private:
+    double primarySourceDuration() const;
+    QPointer<EditorStore> m_store;
+    QPointer<EditorMediaSession> m_media;
+    QPointer<EditorPlaybackController> m_playback;
+    QPointer<EditorTimelineController> m_timeline;
+    QString m_packagePath;
+    bool m_panelVisible = false;
+    bool m_isImporting = false;
+    VideoDurationProber m_videoProber;
+    MediaProber m_mediaProber;
+};
+
+} // namespace dogsc

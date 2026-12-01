@@ -1,0 +1,43 @@
+#pragma once
+#include <QImage>
+#include <QString>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <optional>
+namespace dogsc {
+struct DecodedVideoFrame {
+    QImage image;
+    qint64 presentationTime100ns = 0;
+};
+// Thrown when the interruption predicate stops a decode; the reader must not
+// be reused afterwards.
+struct VideoReaderInterrupted : std::runtime_error {
+    VideoReaderInterrupted() : std::runtime_error("视频解码已中断") {}
+};
+// Serial decoder for media analysis, thumbnails and deterministic frame checks.
+// A worker owns the reader and its COM apartment; never call it on a UI callback.
+class VideoReader {
+  public:
+    explicit VideoReader(const QString &path);
+    ~VideoReader();
+    VideoReader(const VideoReader &) = delete;
+    VideoReader &operator=(const VideoReader &) = delete;
+    double duration() const;
+    QSize size() const;
+    // `tolerance` (seconds) accepts a picture that close to the request, like
+    // AVAssetImageGenerator's requested tolerances, so a seek can stop at a
+    // nearby key frame instead of decoding forward to the exact time.
+    std::optional<DecodedVideoFrame> frameAt(double sourceTime, double tolerance = 0);
+    // Polled between decoded samples; returning true throws VideoReaderInterrupted.
+    void setInterruption(std::function<bool()> interrupted);
+    std::optional<DecodedVideoFrame> loopingFrameAt(double outputTime);
+    // The next frame in presentation order after the last returned one;
+    // nothing at the end of the stream.
+    std::optional<DecodedVideoFrame> nextFrame();
+
+  private:
+    struct State;
+    std::unique_ptr<State> m_state;
+};
+} // namespace dogsc

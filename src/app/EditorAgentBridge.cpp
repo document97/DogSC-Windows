@@ -1,0 +1,656 @@
+// Localhost-only HTTP JSON bridge implementation.
+// Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
+#include "EditorAgentBridge.h"
+#include "EditorWindowController.h"
+#include "core/ProjectEditing.h"
+#include "core/SubtitleSrt.h"
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTcpSocket>
+#include <QUuid>
+#include <algorithm>
+#include <cmath>
+
+namespace dogsc {
+namespace {
+
+AnimationTemplate animationTemplateFromId(const QString &id) {
+    if (id == QLatin1String("headline")) return AnimationTemplate::headline;
+    if (id == QLatin1String("calloutBadge") || id == QLatin1String("badge"))
+        return AnimationTemplate::calloutBadge;
+    if (id == QLatin1String("stepCounter") || id == QLatin1String("step"))
+        return AnimationTemplate::stepCounter;
+    if (id == QLatin1String("quoteCard") || id == QLatin1String("quote"))
+        return AnimationTemplate::quoteCard;
+    if (id == QLatin1String("customHtml") || id == QLatin1String("html"))
+        return AnimationTemplate::customHtml;
+    return AnimationTemplate::lowerThird;
+}
+
+QString animationTemplateToId(AnimationTemplate t) {
+    switch (t) {
+    case AnimationTemplate::headline: return QStringLiteral("headline");
+    case AnimationTemplate::calloutBadge: return QStringLiteral("calloutBadge");
+    case AnimationTemplate::stepCounter: return QStringLiteral("stepCounter");
+    case AnimationTemplate::quoteCard: return QStringLiteral("quoteCard");
+    case AnimationTemplate::customHtml: return QStringLiteral("customHtml");
+    case AnimationTemplate::lowerThird: return QStringLiteral("lowerThird");
+    }
+    return QStringLiteral("lowerThird");
+}
+
+QString cleanSubtitleLine(const QString &text) {
+    static const QRegularExpression kMultiSpace(QStringLiteral("\\s+"));
+    static const QRegularExpression kTrailingPunct(QStringLiteral("[，,。！？!?；;：:]+$"));
+    QStringList lines = text.split(QLatin1Char('\n'));
+    QStringList cleaned;
+    for (QString line : lines) {
+        line = line.trimmed();
+        line.replace(kMultiSpace, QStringLiteral(" "));
+        line.remove(kTrailingPunct);
+        line = line.trimmed();
+        if (!line.isEmpty())
+            cleaned.push_back(line);
+    }
+    return cleaned.join(QLatin1Char('\n'));
+}
+
+QString resolveSegmentId(const RecorderProject &proj, const QJsonObject &action,
+                         double fullSourceDuration) {
+    const QString explicitId = action.value(QStringLiteral("segmentId")).toString().trimmed();
+    if (!explicitId.isEmpty())
+        return explicitId;
+    const int idx = action.value(QStringLiteral("index")).toInt(0);
+    if (proj.timeline.sourceSequence.segments && !proj.timeline.sourceSequence.segments->isEmpty()) {
+        const auto &segs = *proj.timeline.sourceSequence.segments;
+        if (idx >= 0 && idx < segs.size())
+            return segs[idx].id;
+        return segs.first().id;
+    }
+    if (fullSourceDuration > 0.0)
+        return QStringLiteral("00000000-0000-4000-8000-000000000001");
+    return {};
+}
+
+} // namespace
+
+EditorAgentBridge::EditorAgentBridge(EditorWindowController *owner, QObject *parent)
+    : QObject(parent), m_owner(owner),
+      m_token(QUuid::createUuid().toString(QUuid::Id128).toLower()) {}
+
+EditorAgentBridge::~EditorAgentBridge() {
+    stop();
+}
+
+void EditorAgentBridge::bind(EditorStore *store, EditorMediaSession *media,
+                             EditorPlaybackController *playback,
+                             EditorTimelineController *timeline, const QString &packagePath) {
+    m_store = store;
+    m_media = media;
+    m_playback = playback;
+    m_timeline = timeline;
+    m_packagePath = packagePath;
+    if (isRunning())
+        writeDiscoveryFile();
+    emit stateChanged();
+}
+
+void EditorAgentBridge::unbind() {
+    m_store = nullptr;
+    m_media = nullptr;
+    m_playback = nullptr;
+    m_timeline = nullptr;
+    m_packagePath.clear();
+    stop();
+}
+
+QString EditorAgentBridge::discoveryFilePath() const {
+    if (!m_discoveryOverride.isEmpty())
+        return m_discoveryOverride;
+    const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    return QDir(home).filePath(QStringLiteral(".dogsc/bridge.json"));
+}
+
+bool EditorAgentBridge::start(quint16 preferredPort) {
+    if (isRunning())
+        return true;
+    m_server = std::make_unique<QTcpServer>(this);
+    connect(m_server.get(), &QTcpServer::newConnection, this,
+            &EditorAgentBridge::handleIncomingConnection);
+    if (!m_server->listen(QHostAddress::LocalHost, preferredPort)) {
+        m_server.reset();
+        emit stateChanged();
+        return false;
+    }
+    writeDiscoveryFile();
+    emit stateChanged();
+    return true;
+}
+
+void EditorAgentBridge::stop() {
+    if (m_server) {
+        m_server->close();
+        m_server.reset();
+    }
+    removeDiscoveryFile();
+    emit stateChanged();
+}
+
+void EditorAgentBridge::writeDiscoveryFile() {
+    if (!isRunning())
+        return;
+    const QString path = discoveryFilePath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QJsonObject doc{
+        {QStringLiteral("port"), port()},
+        {QStringLiteral("url"), endpointUrl()},
+        {QStringLiteral("token"), m_token},
+        {QStringLiteral("pid"), qint64(QCoreApplication::applicationPid())},
+        {QStringLiteral("version"), QStringLiteral(DOGSC_VERSION)},
+        {QStringLiteral("projectTitle"), m_store ? m_store->project().title : QString{}},
+        {QStringLiteral("packagePath"), m_packagePath},
+    };
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(doc).toJson(QJsonDocument::Indented));
+}
+
+void EditorAgentBridge::removeDiscoveryFile() {
+    const QString path = discoveryFilePath();
+    QFile f(path);
+    if (!f.exists())
+        return;
+    if (f.open(QIODevice::ReadOnly)) {
+        const auto parsed = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        if (parsed.value(QStringLiteral("token")).toString() == m_token)
+            QFile::remove(path);
+    }
+}
+
+void EditorAgentBridge::handleIncomingConnection() {
+    while (m_server && m_server->hasPendingConnections()) {
+        QTcpSocket *socket = m_server->nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer]() {
+            buffer->append(socket->readAll());
+            const qsizetype headerEnd = buffer->indexOf("\r\n\r\n");
+            if (headerEnd < 0)
+                return;
+            const QByteArray headerPart = buffer->left(headerEnd);
+            qsizetype contentLength = 0;
+            for (const QByteArray &line : headerPart.split('\n')) {
+                const QByteArray trimmed = line.trimmed();
+                if (trimmed.toLower().startsWith("content-length:"))
+                    contentLength = trimmed.mid(15).trimmed().toLongLong();
+            }
+            if (buffer->size() < headerEnd + 4 + contentLength)
+                return;
+            const QByteArray fullReq = *buffer;
+            buffer->clear();
+            processHttpRequest(socket, fullReq);
+        });
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    }
+}
+
+void EditorAgentBridge::writeJsonResponse(QTcpSocket *socket, int statusCode,
+                                          const QString &statusText, const QJsonObject &body) {
+    if (!socket)
+        return;
+    const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    const QByteArray resp =
+        QStringLiteral("HTTP/1.1 %1 %2\r\n"
+                       "Content-Type: application/json; charset=utf-8\r\n"
+                       "Content-Length: %3\r\n"
+                       "Connection: close\r\n\r\n")
+            .arg(statusCode)
+            .arg(statusText)
+            .arg(payload.size())
+            .toUtf8() +
+        payload;
+    socket->write(resp);
+    socket->flush();
+    socket->disconnectFromHost();
+}
+
+void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray &raw) {
+    const qsizetype headerEnd = raw.indexOf("\r\n\r\n");
+    if (headerEnd < 0) {
+        writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                          {{QStringLiteral("error"), QStringLiteral("Malformed HTTP request")}});
+        return;
+    }
+    const QList<QByteArray> lines = raw.left(headerEnd).split('\n');
+    if (lines.isEmpty()) {
+        writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                          {{QStringLiteral("error"), QStringLiteral("Empty request line")}});
+        return;
+    }
+    const QList<QByteArray> parts = lines.first().trimmed().split(' ');
+    if (parts.size() < 2) {
+        writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                          {{QStringLiteral("error"), QStringLiteral("Invalid request line")}});
+        return;
+    }
+    const QString method = QString::fromLatin1(parts[0]).toUpper();
+    const QString path = QString::fromUtf8(parts[1]).section(QLatin1Char('?'), 0, 0);
+
+    if (method == QLatin1String("GET") && path == QLatin1String("/health")) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"),
+                          {{QStringLiteral("ok"), true},
+                           {QStringLiteral("version"), QStringLiteral(DOGSC_VERSION)},
+                           {QStringLiteral("hasProject"), m_store != nullptr}});
+        return;
+    }
+
+    QString authHeader;
+    for (qsizetype i = 1; i < lines.size(); ++i) {
+        const QByteArray l = lines[i].trimmed();
+        if (l.toLower().startsWith("authorization:")) {
+            authHeader = QString::fromUtf8(l.mid(14).trimmed());
+            break;
+        }
+    }
+    if (authHeader != QStringLiteral("Bearer ") + m_token) {
+        writeJsonResponse(socket, 401, QStringLiteral("Unauthorized"),
+                          {{QStringLiteral("error"), QStringLiteral("Invalid or missing bearer token")}});
+        return;
+    }
+
+    if (!m_store) {
+        writeJsonResponse(socket, 409, QStringLiteral("Conflict"),
+                          {{QStringLiteral("error"), QStringLiteral("No project is currently open")}});
+        return;
+    }
+
+    if (method == QLatin1String("GET") && path == QLatin1String("/project")) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), projectSummaryJson());
+        return;
+    }
+    if (method == QLatin1String("GET") && path == QLatin1String("/timeline")) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), timelineSnapshotJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/actions")) {
+        const QByteArray bodyBytes = raw.mid(headerEnd + 4);
+        QJsonParseError err{};
+        const QJsonDocument doc = QJsonDocument::fromJson(bodyBytes, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+            writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                              {{QStringLiteral("error"), QStringLiteral("Invalid JSON body")}});
+            return;
+        }
+        const QJsonObject obj = doc.object();
+        QJsonArray actions;
+        if (obj.contains(QStringLiteral("actions")) && obj.value(QStringLiteral("actions")).isArray())
+            actions = obj.value(QStringLiteral("actions")).toArray();
+        else if (obj.contains(QStringLiteral("type")))
+            actions.append(obj);
+        const QString label = obj.value(QStringLiteral("undoLabel")).toString(QStringLiteral("AI 编辑"));
+        const QJsonObject result = executeActions(actions, label);
+        writeJsonResponse(socket, result.value(QStringLiteral("ok")).toBool() ? 200 : 400,
+                          result.value(QStringLiteral("ok")).toBool() ? QStringLiteral("OK")
+                                                                      : QStringLiteral("Bad Request"),
+                          result);
+        return;
+    }
+
+    writeJsonResponse(socket, 404, QStringLiteral("Not Found"),
+                      {{QStringLiteral("error"), QStringLiteral("Unknown route: %1 %2").arg(method, path)}});
+}
+
+QJsonObject EditorAgentBridge::projectSummaryJson() const {
+    if (!m_store)
+        return {{QStringLiteral("open"), false}};
+    const auto &p = m_store->project();
+    const auto &tl = p.timeline;
+    return {
+        {QStringLiteral("open"), true},
+        {QStringLiteral("title"), p.title},
+        {QStringLiteral("packagePath"), m_packagePath},
+        {QStringLiteral("duration"), m_timeline ? m_timeline->duration() : 0.0},
+        {QStringLiteral("playhead"), m_playback ? m_playback->outputTime() : 0.0},
+        {QStringLiteral("canvas"),
+         QJsonObject{
+             {QStringLiteral("padding"), p.canvas.padding},
+             {QStringLiteral("cornerRadius"), p.canvas.cornerRadius},
+             {QStringLiteral("backgroundBlur"), p.canvas.backgroundBlur},
+         }},
+        {QStringLiteral("counts"),
+         QJsonObject{
+             {QStringLiteral("segments"),
+              tl.sourceSequence.segments ? int(tl.sourceSequence.segments->size()) : 1},
+             {QStringLiteral("zoomClips"), int(tl.zoomClips.size())},
+             {QStringLiteral("subtitleCues"), int(tl.subtitleCues.size())},
+             {QStringLiteral("animationClips"), int(tl.animationClips.size())},
+             {QStringLiteral("audioClips"), int(tl.audioClips.size())},
+             {QStringLiteral("videoClips"), int(tl.videoClips.size())},
+             {QStringLiteral("stickerClips"), int(tl.stickerClips.size())},
+         }},
+    };
+}
+
+QJsonObject EditorAgentBridge::timelineSnapshotJson() const {
+    if (!m_store)
+        return {};
+    const auto &p = m_store->project();
+    const auto &tl = p.timeline;
+    QJsonArray segs;
+    if (m_timeline) {
+        for (const auto &v : m_timeline->primarySegments())
+            segs.append(QJsonObject::fromVariantMap(v.toMap()));
+    }
+    QJsonArray zooms, subs, anims;
+    for (const auto &z : tl.zoomClips) {
+        zooms.append(QJsonObject{{QStringLiteral("id"), z.id},
+                                 {QStringLiteral("startTime"), z.startTime},
+                                 {QStringLiteral("endTime"), z.endTime},
+                                 {QStringLiteral("scale"), z.scale}});
+    }
+    for (const auto &s : tl.subtitleCues) {
+        subs.append(QJsonObject{{QStringLiteral("id"), s.id},
+                                {QStringLiteral("startTime"), s.timing.startTime},
+                                {QStringLiteral("duration"), s.timing.duration},
+                                {QStringLiteral("text"), s.text}});
+    }
+    for (const auto &a : tl.animationClips) {
+        anims.append(QJsonObject{{QStringLiteral("id"), a.id},
+                                 {QStringLiteral("template"), animationTemplateToId(a.templateKind)},
+                                 {QStringLiteral("startTime"), a.timing.startTime},
+                                 {QStringLiteral("duration"), a.timing.duration},
+                                 {QStringLiteral("title"), a.title},
+                                 {QStringLiteral("subtitle"), a.subtitle}});
+    }
+    return {
+        {QStringLiteral("duration"), m_timeline ? m_timeline->duration() : 0.0},
+        {QStringLiteral("playhead"), m_playback ? m_playback->outputTime() : 0.0},
+        {QStringLiteral("segments"), segs},
+        {QStringLiteral("zoomClips"), zooms},
+        {QStringLiteral("subtitleCues"), subs},
+        {QStringLiteral("animationClips"), anims},
+    };
+}
+
+QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
+                                                 RecorderProject &working, QStringList &notes,
+                                                 bool &needsSeek, double &seekTarget) {
+    const QString type = action.value(QStringLiteral("type")).toString();
+    const double dur = m_timeline ? std::max(m_timeline->duration(), 1.0) : 10.0;
+    const double fullSrc = m_timeline ? m_timeline->fullSourceDuration() : dur;
+    const double playhead = m_playback ? m_playback->outputTime() : 0.0;
+
+    if (type == QLatin1String("seek")) {
+        seekTarget = std::clamp(action.value(QStringLiteral("time")).toDouble(0.0), 0.0, dur);
+        needsSeek = true;
+        notes.push_back(QStringLiteral("定位到 %1s").arg(seekTarget, 0, 'f', 2));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("addSubtitle")) {
+        SubtitleCue cue;
+        const double st = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
+                                     0.0, std::max(dur - 0.1, 0.0));
+        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(2.5), 0.2,
+                                    std::max(dur - st, 0.2));
+        cue.timing = OverlayTiming{st, d};
+        cue.text = action.value(QStringLiteral("text")).toString(QStringLiteral("字幕文本")).trimmed();
+        const QString sec = action.value(QStringLiteral("secondaryText")).toString().trimmed();
+        if (!sec.isEmpty())
+            cue.secondaryText = sec;
+        working.timeline.subtitleCues.push_back(cue);
+        std::stable_sort(working.timeline.subtitleCues.begin(), working.timeline.subtitleCues.end(),
+                         [](const SubtitleCue &a, const SubtitleCue &b) {
+                             return a.timing.startTime < b.timing.startTime;
+                         });
+        notes.push_back(QStringLiteral("添加字幕「%1」").arg(cue.text.left(20)));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("id"), cue.id}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("importSrt")) {
+        const auto cues = SubtitleSrt::parse(action.value(QStringLiteral("srt")).toString());
+        if (cues.isEmpty())
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("SRT 内容为空或格式无效")}};
+        for (const auto &c : cues)
+            working.timeline.subtitleCues.push_back(c);
+        std::stable_sort(working.timeline.subtitleCues.begin(), working.timeline.subtitleCues.end(),
+                         [](const SubtitleCue &a, const SubtitleCue &b) {
+                             return a.timing.startTime < b.timing.startTime;
+                         });
+        notes.push_back(QStringLiteral("导入 %1 条 SRT 字幕").arg(cues.size()));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("count"), int(cues.size())},
+                {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("cleanSubtitles")) {
+        int modified = 0;
+        for (auto &c : working.timeline.subtitleCues) {
+            const QString cleaned = cleanSubtitleLine(c.text);
+            if (cleaned != c.text) {
+                c.text = cleaned;
+                ++modified;
+            }
+        }
+        working.timeline.subtitleCues.removeIf(
+            [](const SubtitleCue &c) { return c.text.trimmed().isEmpty(); });
+        notes.push_back(QStringLiteral("清理字幕标点与空白（更新 %1 条）").arg(modified));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("modified"), modified},
+                {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("setSubtitleStyle")) {
+        if (!working.timeline.subtitleStyle)
+            working.timeline.subtitleStyle = SubtitleStyle{};
+        auto &st = *working.timeline.subtitleStyle;
+        if (action.contains(QStringLiteral("fontScale")))
+            st.fontScale = std::clamp(action.value(QStringLiteral("fontScale")).toDouble(st.fontScale), 0.015, 0.12);
+        if (action.contains(QStringLiteral("bottomMargin")))
+            st.bottomMargin = std::clamp(action.value(QStringLiteral("bottomMargin")).toDouble(st.bottomMargin), 0.01, 0.45);
+        if (action.contains(QStringLiteral("backgroundOpacity")))
+            st.backgroundOpacity = std::clamp(action.value(QStringLiteral("backgroundOpacity")).toDouble(st.backgroundOpacity), 0.0, 1.0);
+        if (action.contains(QStringLiteral("strokeWidth")))
+            st.strokeWidth = std::clamp(action.value(QStringLiteral("strokeWidth")).toDouble(st.strokeWidth), 0.0, 8.0);
+        if (action.contains(QStringLiteral("bold")))
+            st.bold = action.value(QStringLiteral("bold")).toBool(st.bold);
+        if (action.contains(QStringLiteral("position"))) {
+            const QString pos = action.value(QStringLiteral("position")).toString();
+            if (pos == QLatin1String("top")) st.position = SubtitlePosition::top;
+            else if (pos == QLatin1String("center")) st.position = SubtitlePosition::center;
+            else st.position = SubtitlePosition::bottom;
+        }
+        if (action.contains(QStringLiteral("textColor"))) {
+            if (const auto col = HexColor::parse(action.value(QStringLiteral("textColor")).toString()))
+                st.textColor = *col;
+        }
+        notes.push_back(QStringLiteral("更新全片字幕样式"));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("addZoom")) {
+        const double st = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
+                                     0.0, std::max(dur - 0.2, 0.0));
+        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(2.0), 0.3,
+                                    std::max(dur - st, 0.3));
+        const double scale = std::clamp(action.value(QStringLiteral("scale")).toDouble(1.8), 1.1, 4.0);
+        const double fx = std::clamp(action.value(QStringLiteral("focusX")).toDouble(0.5), 0.0, 1.0);
+        const double fy = std::clamp(action.value(QStringLiteral("focusY")).toDouble(0.5), 0.0, 1.0);
+        const auto fitted = EditorTimelineMath::fitZoomClip(
+            st, st + d, working.timeline.zoomClips, dur, scale, {fx, fy}, ZoomOrigin::manual,
+            working.motion.defaultZoomEasing, working.motion.defaultZoomTransitionDuration);
+        if (!fitted) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("该区间已有缩放片段，无法插入")}};
+        }
+        working.timeline.zoomClips.push_back(*fitted);
+        EditorTimelineMath::normalizeZoomOrder(working.timeline.zoomClips);
+        notes.push_back(QStringLiteral("添加 %1× 重点放大").arg(scale, 0, 'f', 1));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("id"), fitted->id}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("addAnimation")) {
+        AnimationClip anim;
+        const double st = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
+                                     0.0, std::max(dur - 0.2, 0.0));
+        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(3.0), 0.4,
+                                    std::max(dur - st, 0.4));
+        anim.timing = OverlayTiming{st, d};
+        anim.templateKind =
+            animationTemplateFromId(action.value(QStringLiteral("template")).toString(QStringLiteral("lowerThird")));
+        anim.title = action.value(QStringLiteral("title")).toString(QStringLiteral("重点标注"));
+        anim.subtitle = action.value(QStringLiteral("subtitle")).toString();
+        anim.badgeText = action.value(QStringLiteral("badgeText")).toString(QStringLiteral("01"));
+        anim.htmlSource = action.value(QStringLiteral("htmlSource")).toString();
+        anim.position = {
+            std::clamp(action.value(QStringLiteral("x")).toDouble(
+                           anim.templateKind == AnimationTemplate::headline ? 0.5 : 0.5),
+                       0.05, 0.95),
+            std::clamp(action.value(QStringLiteral("y")).toDouble(
+                           anim.templateKind == AnimationTemplate::headline     ? 0.22
+                           : anim.templateKind == AnimationTemplate::quoteCard ? 0.50
+                                                                               : 0.82),
+                       0.08, 0.92),
+        };
+        anim.width = std::clamp(action.value(QStringLiteral("width")).toDouble(0.44), 0.16, 0.95);
+        if (action.contains(QStringLiteral("accentColor")))
+            if (const auto c = HexColor::parse(action.value(QStringLiteral("accentColor")).toString()))
+                anim.accentColor = *c;
+        working.timeline.animationClips.push_back(anim);
+        notes.push_back(QStringLiteral("添加动效「%1」").arg(anim.title.left(18)));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("id"), anim.id}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("splitSegment")) {
+        const double t = action.value(QStringLiteral("time")).toDouble(playhead);
+        const QString newId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+        working.timeline = splitPrimarySegment(working.timeline, t, newId, fullSrc);
+        notes.push_back(QStringLiteral("在 %1s 处分割主片段").arg(t, 0, 'f', 2));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("id"), newId}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("setSegmentRate")) {
+        const QString segId = resolveSegmentId(working, action, fullSrc);
+        const double rate = std::clamp(action.value(QStringLiteral("rate")).toDouble(1.5), 1.0, 8.0);
+        working.timeline = settingPlaybackRate(working.timeline, segId, rate, fullSrc);
+        notes.push_back(QStringLiteral("设置片段倍速为 %1×").arg(rate, 0, 'f', 1));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("setSegmentTransition")) {
+        const QString segId = resolveSegmentId(working, action, fullSrc);
+        const QString kind = action.value(QStringLiteral("kind")).toString(QStringLiteral("smoothSettle"));
+        SegmentTransition tr;
+        tr.kind = kind == QLatin1String("none")         ? SegmentTransitionKind::none
+                : kind == QLatin1String("dipToBlack")   ? SegmentTransitionKind::dipToBlack
+                                                        : SegmentTransitionKind::smoothSettle;
+        tr.duration = std::clamp(action.value(QStringLiteral("duration")).toDouble(0.24), 0.05, 2.0);
+        working.timeline.segmentTransitions[segId] = tr;
+        notes.push_back(QStringLiteral("设置片段过渡为 %1").arg(kind));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("setSegmentStyle")) {
+        const QString segId = resolveSegmentId(working, action, fullSrc);
+        if (!working.timeline.segmentSceneStyles.contains(segId)) {
+            working.timeline.segmentSceneStyles[segId] = SegmentSceneStyle::capture(
+                working.canvas, working.camera, working.cursorStyle, working.motion);
+        }
+        auto &st = working.timeline.segmentSceneStyles[segId];
+        if (action.contains(QStringLiteral("padding")))
+            st.canvas.padding = std::clamp(action.value(QStringLiteral("padding")).toDouble(st.canvas.padding), 0.0, 400.0);
+        if (action.contains(QStringLiteral("cornerRadius")))
+            st.canvas.cornerRadius = std::clamp(action.value(QStringLiteral("cornerRadius")).toDouble(st.canvas.cornerRadius), 0.0, 200.0);
+        if (action.contains(QStringLiteral("backgroundBlur")))
+            st.canvas.backgroundBlur = std::clamp(action.value(QStringLiteral("backgroundBlur")).toDouble(st.canvas.backgroundBlur), 0.0, 60.0);
+        if (action.contains(QStringLiteral("cameraHidden")))
+            st.camera.isHidden = action.value(QStringLiteral("cameraHidden")).toBool(st.camera.isHidden);
+        notes.push_back(QStringLiteral("更新分段独立外观"));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("setCanvasStyle")) {
+        if (action.contains(QStringLiteral("padding")))
+            working.canvas.padding = std::clamp(action.value(QStringLiteral("padding")).toDouble(working.canvas.padding), 0.0, 400.0);
+        if (action.contains(QStringLiteral("cornerRadius")))
+            working.canvas.cornerRadius = std::clamp(action.value(QStringLiteral("cornerRadius")).toDouble(working.canvas.cornerRadius), 0.0, 200.0);
+        if (action.contains(QStringLiteral("backgroundBlur")))
+            working.canvas.backgroundBlur = std::clamp(action.value(QStringLiteral("backgroundBlur")).toDouble(working.canvas.backgroundBlur), 0.0, 60.0);
+        notes.push_back(QStringLiteral("更新画布外观"));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("setAudioDucking")) {
+        const QString clipId = action.value(QStringLiteral("clipId")).toString();
+        const bool ducks = action.value(QStringLiteral("ducksUnderSpeech")).toBool(true);
+        for (auto &a : working.timeline.audioClips) {
+            if (clipId.isEmpty() || a.id == clipId)
+                a.ducksUnderSpeech = ducks;
+        }
+        notes.push_back(ducks ? QStringLiteral("开启音频人声自动避让") : QStringLiteral("关闭音频人声避让"));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    return {{QStringLiteral("type"), type},
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("不支持的操作类型：%1").arg(type)}};
+}
+
+QJsonObject EditorAgentBridge::executeActions(const QJsonArray &actions, const QString &undoLabel) {
+    if (!m_store)
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("当前没有打开的项目")}};
+    if (actions.isEmpty())
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("操作列表为空")}};
+
+    // Handle direct undo/redo immediately.
+    if (actions.size() == 1) {
+        const QString t = actions.first().toObject().value(QStringLiteral("type")).toString();
+        if (t == QLatin1String("undo")) {
+            const bool done = m_store->undo();
+            emit activityLogged(done ? QStringLiteral("撤销上一步") : QStringLiteral("没有可撤销的历史"));
+            return {{QStringLiteral("ok"), done}, {QStringLiteral("summary"), QStringLiteral("已撤销")}};
+        }
+        if (t == QLatin1String("redo")) {
+            const bool done = m_store->redo();
+            emit activityLogged(done ? QStringLiteral("重做上一步") : QStringLiteral("没有可重做的历史"));
+            return {{QStringLiteral("ok"), done}, {QStringLiteral("summary"), QStringLiteral("已重做")}};
+        }
+    }
+
+    RecorderProject working = m_store->project();
+    QJsonArray results;
+    QStringList notes;
+    bool needsSeek = false;
+    double seekTarget = 0.0;
+    bool anyOk = false;
+
+    try {
+        for (const auto &v : actions) {
+            if (!v.isObject())
+                continue;
+            const QJsonObject res = applySingleAction(v.toObject(), working, notes, needsSeek, seekTarget);
+            results.append(res);
+            if (res.value(QStringLiteral("ok")).toBool())
+                anyOk = true;
+        }
+        if (working != m_store->project()) {
+            if (const auto cmd = ProjectCommand::replacing(m_store->project(), working))
+                m_store->perform(*cmd, undoLabel);
+        }
+        if (needsSeek && m_playback)
+            m_playback->seek(seekTarget, true);
+    } catch (const std::exception &e) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QString::fromUtf8(e.what())},
+                {QStringLiteral("results"), results}};
+    }
+
+    const QString summary = notes.join(QStringLiteral("；"));
+    if (!summary.isEmpty())
+        emit activityLogged(summary);
+    return {
+        {QStringLiteral("ok"), anyOk},
+        {QStringLiteral("summary"), summary},
+        {QStringLiteral("results"), results},
+    };
+}
+
+} // namespace dogsc

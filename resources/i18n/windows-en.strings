@@ -1,0 +1,22 @@
+/* Windows-only labels: Explorer, the tray menu and Windows privacy settings. */
+"在资源管理器中显示" = "Show in File Explorer";
+"在资源管理器中显示%@" = "Show %@ in File Explorer";
+"打开 DogSC" = "Open DogSC";
+"关于 DogSC" = "About DogSC";
+"退出 DogSC" = "Quit DogSC";
+"移到回收站" = "Move to Recycle Bin";
+"将这次录制移到回收站？" = "Move this recording to the Recycle Bin?";
+"当前录制将移到回收站，随后使用相同设置重新开始。" = "The current recording will move to the Recycle Bin, then a new recording will start with the same settings.";
+"当前录制和相关素材将移到回收站，随后返回录制条。" = "This recording and its media will move to the Recycle Bin, then you will return to the recording bar.";
+"添加录制标记（Ctrl+Alt+M）；保存到项目，不会录入画面" = "Add Recording Marker (Ctrl+Alt+M). Saved with the project, never included in the video.";
+"无法将录制移到回收站。" = "Could not move the recording to the Recycle Bin.";
+"选择要录制的显示器" = "Choose a Display to Record";
+"选择要录制的窗口" = "Choose a Window to Record";
+"拖动框选录制区域，Esc 取消" = "Drag to select the area to record. Press Esc to cancel.";
+"录制已保存" = "Recording Saved";
+"在资源管理器中显示项目包" = "Show Project Package in File Explorer";
+"将当前项目移到回收站？" = "Move this project to the Recycle Bin?";
+"项目包及其录制素材将移到回收站。" = "The project package and its recorded media will move to the Recycle Bin.";
+"无法将项目移到回收站。" = "Could not move the project to the Recycle Bin.";
+"导出面板将在下一阶段（U3-D）接入。" = "The export sheet will arrive in the next milestone (U3-D).";
+"当前页签的完整参数面板将在 U3-C 接入；画布比例、裁切、叠加项与实时预览均已可用。" = "Full inspector controls for this tab arrive in U3-C; aspect ratio, crop, overlays and live preview are ready.";

@@ -1,0 +1,93 @@
+name: PR validation
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      readme_only: ${{ steps.classify.outputs.readme_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Test README exemption policy
+        run: node --test tests/workflow-policy.test.mjs
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        id: classify
+        with:
+          script: |
+            // Push and merge queue validation always build. PR enumeration must succeed.
+            if (!context.payload.pull_request) {
+              core.setOutput('readme_only', 'false');
+              return;
+            }
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner, repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number, per_page: 100
+            });
+            // GitHub caps this endpoint at 3000 files; never grant an exemption
+            // when the full change set cannot be proven README-only.
+            if (files.length >= 3000) {
+              core.setOutput('readme_only', 'false');
+              return;
+            }
+            const paths = files.flatMap(f => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]);
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const input = path.join(process.env.RUNNER_TEMP, 'dogsc-changes.json');
+            fs.writeFileSync(input, JSON.stringify(paths));
+            const {spawnSync} = require('node:child_process');
+            const result = spawnSync(process.execPath, ['scripts/classify-changes.mjs', input], {encoding: 'utf8'});
+            if (result.status !== 0) throw new Error(result.stderr || 'Change classification failed');
+            core.setOutput('readme_only', result.stdout === 'readme-only' ? 'true' : 'false');
+  windows:
+    needs: changes
+    if: needs.changes.outputs.readme_only != 'true'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      DOGSC_SKIP_CAPTURE_TEST: '1' # CI has no interactive desktop; local capture/pointer tests are mandatory.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4
+        with:
+          version: '6.10.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Configure MSVC x64
+        shell: pwsh
+        run: cmake -S . -B build-ci -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build-ci --config Release --parallel 2
+      - name: Core, editor, storage, GPU and native encoder contracts
+        run: ctest --test-dir build-ci -C Release --output-on-failure --no-tests=error
+      - name: Workflow policy
+        run: node --test tests/workflow-policy.test.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: |
+            build-ci/Testing/Temporary/
+            build-ci/*-results.txt
+            build-ci/*-results.xml
+  merge-check:
+    name: pr-merge-check
+    needs: [changes, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Required merge gate
+        env:
+          CHANGE_RESULT: ${{ needs.changes.result }}
+          README_ONLY: ${{ needs.changes.outputs.readme_only }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: node scripts/merge-gate.mjs

@@ -1,0 +1,122 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.1; defaults to CMakeLists.txt version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      DOGSC_SKIP_CAPTURE_TEST: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4
+        with:
+          version: '6.10.3'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Resolve version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = '${{ inputs.tag }}'
+          if (-not $tag -and '${{ github.ref_type }}' -eq 'tag') {
+            $tag = '${{ github.ref_name }}'
+          }
+          if (-not $tag) {
+            $cmake = Get-Content CMakeLists.txt -Raw
+            if ($cmake -match 'project\s*\(\s*DogSCWindows\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+              $tag = "v$($Matches[1])"
+            } else {
+              throw 'Cannot resolve release version.'
+            }
+          }
+          $ver = $tag.TrimStart('v', 'V')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Configure MSVC x64
+        shell: pwsh
+        run: >
+          cmake -S . -B build-release -G "Visual Studio 17 2022" -A x64
+          -DBUILD_TESTING=ON
+          -DDOGSC_UPDATE_REPO=${{ github.repository }}
+
+      - name: Build Release
+        shell: pwsh
+        run: cmake --build build-release --config Release --parallel 2
+
+      - name: Run unit & contract tests
+        shell: pwsh
+        run: ctest --test-dir build-release -C Release --output-on-failure --no-tests=error
+
+      - name: Package installer + portable zip + SHA256SUMS
+        shell: pwsh
+        run: >
+          ./scripts/package-release.ps1
+          -BuildDir build-release
+          -Config Release
+          -Version ${{ steps.meta.outputs.version }}
+          -Repo ${{ github.repository }}
+          -RequireInstaller
+
+      - name: Smoke test portable CLI/MCP
+        shell: pwsh
+        run: |
+          $resp = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & '.\dist\DogSC\dogsc-cli.exe' mcp
+          Write-Host $resp
+          if ($LASTEXITCODE -ne 0 -or $resp -notmatch '"dogsc-cli"') {
+            throw 'Portable dogsc-cli.exe MCP smoke test failed.'
+          }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dogsc-windows-${{ steps.meta.outputs.tag }}
+          path: dist/release/*
+
+      - name: Create or update GitHub Release draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $ver = '${{ steps.meta.outputs.version }}'
+          $notes = @"
+          ## DogSC for Windows ($tag)
+
+          ### 下载说明
+          - **安装包（推荐）**：``DogSC-v$ver-win64-setup.exe`` — 支持用户级免管理员安装、``.dogsc`` 文件关联，以及可选将 ``dogsc-cli.exe`` 加入 ``PATH``。
+          - **免安装便携版**：``DogSC-v$ver-win64-portable.zip`` — 解压即用，已内置 Qt 6 与 VC++ 2022 运行库，内含 ``dogsc.exe`` 与 ``dogsc-cli.exe``（支持 MCP Server）。
+          - **校验文件**：``SHA256SUMS.txt``
+
+          ### 系统要求与提示
+          - **操作系统**：Windows 10 (2004 / Build 19041+) 或 Windows 11 (x64)
+          - **WebView2 Runtime**：Windows 11 默认自带；仅自定义 HTML/CSS/SVG/JS 动效依赖，未安装不影响录屏、剪辑、字幕与内置 GPU 动效。
+          - **SmartScreen 提示**：由于开源构建未附带商业代码签名证书，首次运行可能出现 Windows SmartScreen 提示，核对 ``SHA256SUMS.txt`` 后点击「更多信息 → 仍要运行」即可。
+          "@
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -Path $notesPath -Value $notes -Encoding UTF8
+          $files = Get-ChildItem 'dist\release' -File | ForEach-Object { $_.FullName }
+          $exists = $false
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          if ($exists) {
+            gh release upload $tag @files --clobber
+          } else {
+            gh release create $tag @files --title "DogSC $tag (Windows x64)" --notes-file $notesPath --draft
+          }

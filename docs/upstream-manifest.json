@@ -1,0 +1,1648 @@
+{
+    "repository":  "https://github.com/laogou717/dogsc",
+    "commit":  "567fd6ed3bf113227dcf3e815f87ce60f0b69497",
+    "tag":  "v0.1.7",
+    "date":  "2026-10-17",
+    "verification":  "Git blob SHA1 checked against recursive tree",
+    "previous":  {
+                     "commit":  "e207d11b111c5e58152238fb64115b2009850547",
+                     "note":  "2026-10-08 initial baseline; superseded at user request before UI work"
+                 },
+    "files":  [
+                  {
+                      "path":  ".github/ISSUE_TEMPLATE/bug_report.yml",
+                      "sha":  "0be067edda16f86d9c491f9383a67c31e5590add",
+                      "size":  2174
+                  },
+                  {
+                      "path":  ".github/ISSUE_TEMPLATE/config.yml",
+                      "sha":  "3ba13e0cec6cbbfd462e9ebf529dd2093148cd69",
+                      "size":  28
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.0-beta.10.md",
+                      "sha":  "5085e780093db050538eb0ef591ce9513c2cad1b",
+                      "size":  300
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.0-beta.6.md",
+                      "sha":  "7f9428e45c404167ee774357b5006178a28927a7",
+                      "size":  239
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.0-beta.7.md",
+                      "sha":  "a05feb150e8255c76e487bde7be0116d24c14e88",
+                      "size":  444
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.0-beta.8.md",
+                      "sha":  "fbc11fe37207f812bc88b5aa9c66251d9cfa068b",
+                      "size":  545
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.0-beta.9.md",
+                      "sha":  "f743b5c1e4c45648dc6edeeb3c215b65dac27cc1",
+                      "size":  727
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.1.md",
+                      "sha":  "04d591631b20dd68cbde21fc6b60a8a501fc2cf5",
+                      "size":  409
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.2.md",
+                      "sha":  "ac80e4f64e203555f3bb7685ac87fa29e970381f",
+                      "size":  654
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.3.md",
+                      "sha":  "d9a816e442f5a9e7eb45c24dce1089dc644a2d18",
+                      "size":  672
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.4.md",
+                      "sha":  "70f2eea7f4adca6581e98857887d4173a7d11977",
+                      "size":  385
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.5.md",
+                      "sha":  "36aa1c15fa103c499af39df3efcd3036c9b12318",
+                      "size":  25
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.6.md",
+                      "sha":  "36aa1c15fa103c499af39df3efcd3036c9b12318",
+                      "size":  25
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.7.md",
+                      "sha":  "50f627c1fbd6797b3b21792749e4e0b7cb19b71c",
+                      "size":  66
+                  },
+                  {
+                      "path":  ".github/release-notes/v0.1.8.md",
+                      "sha":  "ed7e057b4dfa45fd24fa09ba47090866491051c9",
+                      "size":  127
+                  },
+                  {
+                      "path":  ".github/workflows/release.yml",
+                      "sha":  "b4c202c7eb2c9aefc5d0fea9bd9166bdc31f5dc6",
+                      "size":  11813
+                  },
+                  {
+                      "path":  ".gitignore",
+                      "sha":  "9c36e17651d529a8f7e8ac1ccaf26097da751d69",
+                      "size":  167
+                  },
+                  {
+                      "path":  "LICENSE",
+                      "sha":  "70c810bcf91b268e78cea6d12b7ce4dfcf228e67",
+                      "size":  1069
+                  },
+                  {
+                      "path":  "Package.resolved",
+                      "sha":  "c53b8d845f64d2de1ccfe884be728faac0978039",
+                      "size":  387
+                  },
+                  {
+                      "path":  "Package.swift",
+                      "sha":  "3aac16afbd0bb47ab53e3ad6b3a3226326e79866",
+                      "size":  1068
+                  },
+                  {
+                      "path":  "README.md",
+                      "sha":  "d12bf37c4da6d42c1b2394f2e8551ef9bc0551ad",
+                      "size":  4280
+                  },
+                  {
+                      "path":  "Resources/AppIcon.icns",
+                      "sha":  "12fb4d3a700e771046e1507e3af233ef5ff6f631",
+                      "size":  1795143
+                  },
+                  {
+                      "path":  "Resources/AppIconMaster.png",
+                      "sha":  "a4c48daa23898a3b4cdef218410701dac376a0cc",
+                      "size":  871406
+                  },
+                  {
+                      "path":  "Resources/DMGBackground.png",
+                      "sha":  "219acf7ace16d833074453671c5d0f37899d6804",
+                      "size":  987320
+                  },
+                  {
+                      "path":  "Resources/DogSC.entitlements",
+                      "sha":  "73bf832c7b2776dd6a40f0604bfc503d68530a0b",
+                      "size":  313
+                  },
+                  {
+                      "path":  "Resources/Fonts/AlibabaPuHuiTi-3-55-Regular.otf",
+                      "sha":  "541e3c108c362d859a6b94bd0c65cb1d9485a15a",
+                      "size":  7366576
+                  },
+                  {
+                      "path":  "Resources/Fonts/AlibabaPuHuiTi-3-65-Medium.otf",
+                      "sha":  "f2d80adcee9f9ca296d90dd63569b10a9b6b75b5",
+                      "size":  7190084
+                  },
+                  {
+                      "path":  "Resources/Fonts/AlibabaPuHuiTi-3-75-SemiBold.otf",
+                      "sha":  "3035f4339c357a268a1ed6ee1bcee598b474d2e6",
+                      "size":  7029752
+                  },
+                  {
+                      "path":  "Resources/Fonts/LICENSE.txt",
+                      "sha":  "977bab04e4e3dde4c005949a9557374be817775c",
+                      "size":  5065
+                  },
+                  {
+                      "path":  "Resources/Fonts/README.md",
+                      "sha":  "1f8e3205a5fb654e189eb5c62fb13ecb6dac593f",
+                      "size":  633
+                  },
+                  {
+                      "path":  "Resources/Fonts/SHA256SUMS",
+                      "sha":  "fe2a5010a5aba312a6c1bd3b2f46c2f23a344bb1",
+                      "size":  294
+                  },
+                  {
+                      "path":  "Resources/Info.plist",
+                      "sha":  "d2b575e304767cc9b4797b7941da51510a2ac098",
+                      "size":  3108
+                  },
+                  {
+                      "path":  "Resources/Onboarding/SOURCE.json",
+                      "sha":  "c508eee91b8ac48ca35f720ef2d9efbfb2e2ff0a",
+                      "size":  281
+                  },
+                  {
+                      "path":  "Resources/Onboarding/SoftLight.png",
+                      "sha":  "9c9c69067f4216a3bd85a54b0b973ccd59f7b2e9",
+                      "size":  1187151
+                  },
+                  {
+                      "path":  "Resources/Support/AppreciationCode.jpg",
+                      "sha":  "68ef1b20b7f8628f80dc4da8bddbfe5b054de4c2",
+                      "size":  118031
+                  },
+                  {
+                      "path":  "Resources/en.lproj/InfoPlist.strings",
+                      "sha":  "8a41fedc4ab26889b3a40bdb3660bd2784dd9be8",
+                      "size":  311
+                  },
+                  {
+                      "path":  "Resources/en.lproj/Localizable.strings",
+                      "sha":  "6419ae4367bb53f326ac4d450ab3ed6dd0abe1e7",
+                      "size":  112170
+                  },
+                  {
+                      "path":  "Resources/zh-Hans.lproj/InfoPlist.strings",
+                      "sha":  "f232318daf99139f89a9d64477a71658432b5f21",
+                      "size":  311
+                  },
+                  {
+                      "path":  "Resources/zh-Hans.lproj/Localizable.strings",
+                      "sha":  "e15411fb86abb8d3de99f09d7587b9b4a357aad8",
+                      "size":  85706
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppAboutSettingsView.swift",
+                      "sha":  "0c7b118efb196dab7cbf23581c3598af93c8c141",
+                      "size":  6698
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppChoiceFeedback.swift",
+                      "sha":  "de9ab49e485f90c838b0277e21d434e40c765b3e",
+                      "size":  6619
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppControlFocusAppearance.swift",
+                      "sha":  "8d46399143848c006832f214b01fcc72e4977899",
+                      "size":  5167
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppDialog.swift",
+                      "sha":  "0605325f81605bc47c4a325071078d69cc0b40c3",
+                      "size":  24824
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppIdentity.swift",
+                      "sha":  "2e47afd7ce9e513abd1feaa3b48576271821f7e1",
+                      "size":  609
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppKeyboardFocusScrollView.swift",
+                      "sha":  "cd7d2d915213aac42cc614c357526e5d08f011ac",
+                      "size":  9382
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppLineIcon.swift",
+                      "sha":  "41c81216f018202d545695f0f14beac743292f1e",
+                      "size":  23572
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppLocalization.swift",
+                      "sha":  "3f550554d928fcdcdf70f189beff26dc132719b9",
+                      "size":  5965
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppModel+CaptureLifecycle.swift",
+                      "sha":  "295633f201ec023f41e306a06b6fc7383e38e326",
+                      "size":  40465
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppModel+ProjectCommands.swift",
+                      "sha":  "06b8fe5fc52b5d7a3bab9f436d92dcc831e35503",
+                      "size":  52198
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppModel.swift",
+                      "sha":  "11f6e059687717b585ecfa64f49b602c26271e85",
+                      "size":  53072
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppPreferences.swift",
+                      "sha":  "544c545958572d949e2464da2c2fba7c8b508da5",
+                      "size":  25492
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppSettingsComponents.swift",
+                      "sha":  "baaa2ad52c4fbca9977bd654f45e8076609fac03",
+                      "size":  21392
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppSettingsPages.swift",
+                      "sha":  "e30ed7c7204b697f536cb4cec740e953116538fb",
+                      "size":  43283
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppSettingsView.swift",
+                      "sha":  "ed76dde20da81b33abbea94bef7c6b3da83c6662",
+                      "size":  14783
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppSettingsWindowController.swift",
+                      "sha":  "589d58bf121fd1cc3f7f55eab5c586bc761c41f7",
+                      "size":  10504
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppSupportSheet.swift",
+                      "sha":  "c0b659e0e3b834fa7e5b3d2c562c8d9f8fa1964d",
+                      "size":  2077
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppTypography.swift",
+                      "sha":  "e1d0f321394683c3fadd66b043006104faeda3ba",
+                      "size":  2674
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppUpdateController.swift",
+                      "sha":  "8f9de96513d02c3a8bad50b2f489dbc0626ff936",
+                      "size":  2647
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AppWindowSurface.swift",
+                      "sha":  "379c094000cd4da24a8f5e80bdba2cfdd5f28466",
+                      "size":  607
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/AudioOnlyExportPipeline.swift",
+                      "sha":  "85376508dd307e9bc160003bdd3606a18e4c2f27",
+                      "size":  3331
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraCaptureDeviceConfigurator.swift",
+                      "sha":  "a9decf840a2af1e083c9f4b09ff8329832519f63",
+                      "size":  4607
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraCaptureDiagnostics.swift",
+                      "sha":  "57412c3fa180845194a2bb458c01aae77849a0c2",
+                      "size":  17696
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraCaptureFormatSelector.swift",
+                      "sha":  "e471a5db0e8659d1b09e4186865f9d2b048bae1a",
+                      "size":  1405
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraCaptureSessionEventMonitor.swift",
+                      "sha":  "c4f16f0481e399af0f47b455c0d9589817cf6ce0",
+                      "size":  1840
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraLetterboxAnalysis.swift",
+                      "sha":  "2e82901312fcfabdd4ef5951d049d0c00de3a360",
+                      "size":  15812
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraPreviewWindow.swift",
+                      "sha":  "721cd1b73fdd460f5c7cbcf3b23b9b1818338269",
+                      "size":  22627
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraRecorder.swift",
+                      "sha":  "b487616968f3a41b91ecf6472235725a6b0916bc",
+                      "size":  49416
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraRuntimeFormatMonitor.swift",
+                      "sha":  "94c7f21992ce252af3e583ac388c4c5622766121",
+                      "size":  4194
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CameraSampleWriterFrameNormalizer.swift",
+                      "sha":  "39869d0fd7caba6f6cd64f4295fe36d4c0975159",
+                      "size":  5759
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureAreaSelection.swift",
+                      "sha":  "a840da06d8a7f04eef15a096f973c6ff125f2419",
+                      "size":  49303
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureAreaSelectionControls.swift",
+                      "sha":  "a559019cbe76e937feca5dcb0c768848dd287576",
+                      "size":  18005
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureAreaSelectionLayout.swift",
+                      "sha":  "0254558f51e978d2fa6d17e6506043b35d18adc2",
+                      "size":  1189
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureAreaSelectionMotion.swift",
+                      "sha":  "05e78cd35084631280587e8b15bc840b095acf45",
+                      "size":  1315
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureDeviceCatalog.swift",
+                      "sha":  "7626fefb8d0a2b01800ec5650e904e182fcfb021",
+                      "size":  7554
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureDeviceLifecycle.swift",
+                      "sha":  "a8db900a8cc876bd7d0f8d81a67e129797bceba5",
+                      "size":  5451
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureDeviceResolution.swift",
+                      "sha":  "3446ed59607e8ccbf3fba73d14f52cc5608c2de5",
+                      "size":  4333
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureDeviceSelection.swift",
+                      "sha":  "9fb1734db824b7f310e1eed328dc8c9efd1e551d",
+                      "size":  14914
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureDisplayResolution.swift",
+                      "sha":  "c9c74f424aa6e12c30922cdabe21cf151b6ff160",
+                      "size":  2121
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureDisplaySelection.swift",
+                      "sha":  "0d779d8cc5a5f1b0726d0906671fe8e426eb862d",
+                      "size":  12900
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureEditorWindows.swift",
+                      "sha":  "15880372ae3855b5e8d404062e0c59f206055241",
+                      "size":  5695
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureReadiness.swift",
+                      "sha":  "192485d3660f9eab16fb3066fa5a7e1369f7a96f",
+                      "size":  6835
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureRecordingSupport.swift",
+                      "sha":  "8571e603cbc27006d93a317cb8d023fee5eaf3ba",
+                      "size":  5574
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureSelectionState.swift",
+                      "sha":  "e3ff17846bc8600c94da330fccc19e743cc5d5eb",
+                      "size":  6654
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureSelectionTransition.swift",
+                      "sha":  "4b94e45d9ae1a85518869129e07d36878c2bc524",
+                      "size":  7287
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureSetupController.swift",
+                      "sha":  "8a33f5d8773fe5847b35e79e68f8f2293951ca9c",
+                      "size":  30206
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureSources.swift",
+                      "sha":  "d9b463dbf1a41df89b81a4d017da7b85a1f26687",
+                      "size":  12960
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureStreamCadence.swift",
+                      "sha":  "7a15f90c2de27f728e5d4a9de8d08def48ecc8fe",
+                      "size":  1633
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureSurfaceFilter.swift",
+                      "sha":  "d3c2cac7e30231c5cd76d9451507fd2786191ec3",
+                      "size":  2354
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureWindowGeometry.swift",
+                      "sha":  "aee92f48002c95534a9905ff981f955acc215606",
+                      "size":  5972
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureWindowPresentationPolicy.swift",
+                      "sha":  "2053c3a9a9167d2a20a67db2b21662ea11f5f205",
+                      "size":  5671
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CaptureWindowSelection.swift",
+                      "sha":  "86f35fb996a1c4169f7893c2e86348a7a462313a",
+                      "size":  40339
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ContinuousCornerMask.swift",
+                      "sha":  "8ba87672a0d2b78692b5056281781ebd00621383",
+                      "size":  9964
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CoreAudioSystemAudioTap.swift",
+                      "sha":  "abea1244681e7fc3a1ec4e9ec344a40bbab429e2",
+                      "size":  14854
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CoreImageFrameColorProfile.swift",
+                      "sha":  "6a04d5bdc01810b321796812688d9ff66fdcc6e1",
+                      "size":  3128
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/CursorAssetLibrary.swift",
+                      "sha":  "785af90c51a633e7c1c2d91cffeccfead4bc33cf",
+                      "size":  23626
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/DirectExportPipeline.swift",
+                      "sha":  "1ede7ce8c70497ad27149aa77df3c8dcc38504ff",
+                      "size":  36907
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/DogSCApp.swift",
+                      "sha":  "dd12ab233208aef10b4fedcfcaa2d22361ffa493",
+                      "size":  39774
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorActionMenu.swift",
+                      "sha":  "376816c44a13021cd8e37b790c8d5cf0287588da",
+                      "size":  8023
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorAppearanceToggleButton.swift",
+                      "sha":  "e5f303936e009a7242dc13f76194ffe409ac0d60",
+                      "size":  1621
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorBackgroundInspector.swift",
+                      "sha":  "45ec8ff28696d6c835e3fdeebf3101c566ba81db",
+                      "size":  31483
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorBarSlider.swift",
+                      "sha":  "499963e6d908c9d9c0216c59449a96bc2aae49e6",
+                      "size":  16553
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasDragFeedback.swift",
+                      "sha":  "827322f34f410093cb49388f04dcd54dc2e8cca9",
+                      "size":  9866
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasInteractionSupport.swift",
+                      "sha":  "0c411147b25ce168fff294df54ebb48c07b653c5",
+                      "size":  12749
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasOverlayInteraction.swift",
+                      "sha":  "e563dbb11de9857796afe8368354a0445bbf2f04",
+                      "size":  36440
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasOverlayQuickControls.swift",
+                      "sha":  "11bdefd26314ecd07c3f53b45b7f158aea634f33",
+                      "size":  22491
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasPreview.swift",
+                      "sha":  "e2bc4ab6d0f27bec639032489108be852ba3b1a5",
+                      "size":  70822
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasPreviewCaches.swift",
+                      "sha":  "19a4f76d2c50357cc59f3cfd0727a06d21766e53",
+                      "size":  12654
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasPreviewLayout.swift",
+                      "sha":  "8778cfc69125e250f76d8c0596c015871ce5fd01",
+                      "size":  10289
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasPreviewSupport.swift",
+                      "sha":  "b2bbe374a55fb33defd7a72e010ff154c11216ce",
+                      "size":  8606
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasRatioSelector.swift",
+                      "sha":  "b53101539158657520f665f7dc27ca2b7a177411",
+                      "size":  10749
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCanvasSleepPresentation.swift",
+                      "sha":  "8149c23d6ef0db316a6bf0e236b9f5a9fcad808a",
+                      "size":  1641
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorColorPalette.swift",
+                      "sha":  "e565f78a10d7110c4ce8de24001016cc049c22ac",
+                      "size":  8502
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorControls.swift",
+                      "sha":  "aa71d28a5d1b89326c39602d311a0091d32712c9",
+                      "size":  60098
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCropPresentation.swift",
+                      "sha":  "b6b4c91d4c1ff5b1bed431f0c7dcc77f0eb000ec",
+                      "size":  2751
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorCursor.swift",
+                      "sha":  "81e536dd7b1d15965d81ef931042ecf3421fa079",
+                      "size":  5338
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorDesignTokens.swift",
+                      "sha":  "ba4f66af2c6f83d4b2cfd5ada1fed3c946dccba6",
+                      "size":  15820
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorEffectTransfer.swift",
+                      "sha":  "5ade4d5c3a589197128e83ec1ca5360016aabb31",
+                      "size":  21280
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorExportRequest.swift",
+                      "sha":  "3368785b65b9d79036b23d83192326d18f817e98",
+                      "size":  16800
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorExportViews.swift",
+                      "sha":  "94e74467b2a190a1f56aa824b537242a2ec1ac5c",
+                      "size":  40051
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorFocusEffectInspector.swift",
+                      "sha":  "bba3e223ad33ccab8f3515cf064684c49818141f",
+                      "size":  6160
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorFramePreview.swift",
+                      "sha":  "b370747a182c167c0d7f47d55d3707a49ac1582c",
+                      "size":  5350
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorHexColorInput.swift",
+                      "sha":  "74419e01c0ef859fd87dab914ae0dda7c68af229",
+                      "size":  9885
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorArtwork.swift",
+                      "sha":  "1a68301d8841e31a4df3b2e539409ae30790b188",
+                      "size":  20538
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorCommands.swift",
+                      "sha":  "7b03d617bf7206bb53e03203db5935789e14f25b",
+                      "size":  27710
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorKnobs.swift",
+                      "sha":  "b4b69ed85eb3386b7927901780f5789be5a045bc",
+                      "size":  22160
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorMediaControls.swift",
+                      "sha":  "f45a815958be9551e0376eb1665636148d9407f2",
+                      "size":  61518
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorMotion.swift",
+                      "sha":  "4b64d7b06dc4f6f9c2d85d3ee4ac7fbe7da9eb82",
+                      "size":  13647
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorPalette.swift",
+                      "sha":  "c7d5142a16e19113db46bc5093eba8cfcf73b255",
+                      "size":  6730
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorScopeControls.swift",
+                      "sha":  "48435c37b68b78f9cde3648225b2174fb57f1700",
+                      "size":  5267
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorSection.swift",
+                      "sha":  "027b8a1e8b3ae218ac0730636316d1ab7d7dd4db",
+                      "size":  19174
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorTabBar.swift",
+                      "sha":  "4d89d120c81b84d2c6aef43452dfab567e355f07",
+                      "size":  3870
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorTransactions.swift",
+                      "sha":  "9125226243ef56b6013c03f524209eebd67ea327",
+                      "size":  21658
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInspectorView.swift",
+                      "sha":  "0402380c6642777363e7842e90b7915057ae5ec8",
+                      "size":  72813
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorInteractionLifecycle.swift",
+                      "sha":  "8abe2a3950de9c8da6e3b21b41fa706d420f1d07",
+                      "size":  963
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorKnobDrag.swift",
+                      "sha":  "40ec5354ef78231376df36150c5d5da7a7a98773",
+                      "size":  2248
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorKnobInput.swift",
+                      "sha":  "0221130a2b0dfb9e1c7c5b3d3a5f4ed164999a40",
+                      "size":  6059
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorLinearFocusCanvasOverlay.swift",
+                      "sha":  "e18c7d1bef735bcf11f9eaf2a70617bad50ba177",
+                      "size":  12385
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorLinearFocusRotationHandle.swift",
+                      "sha":  "a52e724892d98d37c58ddf6008df0f7da5e8d233",
+                      "size":  915
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorMagnetIcon.swift",
+                      "sha":  "377ce2ae30bae372aa628cea51931effb5ddec4e",
+                      "size":  459
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorMarkerListControl.swift",
+                      "sha":  "21aeffbbc6cc988f66c46dd0d1fc3778ee98fbcd",
+                      "size":  11919
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorMediaSession.swift",
+                      "sha":  "2db4a032e13a6a3dc3774ae6830423da5ce363b9",
+                      "size":  30127
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorMenuBridge.swift",
+                      "sha":  "90c144bd1c58e11b8fa091b4cd9e8b6926988f8a",
+                      "size":  14963
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorMockupTurntable.swift",
+                      "sha":  "fc8c7ca37d1c6fe3a5ff537ae125f1c4025e3396",
+                      "size":  7833
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorMotionCurveStyle.swift",
+                      "sha":  "c7f0fac231b8ff45c06251fed8823244d8a9f568",
+                      "size":  666
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorOpeningTimeline.swift",
+                      "sha":  "72de0f08ac51bd8e39f3b06bd10f64a43138294b",
+                      "size":  11725
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorOpeningTiming.swift",
+                      "sha":  "22d6ba171de3e8c153039648462b616cc09ffb6e",
+                      "size":  1976
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorOverlayInspector.swift",
+                      "sha":  "750850ff90abe3bd43cc2d7c4ff83389b43bb279",
+                      "size":  29012
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPersistenceIndicator.swift",
+                      "sha":  "c7edb4c8b53d8f2b12e65270769606989536eb41",
+                      "size":  3965
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackController.swift",
+                      "sha":  "dea4a0cbec32329575328f669b1d3bac3f253877",
+                      "size":  56574
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackHoverPreview.swift",
+                      "sha":  "cf00e915a7db3a0e70f4ee620b93f901d8ed33c4",
+                      "size":  6953
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackInitialFrameWaiter.swift",
+                      "sha":  "6c3bd213ac10c6be30758ed6999c698c7ff14794",
+                      "size":  2445
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackPausedFrames.swift",
+                      "sha":  "6bc02b6f32d6da8ce01d31c1ee15e606c2ffc5c5",
+                      "size":  4111
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackScrubbing.swift",
+                      "sha":  "d655fdee90dc80f05a7e265381f6224a79c7d2d8",
+                      "size":  3877
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackSurface.swift",
+                      "sha":  "e619dce5229f0116ecc06fbf8e395c769d675d71",
+                      "size":  25895
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPlaybackTimelineObserver.swift",
+                      "sha":  "d186686455f2744973288a652abd906ac0f57e2f",
+                      "size":  2081
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPopover.swift",
+                      "sha":  "5566ebce9264dd63ae452415ee2529c0570a79e5",
+                      "size":  3662
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorPositionPad.swift",
+                      "sha":  "c474e952ee2d9717e1d1826ef37b46e0da4c357e",
+                      "size":  13060
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorScenePresetSheet.swift",
+                      "sha":  "2a2590f2b7b86b1ec51d850d0751498e2c0cc8df",
+                      "size":  9054
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorScenePresets.swift",
+                      "sha":  "5a2502ba1a0de72ff9c99de3733becf8f8b7ead5",
+                      "size":  18148
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorSessionContext.swift",
+                      "sha":  "1a12310c1ab37a526b47cf44aa8e47e9670eab77",
+                      "size":  17297
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorShortcutCheatsheet.swift",
+                      "sha":  "b4ec33ee881c79ad664ae7c73afe6011a64fe9f2",
+                      "size":  6305
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorSliderKeyboardBridge.swift",
+                      "sha":  "7c84e3bdceb848d05523791eebcb02c2b73d8771",
+                      "size":  3008
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorSliderScale.swift",
+                      "sha":  "c2fd9222fb5da5344e134e03bc698f1236dd7603",
+                      "size":  3168
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorStore.swift",
+                      "sha":  "1605b8ecc9422520fa4f0c78fca03f451f1c230d",
+                      "size":  55982
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorStylePresetStore.swift",
+                      "sha":  "2e55c7c1a2974f06353b64d7f1cb80d87c791f7c",
+                      "size":  5983
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorSymbol.swift",
+                      "sha":  "58597a0641d5419ed8185a56e0a5787d5cba6aaf",
+                      "size":  5887
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTextInputHitTesting.swift",
+                      "sha":  "e978c94126977e7424c5ff0412e39d14b2e45f56",
+                      "size":  2430
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorThumbnailPermits.swift",
+                      "sha":  "c908a2d4a090f8956426ceb0863381ef1cc918d2",
+                      "size":  1534
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTiltPad.swift",
+                      "sha":  "60b65a0ffa4d5953ce2d4097546dca372817ed80",
+                      "size":  9939
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineAuthoredOrder.swift",
+                      "sha":  "457a5602e3df1f29bd339ba68873e68064b66cda",
+                      "size":  1704
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineCameraSync.swift",
+                      "sha":  "8e2ae69b0b7aef1afeb074839536cf65d3afebc1",
+                      "size":  2100
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineClipChrome.swift",
+                      "sha":  "e01092ad8f34da0bd23d91c927cd5b6afb990e89",
+                      "size":  4126
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineClipGeometry.swift",
+                      "sha":  "5506123ef05013c5dbca0bbd82b763fd51fc364e",
+                      "size":  1161
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineDerivedPresentationCache.swift",
+                      "sha":  "1971087793ac3f6f8a7ca329566e62d42c4892ae",
+                      "size":  12354
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineFilmstrip.swift",
+                      "sha":  "d6adc84a8270823ba1852925dda15200d8bfb09b",
+                      "size":  15337
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineHoverGuide.swift",
+                      "sha":  "b489e2a8b4ad648f0ee640b6b09097b2c0f4879c",
+                      "size":  7941
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineInteraction.swift",
+                      "sha":  "4670fdb30aacce58f2ba5ebcbebb229556260ba2",
+                      "size":  31789
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineLaneLabel.swift",
+                      "sha":  "3b51af7c387edcac19e16104db6fe5d115108d23",
+                      "size":  5650
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineLayout.swift",
+                      "sha":  "29ec3b9ef66453ce8e88be6b2461fa81ad07fff1",
+                      "size":  68039
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineMagneticSnap.swift",
+                      "sha":  "376cb652e890ff0b090d26c3f08bfe36f5976a8e",
+                      "size":  7881
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineMergedWaveform.swift",
+                      "sha":  "3597bfc07cd5f362afbfc58c31b07094f4b32693",
+                      "size":  7757
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineMotionEditing.swift",
+                      "sha":  "c8f275ac3153a13833889b5899ecb9b1c01158f8",
+                      "size":  50474
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineOverlayTracks.swift",
+                      "sha":  "9a7c48bcfa6e703ffde33c3519ac0000601363c7",
+                      "size":  24248
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelinePrimaryEditing.swift",
+                      "sha":  "4d08e3abe75ab13fc4ea2ac9227b1284a247f0bf",
+                      "size":  47001
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineRecordingMarkers.swift",
+                      "sha":  "de3256887a25e3af8fcf178c962f76109dd6d30c",
+                      "size":  5039
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineTrackVisibility.swift",
+                      "sha":  "083facc54b036453cfd4dc04f11c6caa2c588b5e",
+                      "size":  14190
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineTransportUtilities.swift",
+                      "sha":  "fd2c4cd9b4c141c17025bf95e13b46d5b617904a",
+                      "size":  6497
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineView.swift",
+                      "sha":  "75978b07ebf421ebf8ae08170949c241ffb2962b",
+                      "size":  56843
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineWaveformCache.swift",
+                      "sha":  "af3e9d31a4c349ff2d912e881a13a51aff500a90",
+                      "size":  5433
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTimelineZoomTransport.swift",
+                      "sha":  "f0d18c0c338bee440742fd28ac5d570ee58d254d",
+                      "size":  58944
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorTransientNotice.swift",
+                      "sha":  "5a50b7a5680de77882cf1ed0324f622512f47a35",
+                      "size":  3778
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorView.swift",
+                      "sha":  "7c4cc354966db104277ad9b5e31648133fb847d1",
+                      "size":  67829
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorViewCropAndPreset.swift",
+                      "sha":  "d0073f9a3e4dd7743b5f7cff9eb90883497e2691",
+                      "size":  3113
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorVisualEffectsControls.swift",
+                      "sha":  "7d1fe1840b0dc90def7b5b7468555f1c949748c6",
+                      "size":  23744
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorWallpaperAccordion.swift",
+                      "sha":  "78187c113d2937fea9946722f9817bc6286bb0cd",
+                      "size":  3893
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorWindowChromeInteraction.swift",
+                      "sha":  "ecdee41128a63ee974fe215ef1bbc73a136ea998",
+                      "size":  2929
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorWindowLifecycleBridge.swift",
+                      "sha":  "dbd83d3e4f5ec21cc3e21185800b9f0726de95d8",
+                      "size":  8134
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorWorkspaceLayout.swift",
+                      "sha":  "ad6499d0e9ce168bc2530741d43c95cc5771678f",
+                      "size":  3840
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorWorkspaceSurface.swift",
+                      "sha":  "d937c490076dd2133ca32d898f3239421fb7aad4",
+                      "size":  13363
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorZoomEnvelope.swift",
+                      "sha":  "26442ddab410deee8bc4243ee5888745b7c4a714",
+                      "size":  14882
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorZoomPhaseBar.swift",
+                      "sha":  "0c0c1eda1de6cc78764258c9a6e727095c440a7c",
+                      "size":  3078
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EditorZoomViews.swift",
+                      "sha":  "ff3984e9f864f37ec3755e705eba252fc9da226a",
+                      "size":  11144
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/EscapeDismissibleWindow.swift",
+                      "sha":  "3ba8c98f812aff58b26ea788409167bfbbb3cf55",
+                      "size":  424
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ExportActivityWatchdog.swift",
+                      "sha":  "5557ddbcffbb5dc58c4be48ae3a2b35ef3b21f0d",
+                      "size":  1702
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ExportFileTransaction.swift",
+                      "sha":  "b8a2fc42e080057401652677d59e82382e2d21e1",
+                      "size":  1392
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ExportLoopingWallpaperVideoReader.swift",
+                      "sha":  "7f782ddc1ff3f6c1fa5b9c390e534e8dfcc96b2d",
+                      "size":  3499
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ExportProgressRelay.swift",
+                      "sha":  "1162767620e404715396e3dbc194cbdcf6701dd4",
+                      "size":  2752
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ExportStatus.swift",
+                      "sha":  "234db6140c6a1feb8436278fe0795d67c8f816e2",
+                      "size":  3784
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/FirstLaunchIntroduction.swift",
+                      "sha":  "79721bed5cfd2bd625a11b0cff0f766730f2d63d",
+                      "size":  26025
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/FirstUseTour.swift",
+                      "sha":  "af9d87b6a3063166b04257bd087784308c6826c0",
+                      "size":  33861
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/FirstUseTourHighlight.swift",
+                      "sha":  "fea927c5d115afe7a24c1a4ff26b5c45d3589b75",
+                      "size":  1966
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/MediaAnalysis.swift",
+                      "sha":  "76718097452fdf11c51604eba735a2ab550b2b42",
+                      "size":  12975
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/MicrophoneRecorder.swift",
+                      "sha":  "57553c14b9e98a7de18e16f492f972d04ee378e2",
+                      "size":  36789
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/MotionInspectorViews.swift",
+                      "sha":  "0ead00453c8ce02be068a65aebf59d30c9b364d7",
+                      "size":  36345
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/NativeScreenRecording.swift",
+                      "sha":  "9ec2e128795a91d7e2f537cf942128f30c54e7d9",
+                      "size":  41885
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/PermissionOnboardingContent.swift",
+                      "sha":  "68eb7ff57502eca7c14ef8cc8455cfa361b4f9bf",
+                      "size":  13715
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/PermissionTourFlow.swift",
+                      "sha":  "1a1cf9a19b273475193686ba8b71a4f84d28c873",
+                      "size":  2622
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/PointerEventRecorder.swift",
+                      "sha":  "7ad3a4546f4bb62aca89e7c1dc755afddf93db24",
+                      "size":  21746
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/PreviewAnimationPreparation.swift",
+                      "sha":  "6ec7826540ea71462aeeb5a7647f4be349832e31",
+                      "size":  3546
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/PreviewFrameDiagnostics.swift",
+                      "sha":  "4c57f404e8457d9b359430418dc0d39de0cb3853",
+                      "size":  8470
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/PreviewWallpaperVideoPlayback.swift",
+                      "sha":  "c436c28c41a4b88e0f934b344d643619792242ab",
+                      "size":  10261
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectCatalogSnapshot.swift",
+                      "sha":  "2be621167eb07fe3d7aed8c1f25e8a2ccb13eab0",
+                      "size":  734
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectDocument.swift",
+                      "sha":  "50e685fe03dfc77128da77773c0ebe1a891fd4cc",
+                      "size":  838
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectMediaExchange.swift",
+                      "sha":  "bfc1f8cf00b1ec1005a512bb460c05b89762025e",
+                      "size":  5807
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectOpening.swift",
+                      "sha":  "d2ff0ce1ac5f4f8ffd47304ecae99bd4ed14401c",
+                      "size":  9535
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectPackageDisposal.swift",
+                      "sha":  "f7b9b5f209c26578fade093076179b7693b6b7bb",
+                      "size":  1319
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectSessionPersistenceController.swift",
+                      "sha":  "d468c077a5e966b8303ecca993aadae664e6feee",
+                      "size":  15489
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectStore.swift",
+                      "sha":  "85c91ecd971b5059e84cead3d02db6c8374b7a50",
+                      "size":  59435
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ProjectWorkspace.swift",
+                      "sha":  "5c2b4cf3c9798ebd90e9268af7be3252c3e97157",
+                      "size":  3609
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderAccessibility.swift",
+                      "sha":  "246dc312ea58f20d2a262da726c75c39400ae66d",
+                      "size":  450
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderConfigurationViews.swift",
+                      "sha":  "cb81f9daffa380b016a02016def063f90c0b4964",
+                      "size":  19478
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderInputToggle.swift",
+                      "sha":  "53d2fa316242ec82160bd8824dbaddecbcbcf234",
+                      "size":  3203
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderIslandLayout.swift",
+                      "sha":  "5e15b0f2e701492b49da2670ec9f9100ba0241ff",
+                      "size":  1173
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderMemo.swift",
+                      "sha":  "8680ab2f0f656c7e0a87c48add23523b3da2c128",
+                      "size":  19914
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderNativeControls.swift",
+                      "sha":  "990484fcf257935d4324539487f9ec1c1494e189",
+                      "size":  11812
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderPanelController.swift",
+                      "sha":  "59bf3d4317781b458ee62453b3980e02a2e69788",
+                      "size":  41284
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderPanelInteraction.swift",
+                      "sha":  "2fb3b9aff36458bb4867b4545456d381373f27c6",
+                      "size":  4426
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderPanelTransition.swift",
+                      "sha":  "7566c565d6701f8707df78261fb302be95a79042",
+                      "size":  2068
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderPermissionView.swift",
+                      "sha":  "b29a6fc1f37a29f0640517afee1f7dc2009bcc1f",
+                      "size":  25784
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderPopover.swift",
+                      "sha":  "e3ae39604f3571939296d56ccf9375b364928915",
+                      "size":  12641
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderSaveActions.swift",
+                      "sha":  "86d4529e302e9da89a28aa8daa92387310b1c2bb",
+                      "size":  2591
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderSetupSurface.swift",
+                      "sha":  "5d1fac4cbc1ee9936a9a34a135ea063aa7fe8b9e",
+                      "size":  11862
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderSourceThumbnail.swift",
+                      "sha":  "fec265394671157319ea9d8bd1570b35dc6a3596",
+                      "size":  1704
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderStartAvailability.swift",
+                      "sha":  "cad42d8a3dc2f86fe119b0cf4516f3afdcc9d6b9",
+                      "size":  1287
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderSurfaceStyle.swift",
+                      "sha":  "c9ed5ccf4976db37a2d06c1ed75806e3d8ef9c0b",
+                      "size":  15750
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderViewStyle.swift",
+                      "sha":  "dffc2f4779a3227d5160873743fe4cec8842aade",
+                      "size":  770
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecorderViews.swift",
+                      "sha":  "1acb310d8e579185c7944b7ad3ba873d495e8b3a",
+                      "size":  20735
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingCompletionTransition.swift",
+                      "sha":  "b53e65f5773ec372117837973eb96f34f12fc7fb",
+                      "size":  5529
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingCompletionWindow.swift",
+                      "sha":  "26f580e850293b3ea4c614035ea36e6227836e4d",
+                      "size":  24029
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingMarkers.swift",
+                      "sha":  "c32e66251cabcb31259704bf9af78ccccc568d5e",
+                      "size":  3558
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingPerformanceMonitor.swift",
+                      "sha":  "f742b6125c652a2a82c090bdba7b1885d4050408",
+                      "size":  5405
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingPointerFinalization.swift",
+                      "sha":  "8802d93fe1ae49d74af140b0ac49247c700569ed",
+                      "size":  1714
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingProjectEditor.swift",
+                      "sha":  "60609e32215b76f9711b0a9f09a354161de40dd0",
+                      "size":  4630
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingRecoveryJournal.swift",
+                      "sha":  "20b5987a4578df706b153101d11bd3523b923a99",
+                      "size":  1891
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingRun.swift",
+                      "sha":  "802bc92da7e1c7d952e678cb973c9c33ff4e05b3",
+                      "size":  10391
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/RecordingTrackFinalizer.swift",
+                      "sha":  "b1abeae1d738fb0f04e245276e797ee9143a7af4",
+                      "size":  10460
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SampleBufferTimeRetimer.swift",
+                      "sha":  "cff64ef6a1d8e926cf43b0e2c05e6ac49135f05d",
+                      "size":  3303
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ScenePresetBackgroundAsset.swift",
+                      "sha":  "b61d55975eb47def6a183797faf8d01152bd6fab",
+                      "size":  2111
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ScreenCaptureFrameMetadata.swift",
+                      "sha":  "d08a9fd99e24ec1d7d6f10e3c9807f5b390eb5e4",
+                      "size":  1259
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ScreenCaptureOutput.swift",
+                      "sha":  "55333938f51278e3b130b894ad5a85c18ef75a37",
+                      "size":  47306
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ScreenRecorder.swift",
+                      "sha":  "d56e69b4bb7483830315f15ed47667bdc93637cb",
+                      "size":  51447
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ScreenRecorderRunSafety.swift",
+                      "sha":  "2b0cc700916ef5742ab0cf7364275053002f4549",
+                      "size":  8335
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/ScreenTopology.swift",
+                      "sha":  "eab72aa5cc786fa0b0322399114d9213bca182bd",
+                      "size":  10905
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SettingsAppearanceMiniature.swift",
+                      "sha":  "e1b4cdc27eb5405b730f58ae1b2d003210b437f1",
+                      "size":  1561
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedFrameCompositor.swift",
+                      "sha":  "2e3ea08e928840f99e96c3f4842cd83a20488ab6",
+                      "size":  948
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedFrameCursorRenderer.swift",
+                      "sha":  "88f859848ae6597bb0816caaed0a085d8254d923",
+                      "size":  12433
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedFrameOverlayRenderer.swift",
+                      "sha":  "efd4873700c8ecd139be5d944826fd809007addd",
+                      "size":  9225
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedFrameRenderer.swift",
+                      "sha":  "e31e80ce2c0d842344c3c45d984b3f7746d371df",
+                      "size":  92301
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedPreviewEffectPreparation.swift",
+                      "sha":  "62bac8254c8506e9933cbe6418fa57d0ba09a1c9",
+                      "size":  6156
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedPreviewFramePipeline.swift",
+                      "sha":  "ba734b9202da56ea4a9ea0f6e3082094c39f8277",
+                      "size":  21385
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedPreviewLayerRetirement.swift",
+                      "sha":  "7adc87bca7f62284a54446c46e4f24ad9704637c",
+                      "size":  8736
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedPreviewRenderPipeline.swift",
+                      "sha":  "7b2ede65b25da86c5557d1242b58e8630e3b5adb",
+                      "size":  9223
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedPreviewWindowVisibility.swift",
+                      "sha":  "d24483ee3a74b0335b6c4ab860b31ec3fa5f7717",
+                      "size":  9596
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SharedRenderedPreviewSurface.swift",
+                      "sha":  "9227adb38c279338b5d8315b89deab7627874065",
+                      "size":  58475
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/SystemWallpaperLibrary.swift",
+                      "sha":  "15a62198088320c13839a6699ac010b93293f5f2",
+                      "size":  36635
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/TimelineAudioGainProcessor.swift",
+                      "sha":  "0e0f4e2e94e3064899ff21af6b2577993a1b61cf",
+                      "size":  8749
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/TimelineCompositionBuilder.swift",
+                      "sha":  "1a1e1ba51bd130bc64508c8fa96d006d2bc481c9",
+                      "size":  29140
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/VideoExporter.swift",
+                      "sha":  "c5e3300833d41d9b8f53c6afa1c5a662690583cb",
+                      "size":  26709
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/WallpaperImageLoading.swift",
+                      "sha":  "d5c295805e3e99356c1b6bc4623c73bf44201a34",
+                      "size":  4253
+                  },
+                  {
+                      "path":  "Sources/DogSCApp/WindowAppearanceTransition.swift",
+                      "sha":  "43645ed31aff09edd80177f6ca997ec2d0c638ba",
+                      "size":  4617
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/AudioCaptureDiagnostics.swift",
+                      "sha":  "695d11bf3a27f5c4d45e4bc8977e4de3f7fa3a8a",
+                      "size":  2169
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/AutoZoomPlanner.swift",
+                      "sha":  "93f450111f2afb9ff689f9becd4d11f79ffcf37f",
+                      "size":  27741
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/BoundedMemoizationCache.swift",
+                      "sha":  "e281d85d1d7c8b7ce0d8cf4074e137f88a249b26",
+                      "size":  2990
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CameraCaptureDiagnostics.swift",
+                      "sha":  "5bd8853e15ce471666b82ad16824257ed34e4723",
+                      "size":  10168
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CameraContentFill.swift",
+                      "sha":  "4d348283c88cd567279428798cb936e5947f83cb",
+                      "size":  4129
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CameraMotion.swift",
+                      "sha":  "7f2910de5714559cf075f586b8f748a43f608067",
+                      "size":  15840
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CanvasCustomAspectRatio.swift",
+                      "sha":  "3156ab43517ae98ae36927d3708c83b58e4c95c5",
+                      "size":  868
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CaptureConfiguration.swift",
+                      "sha":  "d44ebee4b154e3e946024a397aada7166012d946",
+                      "size":  20204
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CompositionScene.swift",
+                      "sha":  "723d6500c89a1217b35710d582769ffbd6e00e09",
+                      "size":  21809
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/CursorRenderGeometry.swift",
+                      "sha":  "0cdb27e03fa63add7ab923e3cb38e7e2b5a387cb",
+                      "size":  14121
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/EditorTimeline.swift",
+                      "sha":  "19e0132bf5da4a6ccf1d45f600b5dbf4931dc49a",
+                      "size":  38828
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ElementMotion.swift",
+                      "sha":  "222a8a943681afbc11b213ab8bc2548808aa9db5",
+                      "size":  1530
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ExportPolicy.swift",
+                      "sha":  "b74ae862a8d47cea8c57acbf1e1d96a28155c3d4",
+                      "size":  2819
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ExportSettings.swift",
+                      "sha":  "400460f52a9124cd37729b2ab0e90fcda1861b40",
+                      "size":  645
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/FocusEffect.swift",
+                      "sha":  "df25ef380f50bc856dd0a1a4d97c70e6b9258df8",
+                      "size":  5156
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/FrameScene.swift",
+                      "sha":  "6e150fca1363adf9cb6950958798bba963d8051e",
+                      "size":  51259
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/HexColor.swift",
+                      "sha":  "9bf26fb97b8d8cd25088e96f668f0aa420e7650d",
+                      "size":  2611
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/MediaTimeRange.swift",
+                      "sha":  "6c4e1e45d45a1dade447a6bb212312d87416c04a",
+                      "size":  1349
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/MediaTimeline.swift",
+                      "sha":  "3333a358400bb42fd1b4dfbe43677a0ae4562e16",
+                      "size":  5333
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/OutputFrameSchedule.swift",
+                      "sha":  "78ed8402c32a358ea2165dfbccb236bd31e84885",
+                      "size":  3578
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/OverlayTimeline.swift",
+                      "sha":  "2746d66fc2efa66c183b47a98472ca59150e710e",
+                      "size":  15566
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/PointerEventTimelineOrdering.swift",
+                      "sha":  "1534b334627c103845d730a36979bc1acb745641",
+                      "size":  1182
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/PointerTimelineAlignment.swift",
+                      "sha":  "1fe946fd90ccbaaac85179e1677aa1ead3b6e796",
+                      "size":  2222
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/PointerTrack.swift",
+                      "sha":  "2519f55532e0013f08df91af1e978b8b33328717",
+                      "size":  36029
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectMediaModel.swift",
+                      "sha":  "6650de8db6ca6daec8bb48721ca670cd57cbc6a2",
+                      "size":  17161
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectModel.swift",
+                      "sha":  "df436f4990c37e4ee5473a58978a7e8cee16c347",
+                      "size":  54025
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectPointerTrack.swift",
+                      "sha":  "6a6a2b50e0ded3bd5245eb176aa81ed8fcf96c2d",
+                      "size":  19446
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectTimeline.swift",
+                      "sha":  "952910fcb9d44dff5eec30567f95d83d37c4fa99",
+                      "size":  12995
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectTimelineEditing.swift",
+                      "sha":  "2a697aa0e6e4d3c0e95ee8bac98b9c8b7b7ee0e1",
+                      "size":  41300
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectTimelineEditingTransforms.swift",
+                      "sha":  "a4fd734cce19eda2498a27b95f382fde20f13384",
+                      "size":  47533
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectTimelineRetime.swift",
+                      "sha":  "fea3051d316994b73151ab23c8603fb90dfe9a03",
+                      "size":  7929
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ProjectValidator.swift",
+                      "sha":  "23a0674ee1530acc2b2c97b4a6a166371c31488e",
+                      "size":  8836
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/RecordingMarker.swift",
+                      "sha":  "d4adc92e15071c672c013a3422d23b286b67db7a",
+                      "size":  566
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/RecordingPerformanceDiagnostics.swift",
+                      "sha":  "d8c3880caa7e155c91dbe77afbe1dc42a34509c2",
+                      "size":  5737
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ScreenFrameDefaults.swift",
+                      "sha":  "e6f3eb4ae91dc6215760186afbcb920f0620423a",
+                      "size":  2685
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ScreenMotion.swift",
+                      "sha":  "c14d2af3fb6ee92b0fca4b8d6fe7908eb7f888fc",
+                      "size":  25194
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ScreenMotionCreationStyle.swift",
+                      "sha":  "11049a695775190836fb1e49fec6fa9b289b1747",
+                      "size":  2051
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ScreenProjection.swift",
+                      "sha":  "77926aa8a0cbe0c31e1f560c4bed452fd417bf39",
+                      "size":  13838
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/StickerTransition.swift",
+                      "sha":  "1aed32eff71db1140976a3f259f3192bdf88e809",
+                      "size":  12778
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/TimelineMap.swift",
+                      "sha":  "ba99541260a4a98fadf76b1ace41c78f00358f25",
+                      "size":  11304
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/TimelineMediaPlan.swift",
+                      "sha":  "e5619eb4f117c33ed9eec0e01834aacebf184b8e",
+                      "size":  16109
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/TimelineTrackOrdering.swift",
+                      "sha":  "0a71de028409c9d6b32d547e192fd511c78c0f78",
+                      "size":  2090
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ZoomAnimation.swift",
+                      "sha":  "6796aabca452264b19404ccda8be8ad663fbf372",
+                      "size":  38150
+                  },
+                  {
+                      "path":  "Sources/RecorderCore/ZoomTransitionResolution.swift",
+                      "sha":  "c557596ae6e0d420b45833c7c1422c0bf0706631",
+                      "size":  2757
+                  },
+                  {
+                      "path":  "build-app.sh",
+                      "sha":  "7d4ee2b6b3fe969fb2d25d222d39b7b278c8d3a9",
+                      "size":  4803
+                  },
+                  {
+                      "path":  "docs/images/editor.png",
+                      "sha":  "094d879be49b02a07bf33fcc03159bed1a965f30",
+                      "size":  2480651
+                  },
+                  {
+                      "path":  "docs/images/motion.png",
+                      "sha":  "96e1ffca2f387cab2e1c8e008775d77c99716b74",
+                      "size":  2869026
+                  }
+              ]
+}

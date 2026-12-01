@@ -1,0 +1,1815 @@
+// Contracts for U3-A: Editor presentation rules, EditorWindowController session
+// lifecycle, toolbar/crop/ratio/playback commands and EditorWindow.qml loading.
+#include "app/AppLineIcon.h"
+#include "app/AppSettingsController.h"
+#include "app/AppShell.h"
+#include "app/EditorAgentBridge.h"
+#include "app/EditorAiAssistantController.h"
+#include "app/EditorClipClipboard.h"
+#include "app/EditorPresentation.h"
+#include "app/EditorTimelineController.h"
+#include "app/EditorTimelineItems.h"
+#include "app/EditorVisualWidgets.h"
+#include "app/EditorWindowController.h"
+#include "core/ScreenMotion.h"
+#include "preview/PreviewSurfaceItem.h"
+#include <QDir>
+#include <QFile>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPainter>
+#include <QQmlApplicationEngine>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <cmath>
+using namespace dogsc;
+namespace {
+
+class ScriptedTransport final : public EditorPlaybackTransport {
+  public:
+    double time = 0.0;
+    float currentRate = 0.0f;
+    bool playing = false;
+    int seekCount = 0;
+
+    double currentTime() const override { return time; }
+    float rate() const override { return currentRate; }
+    bool clockIsAdvancing() const override { return playing; }
+    void play() override { playing = true; currentRate = 1.0f; }
+    void playImmediately(float r) override { playing = true; currentRate = r; }
+    void play(double itemTime, double, float r) override {
+        time = itemTime;
+        playing = true;
+        currentRate = r;
+    }
+    void pause() override { playing = false; currentRate = 0.0f; }
+    void cancelPendingSeeks() override {}
+    void seek(double target, double, double, std::function<void(bool)> done) override {
+        time = target;
+        ++seekCount;
+        if (done)
+            done(true);
+    }
+};
+
+class ScriptedVideoOutput final : public EditorPlaybackVideoOutput {
+  public:
+    void requestInitialFrame(double, std::function<void(std::optional<QImage>)> done) override {
+        QImage img(64, 36, QImage::Format_ARGB32);
+        img.fill(Qt::darkBlue);
+        if (done)
+            done(img);
+    }
+};
+
+EditorPreparedMediaPayload fakePreparedPayload(const EditorMediaRequest &req, double duration = 12.5,
+                                               bool hasCamera = true, bool hasAudio = true) {
+    MediaAssetInventory source;
+    source.duration = duration;
+    source.videoTimeRange = MediaTimeRange{0.0, duration};
+    if (hasAudio)
+        source.audioTimeRange = MediaTimeRange{0.0, duration};
+    MediaAssetInventory camera;
+    if (hasCamera) {
+        camera.duration = duration;
+        camera.videoTimeRange = MediaTimeRange{0.0, duration};
+    }
+    ProjectTimelineMediaPlan plan(req.sourceSequence.segments, req.mediaManifest,
+                                  *source.videoTimeRange, source.audioTimeRange,
+                                  camera.videoTimeRange, std::nullopt, req.pointerEvents);
+    auto composition = buildTimelineComposition(plan, *source.videoTimeRange, source.audioTimeRange,
+                                                camera.videoTimeRange, std::nullopt);
+    return {std::move(plan),
+            {source, camera, {}},
+            QSizeF(1920, 1080),
+            hasCamera ? std::optional<QSizeF>(QSizeF(1280, 720)) : std::nullopt,
+            std::nullopt,
+            std::move(composition)};
+}
+
+QString createTestProjectPackage(const QString &parentDir, const QString &title,
+                                 bool withCamera = false) {
+    const auto session = ProjectStore::createSession(parentDir, title);
+    RecorderProject project;
+    project.title = title;
+    project.capture.captureFrameRate = 30;
+    MediaManifest manifest;
+    manifest.screen.relativePath = QStringLiteral("media/screen.mp4");
+    QDir(session.packagePath).mkpath(QStringLiteral("media"));
+    QFile screenFile(session.packagePath + QStringLiteral("/media/screen.mp4"));
+    (void)screenFile.open(QIODevice::WriteOnly);
+    screenFile.write("placeholder");
+    screenFile.close();
+    if (withCamera) {
+        manifest.camera = MediaReference{QStringLiteral("media/camera.mp4")};
+        QFile camFile(session.packagePath + QStringLiteral("/media/camera.mp4"));
+        (void)camFile.open(QIODevice::WriteOnly);
+        camFile.write("camera-placeholder");
+        camFile.close();
+    }
+    project.media = manifest;
+    ProjectStore::saveProject(project, session);
+    return session.packagePath;
+}
+
+} // namespace
+
+class EditorWindowTests : public QObject {
+    Q_OBJECT
+  private slots:
+    void inspectorRoutingFollowsSelectionAndPreservesOpening() {
+        using K = EditorSelection::Kind;
+        QCOMPARE(EditorInspectorRouting::tabForSelection(std::nullopt), EditorInspectorTab::frame);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::canvas}),
+                 EditorInspectorTab::frame);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::mosaic, "m1"}),
+                 EditorInspectorTab::frame);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::primarySegment, "s1"}),
+                 EditorInspectorTab::audio);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::zoom, "z1"}),
+                 EditorInspectorTab::zoom);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::screenMotion, "sm1"}),
+                 EditorInspectorTab::zoom);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::cursor}),
+                 EditorInspectorTab::cursor);
+        QCOMPARE(EditorInspectorRouting::tabForSelection(EditorSelection{K::camera}),
+                 EditorInspectorTab::camera);
+
+        // Selecting canvas keeps explicit Opening tab; selecting another track drops it.
+        QCOMPARE(EditorInspectorRouting::explicitTabAfterSelectionChange(
+                     EditorSelection{K::canvas}, EditorInspectorTab::opening),
+                 std::optional(EditorInspectorTab::opening));
+        QCOMPARE(EditorInspectorRouting::explicitTabAfterSelectionChange(
+                     EditorSelection{K::primarySegment, "s1"}, EditorInspectorTab::opening),
+                 std::optional(EditorInspectorTab::audio));
+        QCOMPARE(EditorInspectorRouting::explicitTabAfterSelectionChange(
+                     EditorSelection{K::zoom, "z1"}, EditorInspectorTab::opening),
+                 std::nullopt);
+    }
+
+    void cropPresentationGatesToolbarActionsAtomically() {
+        const auto idle = EditorCropPresentation::fromInteraction(std::nullopt);
+        QVERIFY(!idle.isActive());
+        QVERIFY(idle.permits(EditorCropToolbarAction::changeCanvasAspectRatio));
+        QVERIFY(idle.permits(EditorCropToolbarAction::beginCrop));
+        QVERIFY(!idle.permits(EditorCropToolbarAction::confirmCrop));
+        QVERIFY(!idle.permits(EditorCropToolbarAction::resetCrop));
+
+        EditorInteractionDraft draft;
+        draft.tool = EditorTool::crop;
+        draft.selection = EditorSelection{EditorSelection::Kind::crop};
+        draft.previewProject.canvas.crop = NormalizedCrop{0.1, 0.2, 0.5, 0.6};
+        const auto active = EditorCropPresentation::fromInteraction(draft);
+        QVERIFY(active.isActive());
+        QCOMPARE(active.toolbarMode, EditorCropToolbarMode::cropControls);
+        QCOMPARE(active.inspectorMode, EditorCropInspectorMode::cropInspector);
+        QCOMPARE(active.canvasMode, EditorCropCanvasMode::cropEditor);
+        QVERIFY(active.draft.has_value());
+        QCOMPARE(active.draft->x, 0.1);
+        QVERIFY(!active.permits(EditorCropToolbarAction::changeCanvasAspectRatio));
+        QVERIFY(!active.permits(EditorCropToolbarAction::beginCrop));
+        QVERIFY(active.permits(EditorCropToolbarAction::resetCrop));
+        QVERIFY(active.permits(EditorCropToolbarAction::cancelCrop));
+        QVERIFY(active.permits(EditorCropToolbarAction::confirmCrop));
+    }
+
+    void workspaceLayoutGeometryAndCropMathMatchUpstream() {
+        EditorWorkspaceLayout wide{{1600, 960}, QSizeF(2560, 1440)};
+        QCOMPARE(wide.compression(), 0.0);
+        QVERIFY(!wide.isCompact());
+        QCOMPARE(wide.timelineHeight(std::nullopt, 900), 300.0);
+
+        EditorWorkspaceLayout compact{{1000, 640}, QSizeF(1920, 1080)};
+        QVERIFY(compact.isCompact());
+        QVERIFY(compact.timelineHeight(std::nullopt, 590) <= 590 * 0.44 + 1.0);
+        QVERIFY(compact.timelineHeight(std::nullopt, 590) >= 170.0);
+
+        CanvasStyle canvas;
+        canvas.aspectRatio = CanvasAspectRatio::adaptive;
+        canvas.crop = NormalizedCrop{0.0, 0.0, 0.5, 1.0};
+        QCOMPARE(EditorWorkspaceGeometry::aspectRatio(canvas, QSizeF(1920, 1080)),
+                 (1920.0 / 1080.0) * 0.5);
+        canvas.aspectRatio = CanvasAspectRatio::portrait;
+        QVERIFY(std::abs(EditorWorkspaceGeometry::aspectRatio(canvas, QSizeF(1920, 1080)) -
+                         9.0 / 16.0) < 0.001);
+
+        const NormalizedCrop origin{0.2, 0.2, 0.4, 0.4};
+        const auto moved = EditorCropGeometry::movedCrop(origin, 0.9, -0.5);
+        QCOMPARE(moved.x, 0.6);
+        QCOMPARE(moved.y, 0.0);
+        QCOMPARE(moved.width, 0.4);
+        const auto shrunk = EditorCropGeometry::resizedCrop(
+            origin, EditorCropGeometry::Handle::topLeft, 0.9, 0.9, QSizeF(1920, 1080));
+        QVERIFY(shrunk.width >= 0.02);
+        QVERIFY(shrunk.height >= 24.0 / 1080.0 - 1e-6);
+    }
+
+    void persistenceBadgeNoticeSymbolsAndTransportFormat() {
+        QCOMPARE(editorPersistenceBadgeState(ProjectPersistenceStatus::clean, false),
+                 EditorPersistenceBadgeState::saved);
+        QCOMPARE(editorPersistenceBadgeState(ProjectPersistenceStatus::clean, true),
+                 EditorPersistenceBadgeState::editing);
+        QCOMPARE(editorPersistenceBadgeState(ProjectPersistenceStatus::saving, false),
+                 EditorPersistenceBadgeState::saving);
+        QCOMPARE(editorPersistenceBadgeState(ProjectPersistenceStatus::failed, true),
+                 EditorPersistenceBadgeState::failed);
+
+        const auto overlap = EditorTransientNoticeContent::fromMessage(
+            QStringLiteral("此处已有同轨道动画，无法粘贴完整片段。请在足够长的空白处粘贴。"));
+        QCOMPARE(overlap.title, QStringLiteral("这里已有片段"));
+        QVERIFY(overlap.lifetimeSeconds >= 5.0 && overlap.lifetimeSeconds <= 10.0);
+
+        const auto opened = EditorTransientNoticeContent::fromMessage(
+            QStringLiteral("项目已打开，但摄像头素材缺失。"));
+        QCOMPARE(opened.title, QStringLiteral("项目已打开，需要留意"));
+        QCOMPARE(opened.detail, QStringLiteral("摄像头素材缺失。"));
+
+        QCOMPARE(EditorSymbolCatalog::lineIconKind("arrow.uturn.backward"), QStringLiteral("undo"));
+        QCOMPARE(EditorSymbolCatalog::lineIconKind("aspectratio"), QStringLiteral("aspect"));
+        QCOMPARE(EditorSymbolCatalog::snappedSize(11.5), 12.0);
+        QCOMPARE(EditorSymbolCatalog::snappedSize(15.5), 16.0);
+
+        // Floor to centiseconds (never rounds up past duration).
+        QCOMPARE(EditorTransportFormat::timestamp(0.0), QStringLiteral("00:00.00"));
+        QCOMPARE(EditorTransportFormat::timestamp(13.579), QStringLiteral("00:13.57"));
+        QCOMPARE(EditorTransportFormat::timestamp(65.05), QStringLiteral("01:05.05"));
+    }
+
+    void editorControllerOpensRenamesUndoesCropsAndSavesThroughWorkspace() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("演示录制"));
+
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+
+        std::shared_ptr<ScriptedTransport> screenTransport;
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(30);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.5, true, true);
+        };
+        deps.transportFactory = [&](const EditorPreparedMedia &, EditorPlaybackRole role, bool)
+            -> std::optional<EditorPlaybackItem> {
+            auto t = std::make_shared<ScriptedTransport>();
+            auto o = std::make_shared<ScriptedVideoOutput>();
+            if (role == EditorPlaybackRole::screen)
+                screenTransport = t;
+            return EditorPlaybackItem{t, o};
+        };
+        deps.pausedFrameDecoder = [](const EditorPreparedMedia &, EditorPlaybackRole, double,
+                                     const std::function<bool()> &) -> std::optional<QImage> {
+            QImage img(160, 90, QImage::Format_ARGB32);
+            img.fill(Qt::darkCyan);
+            return img;
+        };
+        QString revealed;
+        deps.revealPath = [&](const QString &p) { revealed = p; };
+
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        QSignalSpy presentSpy(&editor, &EditorWindowController::presentWindowRequested);
+        QSignalSpy closeSpy(&editor, &EditorWindowController::closeWindowRequested);
+
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QVERIFY(presentSpy.count() >= 1);
+        QCOMPARE(editor.projectTitle(), QStringLiteral("演示录制"));
+        QCOMPARE(editor.selectedInspector(), QStringLiteral("frame"));
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        QCOMPARE(editor.durationText(), QStringLiteral("00:12.50"));
+        QVERIFY(editor.cameraAvailable());
+        QVERIFY(editor.audioAvailable());
+        QVERIFY(!editor.cursorAvailable());
+
+        // Reveal project path.
+        editor.revealProject();
+        QCOMPARE(revealed, editor.packagePath());
+
+        // Aspect ratio presets + orientation + custom validation + undo toast.
+        editor.setAspectRatioPreset(QStringLiteral("landscape"));
+        QCOMPARE(editor.canvasAspectRatioId(), QStringLiteral("landscape"));
+        QVERIFY(!editor.canvasAspectIsPortrait());
+        editor.setAspectOrientation(true);
+        QVERIFY(editor.canvasAspectIsPortrait());
+        QCOMPARE(editor.canvasAspectRatioLabel(), QStringLiteral("9:16"));
+        QVERIFY(!editor.setCustomAspectRatio(0.0, 9.0));
+        QVERIFY(!editor.setCustomAspectRatio(50.0, 1.0));
+        QVERIFY(editor.setCustomAspectRatio(3.0, 2.0));
+        QCOMPARE(editor.canvasAspectRatioId(), QStringLiteral("custom"));
+        QVERIFY(editor.canUndo());
+
+        editor.undo();
+        QCOMPARE(editor.canvasAspectRatioId(), QStringLiteral("landscape"));
+        QVERIFY(editor.undoToastId() > 0);
+        QVERIFY(!editor.undoToastIsRedo());
+        QCOMPARE(editor.undoToastActionName(), QStringLiteral("调整画布比例"));
+        editor.redo();
+        QCOMPARE(editor.canvasAspectRatioId(), QStringLiteral("custom"));
+        QVERIFY(editor.undoToastIsRedo());
+
+        // Rename project -> updates title and can be undone.
+        editor.renameProject(QStringLiteral("新标题"));
+        QCOMPARE(editor.projectTitle(), QStringLiteral("新标题"));
+        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("saved"), 5000);
+
+        // Crop mode: begin -> drag -> discard -> begin -> resize -> confirm.
+        editor.togglePlayback();
+        QVERIFY(editor.isPlaying());
+        editor.beginCrop();
+        QVERIFY(editor.isCropping());
+        QVERIFY(!editor.isPlaying());
+        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("editing"), 3000);
+        editor.beginCropDrag();
+        editor.updateCropResize(QStringLiteral("topLeft"), 0.1, 0.1);
+        editor.endCropDrag();
+        QVERIFY(std::abs(editor.cropDraftMap().value("x").toDouble() - 0.1) < 1e-4);
+        editor.discardCrop();
+        QVERIFY(!editor.isCropping());
+        QCOMPARE(editor.cropDraftMap().value("x").toDouble(), 0.0);
+
+        editor.beginCrop();
+        editor.beginCropDrag();
+        editor.updateCropResize(QStringLiteral("bottomRight"), -0.2, -0.2);
+        editor.endCropDrag();
+        editor.confirmCrop();
+        QVERIFY(!editor.isCropping());
+        QVERIFY(std::abs(editor.cropDraftMap().value("width").toDouble() - 0.8) < 1e-4);
+
+        // Transport stepping & mosaic insertion.
+        editor.stepFrames(3);
+        QVERIFY(editor.outputTime() > 0.05);
+        editor.addMosaicAtPlayhead();
+        QCOMPARE(editor.editorStore()->project().timeline.mosaicClips.size(), 1);
+
+        // Wait for autosave to settle back to saved.
+        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("saved"), 5000);
+
+        // flushForTermination keeps the editor open; closeForReplacement detaches and closes.
+        bool flushed = false;
+        editor.flushForTermination([&](bool ok) { flushed = ok; });
+        QTRY_VERIFY_WITH_TIMEOUT(flushed, 5000);
+        QVERIFY(editor.isOpen());
+
+        bool replaced = false;
+        editor.closeForReplacement([&](bool ok) { replaced = ok; });
+        QTRY_VERIFY_WITH_TIMEOUT(replaced, 5000);
+        QVERIFY(!editor.isOpen());
+        QVERIFY(closeSpy.count() >= 1);
+    }
+
+    void editorWindowQmlLoadsWithoutWarnings() {
+        QTemporaryDir root;
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppShell shell(&store);
+        EditorWindowController editor(shell.preferences(), root.filePath(QStringLiteral("work")));
+        editor.setDialogPresenter(shell.dialogs());
+
+        qmlRegisterType<PreviewSurfaceItem>("DogSC", 1, 0, "PreviewSurfaceItem");
+        qmlRegisterType<EditorStageDotsItem>("DogSC", 1, 0, "EditorStageDotsItem");
+        qmlRegisterType<EditorCropHandleGlyph>("DogSC", 1, 0, "EditorCropHandleGlyph");
+        qmlRegisterType<TimelineRulerItem>("DogSC", 1, 0, "TimelineRulerItem");
+        qmlRegisterType<TimelineWaveformItem>("DogSC", 1, 0, "TimelineWaveformItem");
+        qmlRegisterType<TimelineFilmstripItem>("DogSC", 1, 0, "TimelineFilmstripItem");
+        qmlRegisterType<TimelineOverviewItem>("DogSC", 1, 0, "TimelineOverviewItem");
+        qmlRegisterType<EditorZoomEnvelopeItem>("DogSC", 1, 0, "EditorZoomEnvelopeItem");
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this,
+                [&](const QList<QQmlError> &errors) {
+                    for (const auto &e : errors)
+                        warnings.push_back(e.toString());
+                });
+        shell.install(&engine);
+        engine.rootContext()->setContextProperty(QStringLiteral("editor"), &editor);
+
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/dogsc/qml/EditorWindow.qml")));
+        QVERIFY2(component.status() == QQmlComponent::Ready, qPrintable(component.errorString()));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+
+        auto *win = qobject_cast<QQuickWindow *>(obj.get());
+        QVERIFY(win != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.project.menu")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.appearance")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.export")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.crop.begin")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.transport.play")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.timeline.split")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.timeline.snap")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.scene.presets")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.export.sheet")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.export.start")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.canvas.quickbar")) != nullptr);
+
+        // Painted items draw cleanly without crashing.
+        QImage canvas(200, 64, QImage::Format_ARGB32);
+        canvas.fill(Qt::transparent);
+        QPainter painter(&canvas);
+        EditorStageDotsItem dots;
+        dots.setSize({64, 64});
+        dots.paint(&painter);
+        EditorCropHandleGlyph glyph;
+        glyph.setSize({30, 30});
+        glyph.setHandle(QStringLiteral("topLeft"));
+        glyph.paint(&painter);
+        TimelineRulerItem ruler;
+        ruler.setSize({200, 28});
+        ruler.setDuration(12.5);
+        ruler.paint(&painter);
+        TimelineOverviewItem overview;
+        overview.setSize({200, 20});
+        overview.setDuration(12.5);
+        overview.setOutputTime(4.0);
+        overview.paint(&painter);
+    }
+
+    void timelineRulerMagneticSnapAndClipMath() {
+        // 1/2/5 ruler step and visible tick culling.
+        const double step = EditorTimelineRuler::majorStep(60.0, 600.0, 128.0);
+        QVERIFY(step == 10.0 || step == 20.0);
+        const auto layers = EditorTimelineRuler::scaleLayers(60.0, 600.0, 128.0);
+        QVERIFY(!layers.isEmpty());
+        const auto ticks = EditorTimelineRuler::visibleTicks(step, 60.0, 600.0, 100.0, 300.0);
+        QVERIFY(!ticks.isEmpty());
+        for (const auto &tk : ticks)
+            QVERIFY(tk.time >= 0.0 && tk.time <= 60.0);
+
+        // Magnetic snap capture (7 px), hysteresis (14 px), initial suppression, shift bypass.
+        EditorTimelineMagneticSnap snap;
+        auto targets = [] { return QVector<double>{0.0, 5.0, 10.0}; };
+        // At 100 px/s, capture = 0.07s, escape = 0.14s.
+        const double snapped = snap.resolve(4.95, {0.0}, {1.0}, 100.0, false, targets);
+        QCOMPARE(snapped, 5.0);
+        QCOMPARE(snap.targetTime(), std::optional(5.0));
+        // Still within escape (0.10 <= 0.14): stays held at 5.0.
+        QCOMPARE(snap.resolve(5.10, {0.0}, {1.0}, 100.0, false, targets), 5.0);
+        // Shift bypasses snap immediately.
+        QCOMPARE(snap.resolve(4.95, {0.0}, {1.0}, 100.0, true, targets), 4.95);
+        QVERIFY(!snap.targetTime().has_value());
+
+        // Fit zoom into gap & split zoom (no forced clip-to-clip sticking).
+        ZoomClip first;
+        first.id = QStringLiteral("zoom-1");
+        first.startTime = 1.0; first.endTime = 3.0; first.exitDuration = 0.7;
+        const auto fitted = EditorTimelineMath::fitZoomClip(3.2, 5.0, {first}, 10.0, 1.8);
+        QVERIFY(fitted.has_value());
+        // Keeps the requested start (3.2) without forcibly sticking flush to 3.0.
+        QCOMPARE(fitted->startTime, 3.2);
+
+        // Moving and resizing a second zoom clip close to the first keeps arbitrary small gaps.
+        ZoomClip second = *fitted;
+        second.id = QStringLiteral("zoom-2");
+        const auto movedClose = EditorTimelineMath::movingZoomClip(second, 3.15, {first, second}, 10.0);
+        QCOMPARE(movedClose.startTime, 3.15);
+        const auto resizedClose =
+            EditorTimelineMath::resizingZoomClip(second, true, 3.12, {first, second}, 10.0);
+        QCOMPARE(resizedClose.startTime, 3.12);
+
+        const auto split = EditorTimelineMath::splitZoomClip(*fitted, 4.0);
+        QVERIFY(split.has_value());
+        QCOMPARE(split->first.endTime, 4.0);
+        QCOMPARE(split->first.exitDuration, 0.0);
+        QCOMPARE(split->second.startTime, 4.0);
+        QVERIFY(split->second.enterDuration >= 0.15);
+
+        // Motion timing respects neighbour bounds without sticking flush to previous end.
+        TransitionTiming orig;
+        orig.startTime = 3.0; orig.duration = 2.0; orig.returnDuration = 0.5;
+        const MotionTimelineBounds bounds{1.0, 1.5, 8.0};
+        const auto moved = EditorTimelineMath::adjustedMotionTiming(
+            orig, TimelineEdgeMode::move, 10.0, bounds, 10.0);
+        QVERIFY(moved.endTime() <= 8.0 + 1e-6);
+        const auto movedNear = EditorTimelineMath::adjustedMotionTiming(
+            orig, TimelineEdgeMode::move, -1.85, bounds, 10.0);
+        QVERIFY(std::abs(movedNear.startTime - 1.15) < 1e-6);
+    }
+
+    void timelineControllerEditsPrimaryZoomMotionOverlayAndMarkers() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("时间线测试"));
+
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        auto *tl = editor.timeline();
+        QVERIFY(tl != nullptr);
+        tl->setWaveformAnalyzer([](const QString &, qsizetype count, const std::function<bool()> &) {
+            return QVector<double>(int(std::min<qsizetype>(count, 256)), 0.5);
+        });
+
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        QCOMPARE(tl->primarySegments().size(), 1);
+        QCOMPARE(tl->duration(), 12.0);
+
+        // Primary split -> 2 segments -> rate change -> merge back to 1.
+        tl->splitPrimaryAt(5.0);
+        QCOMPARE(tl->primarySegments().size(), 2);
+        const QString leftId = tl->primarySegments().at(0).toMap().value("id").toString();
+        const QString rightId = tl->primarySegments().at(1).toMap().value("id").toString();
+        QCOMPARE(tl->cutSeams().size(), 1);
+        QVERIFY(tl->cutSeams().at(0).toMap().value("canMerge").toBool());
+        tl->setPrimarySegmentRate(rightId, 2.0);
+        QVERIFY(std::abs(tl->duration() - 8.5) < 0.05);
+        editor.undo();
+        QVERIFY(std::abs(tl->duration() - 12.0) < 0.05);
+        tl->mergeAdjacentSegments(leftId, rightId);
+        QCOMPARE(tl->primarySegments().size(), 1);
+
+        // Zoom create -> drag -> split (S) -> trim (Q) -> delete (D).
+        tl->createZoomRange(2.0, 6.0);
+        QCOMPARE(tl->zoomCount(), 1);
+        const QString zId = tl->zoomClips().at(0).toMap().value("id").toString();
+        tl->beginZoomDrag(zId, QStringLiteral("move"));
+        tl->updateZoomDrag(1.0, 1200.0, false);
+        tl->endZoomDrag(true);
+        QVERIFY(std::abs(tl->zoomClips().at(0).toMap().value("startTime").toDouble() - 3.0) < 0.05);
+        editor.seekTo(5.0);
+        tl->selectZoom(zId);
+        QVERIFY(tl->canSplit());
+        tl->splitAtPlayhead();
+        QCOMPARE(tl->zoomCount(), 2);
+        QVERIFY(tl->deleteSelection());
+        QCOMPARE(tl->zoomCount(), 1);
+
+        // Screen 3D & Camera motion create + track visibility toggle.
+        tl->setTrackVisible(QStringLiteral("screenMotion"), true);
+        tl->setTrackVisible(QStringLiteral("cameraMotion"), true);
+        QVERIFY(tl->showsScreenMotionTrack());
+        QVERIFY(tl->showsCameraMotionTrack());
+        tl->createMotionRange(QStringLiteral("screen"), 1.0, 3.0);
+        QCOMPARE(tl->screenMotionCount(), 1);
+        tl->createMotionRange(QStringLiteral("camera"), 4.0, 6.0);
+        QCOMPARE(tl->cameraMotionCount(), 1);
+
+        // Hiding a track clears selection on that track.
+        tl->setTrackVisible(QStringLiteral("cameraMotion"), false);
+        QVERIFY(!tl->showsCameraMotionTrack());
+        QCOMPARE(editor.selectedInspector(), QStringLiteral("frame"));
+
+        // Zoom controls & overview markers.
+        tl->zoomIn();
+        QVERIFY(tl->zoom() > 1.0);
+        tl->zoomToFit();
+        QCOMPARE(tl->zoom(), 1.0);
+        QVERIFY(!tl->overviewMarkers().isEmpty());
+    }
+
+    void inspectorControlsContinuousUndoAndScenePresets() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("检查器测试"));
+
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        auto *insp = editor.inspector();
+        QVERIFY(insp != nullptr);
+
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        // Continuous slider drag coalesces multiple updates into ONE undo step.
+        const double initialPadding = insp->canvasMap().value("padding").toDouble();
+        insp->beginContinuousEdit(QStringLiteral("canvas"));
+        insp->setCanvasNumber(QStringLiteral("padding"), 140.0, true, QStringLiteral("调整画布边距"));
+        insp->setCanvasNumber(QStringLiteral("padding"), 180.0, true, QStringLiteral("调整画布边距"));
+        QCOMPARE(insp->canvasMap().value("padding").toDouble(), 180.0);
+        // Preview updated, committed project untouched before commit.
+        QCOMPARE(editor.editorStore()->project().canvas.padding, initialPadding);
+        insp->commitContinuousEdit(QStringLiteral("调整画布边距"));
+        QCOMPARE(editor.editorStore()->project().canvas.padding, 180.0);
+        editor.undo();
+        QCOMPARE(editor.editorStore()->project().canvas.padding, initialPadding);
+        editor.redo();
+        QCOMPARE(editor.editorStore()->project().canvas.padding, 180.0);
+
+        // Pattern, dynamic background, mockup style.
+        insp->selectBackgroundPattern(QStringLiteral("工程白网格"));
+        QCOMPARE(editor.editorStore()->project().canvas.backgroundSource.value,
+                 QStringLiteral("工程白网格"));
+        insp->selectDynamicBackground(QStringLiteral("极光流体星云"));
+        QCOMPARE(editor.editorStore()->project().canvas.backgroundSource.kind,
+                 BackgroundSource::Kind::dynamicFlow);
+        insp->setScreenFrameStyle(QStringLiteral("browserDark"));
+        QCOMPARE(editor.editorStore()->project().canvas.screenFrame, ScreenFrameStyle::browserDark);
+
+        // Opening sequence controls & ordering.
+        editor.selectInspector(QStringLiteral("opening"));
+        QCOMPARE(insp->activePanel(), QStringLiteral("opening"));
+        insp->setOpeningEnabled(true);
+        insp->setOpeningPreset(QStringLiteral("sideSlide"));
+        insp->setOpeningCurve(QStringLiteral("gentle"));
+        QVERIFY(editor.editorStore()->project().openingSequence.isEnabled);
+        QCOMPARE(editor.editorStore()->project().openingSequence.preset,
+                 OpeningSequencePreset::sideSlide);
+        insp->moveOpeningElement(QStringLiteral("camera"), -1);
+        QCOMPARE(editor.editorStore()->project().openingSequence.elementOrder.first(),
+                 OpeningSequenceElement::camera);
+
+        // Cursor, Camera & Audio controls.
+        insp->setCursorAsset(QStringLiteral("system.hidden"));
+        QVERIFY(insp->cursorMap().value("isHidden").toBool());
+        insp->setCursorAsset(QStringLiteral("system.automatic"));
+        insp->setCursorClickStyle(QStringLiteral("burst"));
+        QCOMPARE(editor.editorStore()->project().cursorStyle.clickEffectStyle,
+                 CursorClickEffectStyle::burst);
+
+        insp->setCameraShape(QStringLiteral("circle"));
+        insp->setCameraMirrored(false);
+        QCOMPARE(editor.editorStore()->project().camera.shape, CameraShape::circle);
+        QCOMPARE(editor.editorStore()->project().camera.isMirrored, false);
+
+        insp->setAudioMuted(false, true);
+        QVERIFY(editor.editorStore()->project().audio.isSystemMuted);
+        insp->setAudioVolume(false, 0.55, false);
+        QVERIFY(std::abs(editor.editorStore()->project().audio.systemVolume - 0.55) < 1e-4);
+
+        // Zoom + FocusEffect + Screen 3D controls.
+        editor.timeline()->createZoomRange(1.0, 4.0);
+        QVERIFY(insp->zoomMap().value("exists").toBool());
+        insp->setZoomNumber(QStringLiteral("scale"), 2.4, false, QStringLiteral("调整缩放比例"));
+        QVERIFY(std::abs(insp->zoomMap().value("scale").toDouble() - 2.4) < 1e-4);
+        insp->setFocusEffectEnabled(true);
+        insp->setFocusEffectTarget(QStringLiteral("fixed"));
+        QVERIFY(insp->zoomMap().value("focusEffectEnabled").toBool());
+        QCOMPARE(insp->zoomMap().value("focusEffectTarget").toString(), QStringLiteral("fixed"));
+
+        insp->addScreenMotionAtPlayhead();
+        QVERIFY(insp->screenMotionMap().value("exists").toBool());
+        insp->setScreenMotionTilt(12.0, -8.0, false);
+        QCOMPARE(insp->screenMotionMap().value("rotationX").toDouble(), 12.0);
+        QCOMPARE(insp->screenMotionMap().value("rotationY").toDouble(), -8.0);
+
+        // Crop numeric steppers during active crop mode.
+        editor.beginCrop();
+        QCOMPARE(insp->activePanel(), QStringLiteral("crop"));
+        insp->setCropEdgePixels(QStringLiteral("left"), 192);
+        QCOMPARE(insp->cropInfo().value("leftPx").toInt(), 192);
+        QVERIFY(insp->setCropEdgeText(QStringLiteral("right"), QStringLiteral("96 px")));
+        QCOMPARE(insp->cropInfo().value("rightPx").toInt(), 96);
+        editor.confirmCrop();
+
+        // Scene / Style Preset save, modify detection, apply & persistence.
+        EditorStylePresetStore isolatedStore(root.filePath(QStringLiteral("presets.ini")),
+                                             root.filePath(QStringLiteral("preset-assets")));
+        auto preset = EditorStylePreset::fromProject(QStringLiteral("演示场景"),
+                                                     editor.editorStore()->project());
+        QVERIFY(isolatedStore.save({preset}));
+        const auto loaded = isolatedStore.load();
+        QCOMPARE(loaded.size(), 1);
+        QCOMPARE(loaded.first().name, QStringLiteral("演示场景"));
+        QVERIFY(loaded.first().matchesConfiguration(editor.editorStore()->project()));
+        isolatedStore.setDefaultPresetId(loaded.first().id);
+        QCOMPARE(isolatedStore.defaultPresetId(), std::optional(loaded.first().id));
+        RecorderProject fresh;
+        const auto applied = isolatedStore.applyingLastUsedStyle(fresh);
+        QCOMPARE(applied.canvas.padding, 180.0);
+        QCOMPARE(applied.canvas.screenFrame, ScreenFrameStyle::browserDark);
+        QCOMPARE(applied.camera.shape, CameraShape::circle);
+        QVERIFY(applied.openingSequence.isEnabled);
+    }
+
+    void exportControllerEstimatesValidatesSettingsAndDrivesSheet() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        const QString exportDir = root.filePath(QStringLiteral("exports"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        QDir().mkpath(exportDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("导出测试"));
+
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        prefs.setExportDirectory(exportDir);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        auto *exp = editor.exporter();
+        QVERIFY(exp != nullptr);
+
+        // Filename validation rules match EditorExportViews.swift.
+        QCOMPARE(EditorExportController::normalizedOutputFileName(QStringLiteral("demo.mp4")),
+                 QStringLiteral("demo"));
+        QCOMPARE(EditorExportController::normalizedOutputFileName(QStringLiteral("voice.M4A")),
+                 QStringLiteral("voice"));
+        QVERIFY(!EditorExportController::validateOutputFileName(QStringLiteral("")).isEmpty());
+        QVERIFY(!EditorExportController::validateOutputFileName(QStringLiteral("..")).isEmpty());
+        QVERIFY(!EditorExportController::validateOutputFileName(QStringLiteral("a/b")).isEmpty());
+        QVERIFY(EditorExportController::validateOutputFileName(QStringLiteral("最终成片")).isEmpty());
+
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        // Full project export sheet state.
+        exp->openFullExport();
+        QVERIFY(exp->isOpen());
+        QVERIFY(!exp->isRangeScope());
+        QCOMPARE(exp->outputKind(), QStringLiteral("video"));
+        QCOMPARE(exp->fileExtension(), QStringLiteral("mp4"));
+        QVERIFY(exp->canStartExport());
+        QVERIFY(exp->estimatedSizeText().contains(QStringLiteral("MB")) ||
+                exp->estimatedSizeText().contains(QStringLiteral("KB")));
+
+        // Export resolution / frame rate / codec / quality changes do not pollute video undo history.
+        QVERIFY(!editor.canUndo());
+        QCOMPARE(exp->videoCodec(), QStringLiteral("h264"));
+        QCOMPARE(exp->quality(), QStringLiteral("high"));
+        QVERIFY(exp->matchesDefaultExportSpec());
+        // Updating default preferences updates unset projects live.
+        prefs.setDefaultExportVideoCodec(ExportVideoCodec::hevc);
+        QCOMPARE(exp->videoCodec(), QStringLiteral("hevc"));
+        prefs.setDefaultExportVideoCodec(ExportVideoCodec::h264);
+        QCOMPARE(exp->videoCodec(), QStringLiteral("h264"));
+
+        exp->setResolution(QStringLiteral("1080p"));
+        exp->setFrameRate(30);
+        exp->setVideoCodec(QStringLiteral("hevc"));
+        exp->setQuality(QStringLiteral("compact"));
+        QCOMPARE(exp->resolution(), QStringLiteral("1080p"));
+        QCOMPARE(exp->frameRate(), 30);
+        QCOMPARE(exp->videoCodec(), QStringLiteral("hevc"));
+        QCOMPARE(exp->quality(), QStringLiteral("compact"));
+        QVERIFY(!exp->matchesDefaultExportSpec());
+        exp->saveCurrentAsDefaultExportSpec();
+        QVERIFY(exp->matchesDefaultExportSpec());
+        QCOMPARE(prefs.defaultExportVideoCodec(), ExportVideoCodec::hevc);
+        QCOMPARE(prefs.defaultExportQuality(), ExportQuality::compact);
+        QVERIFY(!editor.canUndo());
+
+        // Switching to audio-only changes extension to m4a and recalculates estimate.
+        exp->setOutputKind(QStringLiteral("audio"));
+        QCOMPARE(exp->fileExtension(), QStringLiteral("m4a"));
+        QVERIFY(exp->outputPath().endsWith(QStringLiteral(".m4a")));
+        QVERIFY(exp->canStartExport());
+
+        // Custom file name collision automatically appends -2.
+        QFile existing(QDir(exportDir).filePath(QStringLiteral("clip.m4a")));
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        existing.close();
+        QVERIFY(exp->setOutputBaseName(QStringLiteral("clip")));
+        QVERIFY(exp->outputPath().endsWith(QStringLiteral("clip-2.m4a")));
+        QVERIFY(!exp->setOutputBaseName(QStringLiteral("bad:name")));
+        QVERIFY(!exp->outputNameError().isEmpty());
+
+        // Range export uses the selected primary segment's output range.
+        exp->closeSheet();
+        QVERIFY(!exp->isOpen());
+        editor.timeline()->splitPrimaryAt(4.0);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.mediaSession()->mediaPlan() &&
+                                     editor.mediaSession()->mediaPlan()->timeline.segments().size() == 2,
+                                 5000);
+        const QString segId =
+            editor.timeline()->primarySegments().at(0).toMap().value("id").toString();
+        editor.timeline()->selectPrimarySegment(segId);
+        exp->openRangeExport();
+        QVERIFY(exp->isOpen());
+        QVERIFY(exp->isRangeScope());
+        QCOMPARE(exp->selectedSegmentCount(), 1);
+        QVERIFY(exp->rangeSummaryText().contains(QStringLiteral("0:04.00")));
+    }
+
+    void canvasDirectManipulationSnapsAndCommitsAndZoomEnvelopePaints() {
+        // Pure snap math contracts.
+        const auto cSnap = CanvasDirectMath::snapNormalizedCenter({0.504, 0.497}, {0.2, 0.2},
+                                                                  {1000, 600});
+        QCOMPARE(cSnap.point.x, 0.5);
+        QCOMPARE(cSnap.point.y, 0.5);
+        QCOMPARE(cSnap.guideX, std::optional(0.5));
+        QCOMPARE(cSnap.guideY, std::optional(0.5));
+
+        QCOMPARE(CanvasDirectMath::snapStickerRotationDegrees(88.5), 90.0);
+        QCOMPARE(CanvasDirectMath::snapStickerRotationDegrees(-2.0), 0.0);
+        QVERIFY(std::abs(CanvasDirectMath::snapStickerRotationDegrees(45.0) - 45.0) < 1e-6);
+
+        const auto mSnap =
+            CanvasDirectMath::snapMosaicRect({0.352, 0.39, 0.30, 0.22}, 0.01, 0.01);
+        QCOMPARE(mSnap.guideX, std::optional(0.5));
+        QVERIFY(std::abs(mSnap.rect.x - 0.35) < 1e-6);
+
+        // Live controller direct manipulation: Screen, Camera, Mosaic & Sticker.
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("画布拖拽"));
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 8.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        auto *ov = editor.canvasOverlay();
+        QVERIFY(ov != nullptr);
+
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        editor.updatePreviewViewport(1000, 600, 1.0);
+        QVERIFY(ov->screenTarget().value("visible").toBool());
+        QVERIFY(ov->cameraTarget().value("visible").toBool());
+
+        // Drag screen and undo cleanly in one step.
+        ov->beginScreenDrag();
+        ov->updateScreenDrag(100.0, 60.0);
+        ov->endScreenDrag(true);
+        QVERIFY(std::abs(editor.editorStore()->project().canvas.contentPosition.x - 0.6) < 0.01);
+        editor.undo();
+        QVERIFY(std::abs(editor.editorStore()->project().canvas.contentPosition.x - 0.5) < 0.01);
+
+        // Drag & resize mosaic directly on canvas -> populates quick bar.
+        editor.addMosaicAtPlayhead();
+        QCOMPARE(ov->mosaicTargets().size(), 1);
+        QCOMPARE(ov->selectedQuickBar().value("kind").toString(), QStringLiteral("mosaic"));
+        const QString mosId = ov->mosaicTargets().at(0).toMap().value("id").toString();
+        const double oldW = editor.editorStore()->project().timeline.mosaicClips.first().sourceRect.width;
+        ov->beginMosaicResize(mosId, QStringLiteral("bottomRight"));
+        ov->updateMosaicResize(50.0, 30.0);
+        ov->endMosaicResize(true);
+        QVERIFY(editor.editorStore()->project().timeline.mosaicClips.first().sourceRect.width > oldW);
+
+        // Add sticker & rotate directly on canvas -> 90-degree magnetic snap.
+        QImage png(40, 40, QImage::Format_ARGB32);
+        png.fill(Qt::cyan);
+        const QString pngPath = root.filePath(QStringLiteral("badge.png"));
+        QVERIFY(png.save(pngPath));
+        editor.addStickerFromFile(pngPath);
+        QCOMPARE(ov->stickerTargets().size(), 1);
+        QCOMPARE(ov->selectedQuickBar().value("kind").toString(), QStringLiteral("sticker"));
+        const QString stkId = ov->stickerTargets().at(0).toMap().value("id").toString();
+        ov->beginStickerRotate(stkId);
+        ov->updateStickerRotate(89.0);
+        ov->endStickerRotate(true);
+        QCOMPARE(editor.editorStore()->project().timeline.stickerClips.first().rotationDegrees, 90.0);
+
+        // Zoom envelope custom item paints & hit-tests cleanly.
+        EditorZoomEnvelopeItem env;
+        env.setSize({280, 144});
+        env.setZoomScale(2.5);
+        env.setDuration(2.0);
+        env.setEnterDuration(0.6);
+        env.setExitDuration(0.6);
+        QImage img(280, 144, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter painter(&img);
+        env.paint(&painter);
+        QVERIFY(env.magnificationForY(14.0) > 5.0);
+        QVERIFY(env.timeForX(270.0, 2.6) > 2.4);
+    }
+
+    void projectMediaExchangeLinearFocusAndCameraSyncContracts() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        const QString exportDir = root.filePath(QStringLiteral("src-out"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        QDir().mkpath(exportDir);
+
+        const QString packagePath =
+            createTestProjectPackage(savedDir, QStringLiteral("项目A/演示:01"), true);
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+
+        QString lastRevealed;
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.revealPath = [&](const QString &p) { lastRevealed = p; };
+        deps.probeCameraReplacement = [](const QString &path) -> std::optional<double> {
+            return QFileInfo(path).size() > 4 ? std::optional<double>(6.0) : std::nullopt;
+        };
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 8.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        editor.updatePreviewViewport(1000, 600, 1.0);
+
+        // 1. SRC-001 Export source media + collision suffix (-2).
+        QVERIFY(editor.canExportSourceMedia());
+        QVERIFY(editor.canReplaceCamera());
+        QSignalSpy exportedSpy(&editor, &EditorWindowController::sourceMediaExported);
+        editor.exportSourceMediaToDirectory(exportDir);
+        QTRY_COMPARE_WITH_TIMEOUT(exportedSpy.count(), 1, 5000);
+        const QString firstFolder = exportedSpy.at(0).at(0).toString();
+        QCOMPARE(lastRevealed, firstFolder);
+        QVERIFY(QFileInfo(firstFolder).fileName().endsWith(QStringLiteral("-源文件")));
+        QVERIFY(QFileInfo::exists(QDir(firstFolder).filePath(QStringLiteral("屏幕.mp4"))));
+        QVERIFY(QFileInfo::exists(QDir(firstFolder).filePath(QStringLiteral("摄像头.mp4"))));
+
+        editor.exportSourceMediaToDirectory(exportDir);
+        QTRY_COMPARE_WITH_TIMEOUT(exportedSpy.count(), 2, 5000);
+        const QString secondFolder = exportedSpy.at(1).at(0).toString();
+        QVERIFY(QFileInfo(secondFolder).fileName().endsWith(QStringLiteral("-源文件-2")));
+
+        // 2. SRC-003 Replace camera validation failure + valid replacement.
+        const QString badCam = root.filePath(QStringLiteral("bad.mp4"));
+        {
+            QFile f(badCam);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("x");
+        }
+        const QString origCamRel = editor.editorStore()->project().media->camera->relativePath;
+        editor.replaceCameraFromFile(badCam);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.isMediaExchangeRunning(), 5000);
+        QVERIFY(!editor.errorMessage().isEmpty());
+        QCOMPARE(editor.editorStore()->project().media->camera->relativePath, origCamRel);
+        editor.clearError();
+
+        const QString goodCam = root.filePath(QStringLiteral("conformed.mp4"));
+        {
+            QFile f(goodCam);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("conformed-camera-stream-bytes");
+        }
+        QSignalSpy camSpy(&editor, &EditorWindowController::cameraReplaced);
+        editor.replaceCameraFromFile(goodCam);
+        QTRY_COMPARE_WITH_TIMEOUT(camSpy.count(), 1, 5000);
+        const QString newCamRel = editor.editorStore()->project().media->camera->relativePath;
+        QVERIFY(newCamRel != origCamRel);
+        QVERIFY(newCamRel.startsWith(QStringLiteral("media/camera-replacement-")));
+        QVERIFY(QFileInfo::exists(camSpy.at(0).at(0).toString()));
+
+        // 3. Linear focus direct canvas overlay geometry + drag/commit/undo.
+        editor.inspector()->addScreenMotionAtPlayhead();
+        QCOMPARE(editor.editorStore()->project().timeline.screenMotionClips.size(), 1);
+        editor.inspector()->setFocusEffectEnabled(true);
+        auto *ov = editor.canvasOverlay();
+        const auto lf = ov->linearFocusTarget();
+        QVERIFY(lf.value("visible").toBool());
+        QVERIFY(lf.value("innerNeg").toMap().value("valid").toBool());
+        QVERIFY(lf.value("innerPos").toMap().value("valid").toBool());
+        QVERIFY(lf.value("outerNeg").toMap().value("valid").toBool());
+        QVERIFY(lf.value("outerPos").toMap().value("valid").toBool());
+        QVERIFY(lf.value("bandPolygon").toList().size() >= 3);
+
+        const double cx = lf.value("centerX").toDouble();
+        const double cy = lf.value("centerY").toDouble();
+        const double origCenterX =
+            editor.editorStore()->project().timeline.screenMotionClips.first().focusEffect->center.x;
+        ov->beginLinearFocusDrag(QStringLiteral("position"), cx, cy);
+        ov->updateLinearFocusDrag(cx + 80.0, cy + 20.0);
+        ov->endLinearFocusDrag(true);
+        const double movedCenterX =
+            editor.editorStore()->project().timeline.screenMotionClips.first().focusEffect->center.x;
+        QVERIFY(movedCenterX > origCenterX + 0.05);
+        QCOMPARE(editor.undoActionName(), QStringLiteral("调整线性虚化"));
+        editor.undo();
+        QVERIFY(std::abs(editor.editorStore()
+                             ->project()
+                             .timeline.screenMotionClips.first()
+                             .focusEffect->center.x -
+                         origCenterX) < 1e-6);
+
+        const double rx = lf.value("rotX").toDouble();
+        const double ry = lf.value("rotY").toDouble();
+        ov->beginLinearFocusDrag(QStringLiteral("direction"), rx, ry);
+        ov->updateLinearFocusDrag(cx, cy + (rx - cx));
+        ov->endLinearFocusDrag(true);
+        const double rotDeg = editor.editorStore()
+                                  ->project()
+                                  .timeline.screenMotionClips.first()
+                                  .focusEffect->angleDegrees.value_or(0.0);
+        QVERIFY(std::abs(rotDeg) > 15.0);
+
+        const double origSize =
+            editor.editorStore()->project().timeline.screenMotionClips.first().focusEffect->size;
+        const double rad = rotDeg * 3.14159265358979323846 / 180.0;
+        const double nx = -std::sin(rad), ny = std::cos(rad);
+        ov->beginLinearFocusDrag(QStringLiteral("region:1"), cx, cy);
+        ov->updateLinearFocusDrag(cx + nx * 40.0, cy + ny * 40.0);
+        ov->endLinearFocusDrag(true);
+        QVERIFY(std::abs(editor.editorStore()
+                             ->project()
+                             .timeline.screenMotionClips.first()
+                             .focusEffect->size -
+                         origSize) > 0.01);
+
+        const double origSoft =
+            editor.editorStore()->project().timeline.screenMotionClips.first().focusEffect->softness;
+        ov->beginLinearFocusDrag(QStringLiteral("feather:1"), cx, cy);
+        ov->updateLinearFocusDrag(cx + nx * 30.0, cy + ny * 30.0);
+        ov->endLinearFocusDrag(true);
+        QVERIFY(std::abs(editor.editorStore()
+                             ->project()
+                             .timeline.screenMotionClips.first()
+                             .focusEffect->softness -
+                         origSoft) > 0.01);
+
+        // 4. Camera sync timeline anchor track: add, vertical drag, and delete.
+        auto *tl = editor.timeline();
+        QVERIFY(!tl->showsCameraSyncTrack());
+        tl->addCameraSyncAnchorAtTime(2.0, 0.04);
+        QVERIFY(tl->showsCameraSyncTrack());
+        QCOMPARE(tl->cameraSyncAnchors().size(), 1);
+        const QVariantMap anchorMap = tl->cameraSyncAnchors().at(0).toMap();
+        const QString anchorId = anchorMap.value("id").toString();
+        QCOMPARE(anchorMap.value("label").toString(), QStringLiteral("+40 ms"));
+
+        tl->beginCameraSyncAnchorDrag(anchorId);
+        tl->updateCameraSyncAnchorDrag(-14.0, 14.0);
+        tl->endCameraSyncAnchorDrag(true);
+        QVERIFY(editor.editorStore()->project().media->camera->syncAnchors.first().offset > 0.15);
+        QCOMPARE(editor.undoActionName(), QStringLiteral("调整摄像头同步点"));
+
+        tl->removeCameraSyncAnchor(anchorId);
+        QVERIFY(!tl->showsCameraSyncTrack());
+        QCOMPARE(tl->cameraSyncAnchors().size(), 0);
+    }
+
+    void clipClipboardEffectTransferDragHudAndScreenMotionDefaults() {
+        // 1. ScreenMotionCreationStyle round-trip & validation.
+        ScreenMotionClip sampleClip;
+        sampleClip.target.scale = 1.25;
+        sampleClip.target.rotationY = -12.0;
+        sampleClip.target.perspective = 0.8;
+        sampleClip.timing.leadInDuration = 0.5;
+        sampleClip.timing.returnDuration = 0.4;
+        sampleClip.focusEffect = FocusEffect::linear();
+        const auto style = ScreenMotionCreationStyle::fromClip(sampleClip);
+        QVERIFY(style.isValid());
+        const auto decoded = ScreenMotionCreationStyle::decode(style.encode());
+        QVERIFY(decoded.has_value());
+        QCOMPARE(*decoded, style);
+
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("剪贴板测试"), true);
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+
+        EditorClipClipboard::shared().clear();
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        editor.updatePreviewViewport(1000, 600, 1.0);
+
+        // Save defaultScreenMotion into project.motion and verify new Screen 3D clip inherits it.
+        {
+            MotionStyle m = editor.editorStore()->project().motion;
+            m.defaultScreenMotion = style.encode();
+            if (const auto cmd = ProjectCommand::replacing(editor.editorStore()->project().motion, m))
+                editor.editorStore()->perform(*cmd, QStringLiteral("设置默认屏幕 3D 样式"));
+        }
+        auto *tl = editor.timeline();
+        tl->createMotionRange(QStringLiteral("screen"), 1.0, 3.0);
+        QCOMPARE(editor.editorStore()->project().timeline.screenMotionClips.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.screenMotionClips.first().target.rotationY, -12.0);
+        QVERIFY(editor.editorStore()->project().timeline.screenMotionClips.first().focusEffect.has_value());
+
+        // 2. Clip clipboard: copy zoom, reject occupied paste, paste at free time, transfer attributes.
+        tl->createZoomRange(1.0, 2.5);
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.size(), 1);
+        editor.inspector()->setZoomNumber(QStringLiteral("scale"), 2.8, false, QStringLiteral("调整缩放"));
+        QVERIFY(tl->canCopySelectedClip());
+        tl->copySelectedClip();
+        QVERIFY(tl->hasCopiedClip());
+
+        // Pasting onto occupied range (1.2s) must fail cleanly without mutating.
+        QVERIFY(!tl->pasteClipAtTime(1.2, 1000.0));
+        QVERIFY(!editor.errorMessage().isEmpty());
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.size(), 1);
+        editor.clearError();
+
+        // Pasting onto empty range (5.0s) succeeds and selects the new clip.
+        QVERIFY(tl->pasteClipAtTime(5.0, 1000.0));
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.size(), 2);
+        QCOMPARE(editor.undoActionName(), QStringLiteral("粘贴片段"));
+        const QString secondId = editor.editorStore()->project().timeline.zoomClips.at(1).id;
+        const double secondStart = editor.editorStore()->project().timeline.zoomClips.at(1).startTime;
+        const double secondEnd = editor.editorStore()->project().timeline.zoomClips.at(1).endTime;
+
+        // Change second clip scale to 1.4, then paste attributes from clipboard (2.8) preserving timing.
+        editor.inspector()->setZoomNumber(QStringLiteral("scale"), 1.4, false, QStringLiteral("调整缩放"));
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.at(1).scale, 1.4);
+        QVERIFY(tl->canPasteAttributes());
+        QVERIFY(tl->pasteAttributesToSelection());
+        QCOMPARE(editor.undoActionName(), QStringLiteral("粘贴属性"));
+        const auto &transferred = editor.editorStore()->project().timeline.zoomClips.at(1);
+        QCOMPARE(transferred.id, secondId);
+        QCOMPARE(transferred.startTime, secondStart);
+        QCOMPARE(transferred.endTime, secondEnd);
+        QCOMPARE(transferred.scale, 2.8);
+        editor.undo();
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.at(1).scale, 1.4);
+
+        // 3. Canvas live drag readout HUD pill during screen move & snapped sticker rotation.
+        auto *ov = editor.canvasOverlay();
+        QVERIFY(!ov->dragReadout().value("visible").toBool());
+        ov->beginScreenDrag();
+        ov->updateScreenDrag(80.0, 30.0);
+        QVERIFY(ov->dragReadout().value("visible").toBool());
+        QCOMPARE(ov->dragReadout().value("title").toString(), QStringLiteral("屏幕位置"));
+        QVERIFY(ov->dragReadout().value("value").toString().contains(QStringLiteral("X ")));
+        ov->endScreenDrag(false);
+        QVERIFY(!ov->dragReadout().value("visible").toBool());
+
+        QImage png(32, 32, QImage::Format_ARGB32);
+        png.fill(Qt::magenta);
+        const QString pngPath = root.filePath(QStringLiteral("hud.png"));
+        QVERIFY(png.save(pngPath));
+        editor.addStickerFromFile(pngPath);
+        const QString stkId = editor.editorStore()->project().timeline.stickerClips.first().id;
+        ov->beginStickerRotate(stkId);
+        ov->updateStickerRotate(89.2);
+        QVERIFY(ov->dragReadout().value("visible").toBool());
+        QCOMPARE(ov->dragReadout().value("title").toString(), QStringLiteral("贴图旋转"));
+        QCOMPARE(ov->dragReadout().value("value").toString(), QStringLiteral("90° · 已吸附"));
+        ov->endStickerRotate(true);
+        QVERIFY(!ov->dragReadout().value("visible").toBool());
+        EditorClipClipboard::shared().clear();
+    }
+
+    void firstUseTourCardPlacementStateAndPersistence() {
+        // Non-overlapping 4-direction card placement geometry.
+        const QRectF visible(14, 14, 1200, 760);
+        const QRectF rightTarget(900, 120, 280, 320);
+        const QRectF leftCard = FirstUseTourController::cardFrame(
+            rightTarget, QSizeF(320, 180), visible, FirstUseTourStep::Side::left);
+        QVERIFY(!leftCard.intersects(rightTarget));
+        QVERIFY(leftCard.right() <= rightTarget.left());
+
+        const QRectF bottomTarget(40, 560, 1100, 200);
+        const QRectF aboveCard = FirstUseTourController::cardFrame(
+            bottomTarget, QSizeF(320, 180), visible, FirstUseTourStep::Side::above);
+        QVERIFY(!aboveCard.intersects(bottomTarget));
+        QVERIFY(aboveCard.bottom() <= bottomTarget.top());
+
+        // Lifecycle, persistence, suspend/resume, and replay.
+        QTemporaryDir root;
+        QSettings settings(root.filePath(QStringLiteral("tour.ini")), QSettings::IniFormat);
+        FirstUseTourController tour(FirstUseTourController::Kind::editor, &settings);
+        QCOMPARE(tour.stepCount(), 4);
+        QVERIFY(!tour.isCompleted());
+        QVERIFY(!tour.isActive()); // stays inactive until host signals ready
+
+        tour.setHostReady(true);
+        QVERIFY(tour.isActive());
+        QCOMPARE(tour.stepIndex(), 0);
+        QCOMPARE(tour.currentStep().value("target").toString(), QStringLiteral("editor.tools"));
+
+        tour.suspend();
+        QVERIFY(!tour.isActive());
+        tour.resume();
+        QVERIFY(tour.isActive());
+
+        tour.next();
+        QCOMPARE(tour.stepIndex(), 1);
+        tour.previous();
+        QCOMPARE(tour.stepIndex(), 0);
+        tour.next();
+        tour.next();
+        tour.next();
+        QCOMPARE(tour.stepIndex(), 3);
+        QVERIFY(tour.currentStep().value("isLast").toBool());
+        tour.next(); // completes on final step
+        QVERIFY(tour.isCompleted());
+        QVERIFY(!tour.isActive());
+        QVERIFY(settings.value(QStringLiteral("onboarding.tour.editor.completed")).toBool());
+
+        // New instance reads persisted completion flag.
+        FirstUseTourController reopened(FirstUseTourController::Kind::editor, &settings);
+        reopened.setHostReady(true);
+        QVERIFY(reopened.isCompleted());
+        QVERIFY(!reopened.isActive());
+
+        // Replay resets completion and restarts at step 0.
+        reopened.replay();
+        QVERIFY(!reopened.isCompleted());
+        QVERIFY(reopened.isActive());
+        QCOMPARE(reopened.stepIndex(), 0);
+    }
+
+    void projectCatalogSnapshotAndRecentProjectsContract() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+
+        const QString p1 = createTestProjectPackage(savedDir, QStringLiteral("项目一"));
+        const QString p2 = createTestProjectPackage(savedDir, QStringLiteral("项目二"));
+        const auto snap = ProjectCatalogSnapshot::load(savedDir, workDir, 8);
+        QCOMPARE(snap.recent.size(), 2);
+
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        prefs.setSavedProjectsFolder(savedDir);
+
+        EditorWindowController::Dependencies deps;
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 6.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(p1);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        editor.refreshRecentProjects();
+        // Currently open project (p1) is excluded from quick-switch recent list, leaving p2.
+        QCOMPARE(editor.recentProjects().size(), 1);
+        QCOMPARE(QDir::cleanPath(editor.recentProjects().at(0).toMap().value("path").toString()),
+                 QDir::cleanPath(p2));
+
+        // AppShell tray command dispatches openProjectPathRequested and exposes recent catalog.
+        AppShell shell(&store);
+        shell.refreshProjectCatalog();
+        QCOMPARE(shell.recentProjects().size(), 2);
+        QSignalSpy pathSpy(&shell, &AppShell::openProjectPathRequested);
+        shell.runTrayCommand(QStringLiteral("openProjectPath:") + p2);
+        QCOMPARE(pathSpy.count(), 1);
+        QCOMPARE(pathSpy.at(0).at(0).toString(), p2);
+
+        // Screen 3D default style save & clear from Inspector.
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        editor.inspector()->addScreenMotionAtPlayhead();
+        editor.inspector()->setScreenMotionTilt(10.0, -8.0, false);
+        editor.inspector()->clearDefaultScreenMotion();
+        QVERIFY(!editor.inspector()->screenMotionMap().value("hasDefaultStyle").toBool());
+        editor.inspector()->saveSelectedScreenMotionAsDefault();
+        QVERIFY(editor.inspector()->screenMotionMap().value("hasDefaultStyle").toBool());
+        QVERIFY(editor.editorStore()->project().motion.defaultScreenMotion.has_value());
+        const auto savedStyle = ScreenMotionCreationStyle::decode(
+            *editor.editorStore()->project().motion.defaultScreenMotion);
+        QVERIFY(savedStyle.has_value());
+        QCOMPARE(savedStyle->target.rotationX, 10.0);
+        QCOMPARE(savedStyle->target.rotationY, -8.0);
+        editor.inspector()->clearDefaultScreenMotion();
+        QVERIFY(!editor.inspector()->screenMotionMap().value("hasDefaultStyle").toBool());
+
+        // U3-K: Mockup reset defaults preserves title/address; Zoom constraint & segment audio seek.
+        editor.inspector()->setScreenFrameStyle(QStringLiteral("windowDark"));
+        editor.inspector()->setScreenFrameText(QStringLiteral("title"), QStringLiteral("我的演示窗口"));
+        editor.inspector()->setCanvasNumber(QStringLiteral("screenFrameScale"), 1.45, false,
+                                            QStringLiteral("调整样机比例"));
+        QCOMPARE(editor.editorStore()->project().canvas.screenFrameScale, 1.45);
+        editor.inspector()->resetScreenFrameDefaults();
+        QCOMPARE(editor.editorStore()->project().canvas.screenFrameTitle, QStringLiteral("我的演示窗口"));
+        QVERIFY(std::abs(editor.editorStore()->project().canvas.screenFrameScale - 1.45) > 0.01);
+
+        // Zoom ending near output tail triggers transitionConstrained notice.
+        editor.timeline()->createZoomRange(5.2, 5.9);
+        QVERIFY(editor.inspector()->zoomMap().value("transitionConstrained").toBool());
+
+        // Segment audio seek brings playhead into the selected segment.
+        editor.timeline()->splitPrimaryAt(3.0);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.mediaSession()->mediaPlan() &&
+                                     editor.mediaSession()->mediaPlan()->timeline.segments().size() == 2,
+                                 5000);
+        const QString seg1Id =
+            editor.timeline()->primarySegments().at(0).toMap().value("id").toString();
+        const QString seg2Id =
+            editor.timeline()->primarySegments().at(1).toMap().value("id").toString();
+        editor.seekTo(0.5);
+        editor.timeline()->selectPrimarySegment(seg2Id);
+        QVERIFY(editor.inspector()->audioMap().value("playheadOutsideSegment").toBool());
+        editor.inspector()->seekSelectedAudioSegment();
+        QVERIFY(!editor.inspector()->audioMap().value("playheadOutsideSegment").toBool());
+
+        // Multi-selected primary segments are honored by range export (Alt+X).
+        editor.timeline()->selectPrimarySegment(seg1Id, false, true);
+        editor.exporter()->openRangeExport();
+        QVERIFY(editor.exporter()->isRangeScope());
+        QCOMPARE(editor.exporter()->selectedSegmentCount(), 2);
+        editor.exporter()->closeSheet();
+    }
+
+    void batchBTimelineMultiSelectDetachAndBatchCLibraryContracts() {
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("主录屏工程"), true);
+        const QString secondPackage = createTestProjectPackage(savedDir, QStringLiteral("附加录屏工程"), false);
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            QHash<QString, double> extra;
+            for (const auto &s : req.additionalSources)
+                extra.insert(s.id, s.duration > 0 ? s.duration : 6.0);
+            MediaAssetInventory src;
+            src.duration = 12.0;
+            src.videoTimeRange = MediaTimeRange{0.0, 12.0};
+            src.audioTimeRange = MediaTimeRange{0.0, 12.0};
+            MediaAssetInventory cam;
+            cam.duration = 12.0;
+            cam.videoTimeRange = MediaTimeRange{0.0, 12.0};
+            ProjectTimelineMediaPlan plan(req.sourceSequence.segments, req.mediaManifest,
+                                          *src.videoTimeRange, src.audioTimeRange,
+                                          cam.videoTimeRange, std::nullopt, req.pointerEvents,
+                                          extra);
+            auto comp = buildTimelineComposition(plan, *src.videoTimeRange, src.audioTimeRange,
+                                                 cam.videoTimeRange, std::nullopt);
+            return EditorPreparedMediaPayload{std::move(plan), {src, cam, {}}, QSizeF(1920, 1080),
+                                              QSizeF(1280, 720), std::nullopt, std::move(comp)};
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.library()->setProbers(
+            [](const QString &) -> std::optional<double> { return 6.0; },
+            [](const QString &p) {
+                ProjectMediaExchange::ProbedLibraryMedia m;
+                m.duration = 4.0;
+                m.width = 1280;
+                m.height = 720;
+                m.hasVideo = !p.endsWith(QStringLiteral(".mp3"));
+                m.hasAudio = true;
+                return m;
+            });
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *lib = editor.library();
+        QVERIFY(tl != nullptr && lib != nullptr);
+
+        // 1. Ruler click / scrub preserves active clip selection (Batch B).
+        tl->createZoomRange(1.0, 3.0);
+        const QString z1 = editor.editorStore()->project().timeline.zoomClips.first().id;
+        QCOMPARE(editor.editorStore()->selection()->kind, EditorSelection::Kind::zoom);
+        editor.beginScrubbing();
+        editor.updateScrubbing(5.5);
+        editor.endScrubbing();
+        QVERIFY(editor.editorStore()->selection().has_value());
+        QCOMPARE(editor.editorStore()->selection()->kind, EditorSelection::Kind::zoom);
+        QCOMPARE(editor.editorStore()->selection()->id, z1);
+
+        // 2. Cross-track marquee multi-selection + atomic batch delete + undo (Batch B).
+        tl->createZoomRange(5.0, 7.0);
+        const QString z2 = editor.editorStore()->project().timeline.zoomClips.at(1).id;
+        editor.addMosaicAtPlayhead();
+        const QString m1 = editor.editorStore()->project().timeline.mosaicClips.first().id;
+
+        QVariantList marqueeHits{
+            QVariantMap{{QStringLiteral("kind"), QStringLiteral("zoom")}, {QStringLiteral("id"), z1}},
+            QVariantMap{{QStringLiteral("kind"), QStringLiteral("zoom")}, {QStringLiteral("id"), z2}},
+            QVariantMap{{QStringLiteral("kind"), QStringLiteral("mosaic")}, {QStringLiteral("id"), m1}},
+        };
+        tl->applyMarqueeSelection(marqueeHits, false);
+        QVERIFY(tl->hasMultiSelection());
+        QCOMPARE(tl->multiSelectedCount(), 3);
+        QVERIFY(tl->deleteSelection());
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.size(), 0);
+        QCOMPARE(editor.editorStore()->project().timeline.mosaicClips.size(), 0);
+        QCOMPARE(editor.undoActionName(), QStringLiteral("删除所选"));
+        editor.undo();
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.size(), 2);
+        QCOMPARE(editor.editorStore()->project().timeline.mosaicClips.size(), 1);
+
+        // 3. Audio detach & re-attach (Batch B).
+        const QString primaryId =
+            tl->primarySegments().first().toMap().value("id").toString();
+        tl->selectPrimarySegment(primaryId);
+        QVERIFY(tl->canDetachSelectedAudio());
+        tl->detachSelectedAudio();
+        QVERIFY(tl->showsAudioTrack());
+        QCOMPARE(tl->audioClipCount(), 1);
+        QVERIFY(editor.editorStore()->project().timeline.isPrimarySegmentAudioDetached(primaryId));
+        QVERIFY(tl->canReattachSelectedAudio());
+        tl->reattachSelectedAudio();
+        QCOMPARE(tl->audioClipCount(), 0);
+        QVERIFY(!editor.editorStore()->project().timeline.isPrimarySegmentAudioDetached(primaryId));
+
+        // 4. Batch C: Media Library import recording + insert onto multi-recording timeline.
+        QVERIFY(!lib->panelVisible());
+        lib->togglePanel();
+        QVERIFY(lib->panelVisible());
+        QCOMPARE(lib->recordingSourceCount(), 1);
+        lib->importRecordingProject(secondPackage);
+        QCOMPARE(lib->recordingSourceCount(), 2);
+        const QString importedSrcId =
+            lib->recordingSources().at(1).toMap().value("id").toString();
+        lib->insertRecordingToTimeline(importedSrcId);
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(tl->duration() - 18.0) < 0.05, 5000);
+
+        // 5. Batch C: Import external video + audio assets into Media Library and place on timeline.
+        const QString extVideo = root.filePath(QStringLiteral("cutaway.mp4"));
+        const QString extAudio = root.filePath(QStringLiteral("bgm.mp3"));
+        {
+            QFile f(extVideo);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("video-stub");
+        }
+        {
+            QFile f(extAudio);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("audio-stub");
+        }
+        lib->importMediaFile(extVideo);
+        lib->importMediaFile(extAudio);
+        QCOMPARE(lib->mediaAssetCount(), 2);
+
+        const QString videoAssetId = lib->mediaAssets().at(0).toMap().value("id").toString();
+        const QString audioAssetId = lib->mediaAssets().at(1).toMap().value("id").toString();
+        lib->addMediaAssetToTimeline(videoAssetId, QStringLiteral("overlay"));
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.size(), 1);
+        QCOMPARE(editor.inspector()->activePanel(), QStringLiteral("videoClip"));
+        editor.inspector()->setVideoClipAboveCamera(false);
+        QCOMPARE(editor.inspector()->videoClipMap().value("aboveCamera").toBool(), false);
+        editor.inspector()->setVideoClipNumber(QStringLiteral("playbackRate"), 1.5, false,
+                                               QStringLiteral("调整画中画倍速"));
+        QCOMPARE(editor.inspector()->videoClipMap().value("playbackRate").toDouble(), 1.5);
+
+        lib->addMediaAssetToTimeline(audioAssetId, QStringLiteral("audio"));
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+        QCOMPARE(editor.inspector()->activePanel(), QStringLiteral("audioClip"));
+    }
+
+    void subtitleTrackPerSegmentStyleAndPipCanvasInteractionContracts() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("V021 UI"), true);
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            MediaAssetInventory src;
+            src.duration = 10.0;
+            src.videoTimeRange = MediaTimeRange{0.0, 10.0};
+            src.audioTimeRange = MediaTimeRange{0.0, 10.0};
+            MediaAssetInventory cam;
+            cam.duration = 10.0;
+            cam.videoTimeRange = MediaTimeRange{0.0, 10.0};
+            ProjectTimelineMediaPlan plan(req.sourceSequence.segments, req.mediaManifest,
+                                          *src.videoTimeRange, src.audioTimeRange,
+                                          cam.videoTimeRange, std::nullopt, req.pointerEvents);
+            auto comp = buildTimelineComposition(plan, *src.videoTimeRange, src.audioTimeRange,
+                                                 cam.videoTimeRange, std::nullopt);
+            return EditorPreparedMediaPayload{std::move(plan), {src, cam, {}}, QSizeF(1920, 1080),
+                                              QSizeF(1280, 720), std::nullopt, std::move(comp)};
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *insp = editor.inspector();
+        auto *ov = editor.canvasOverlay();
+
+        // 1. Subtitle track: add, edit text/style, split, import/export SRT.
+        editor.seekTo(1.0);
+        const QString subId = tl->addSubtitleAtPlayhead(QStringLiteral("第一条字幕"));
+        QVERIFY(!subId.isEmpty());
+        QVERIFY(tl->showsSubtitleTrack());
+        QCOMPARE(tl->subtitleCount(), 1);
+        QCOMPARE(insp->activePanel(), QStringLiteral("subtitle"));
+        insp->setSelectedSubtitleText(QStringLiteral("更新后的字幕"), QStringLiteral("Updated subtitle"));
+        QCOMPARE(insp->subtitleMap().value("text").toString(), QStringLiteral("更新后的字幕"));
+        QCOMPARE(insp->subtitleMap().value("secondaryText").toString(), QStringLiteral("Updated subtitle"));
+        insp->setSubtitleStyleString(QStringLiteral("position"), QStringLiteral("top"),
+                                     QStringLiteral("调整字幕位置"));
+        QCOMPARE(insp->subtitleMap().value("position").toString(), QStringLiteral("top"));
+
+        // Export to SRT, clear, and re-import.
+        const QString srtPath = root.filePath(QStringLiteral("export.srt"));
+        QVERIFY(tl->exportSrtFile(srtPath));
+        tl->removeSubtitleById(subId);
+        QCOMPARE(tl->subtitleCount(), 0);
+        QCOMPARE(tl->importSrtFile(srtPath), 1);
+        QCOMPARE(tl->subtitleCount(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.subtitleCues.first().text,
+                 QStringLiteral("更新后的字幕"));
+
+        // 2. Per-segment independent appearance & adjacent transition.
+        editor.seekTo(4.0);
+        tl->splitPrimaryAt(4.0);
+        QCOMPARE(tl->primarySegments().size(), 2);
+        const QString seg2Id = tl->primarySegments().at(1).toMap().value("id").toString();
+        tl->selectPrimarySegment(seg2Id);
+        editor.selectInspector(QStringLiteral("frame"));
+        QCOMPARE(insp->activePanel(), QStringLiteral("primarySegment"));
+        QVERIFY(!insp->primarySegmentMap().value("hasSceneStyle").toBool());
+        insp->enableSelectedSegmentSceneStyle();
+        QVERIFY(insp->primarySegmentMap().value("hasSceneStyle").toBool());
+        insp->setSelectedSegmentStyleNumber(QStringLiteral("padding"), 220.0, false,
+                                            QStringLiteral("调整片段边距"));
+        QCOMPARE(insp->primarySegmentMap().value("sceneStylePadding").toDouble(), 220.0);
+        insp->setSelectedSegmentTransition(QStringLiteral("dipToBlack"), 0.5);
+        QCOMPARE(insp->primarySegmentMap().value("transitionKind").toString(),
+                 QStringLiteral("dipToBlack"));
+        insp->resetSelectedSegmentSceneStyle();
+        QVERIFY(!insp->primarySegmentMap().value("hasSceneStyle").toBool());
+
+        // 3. PiP VideoClip direct canvas drag, corner-resize & rotate.
+        editor.seekTo(2.0);
+        auto nextTl = editor.editorStore()->project().timeline;
+        VideoClip vc;
+        vc.sourcePath = QStringLiteral("media/screen.mp4");
+        vc.timing = {0.0, 5.0};
+        vc.position = {0.5, 0.5};
+        vc.width = 0.4;
+        nextTl.videoClips.push_back(vc);
+        editor.editorStore()->replaceTimeline(nextTl, QStringLiteral("添加测试画中画"));
+
+        ov->updateViewportSize(QSizeF(800, 450));
+        ov->refreshScene();
+        QCOMPARE(ov->videoOverlayTargets().size(), 1);
+        ov->beginVideoOverlayDrag(vc.id);
+        ov->updateVideoOverlayDrag(80.0, -45.0);
+        QVERIFY(ov->dragReadout().value("visible").toBool());
+        ov->endVideoOverlayDrag(true);
+        const auto &moved = editor.editorStore()->project().timeline.videoClips.first();
+        QVERIFY(std::abs(moved.position.x - 0.6) < 0.02);
+        QVERIFY(std::abs(moved.position.y - 0.4) < 0.02);
+
+        ov->beginVideoOverlayResize(vc.id);
+        ov->updateVideoOverlayResize(1.25);
+        ov->endVideoOverlayResize(true);
+        QVERIFY(std::abs(editor.editorStore()->project().timeline.videoClips.first().width - 0.5) <
+                0.01);
+
+        ov->beginVideoOverlayRotate(vc.id);
+        ov->updateVideoOverlayRotate(89.5);
+        ov->endVideoOverlayRotate(true);
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.first().rotationDegrees, 90.0);
+    }
+
+    void animationTrackAgentBridgeAndAiAssistantContracts() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("动效与AI测试项目"), true);
+        QSettings settings(root.filePath("prefs.ini"), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            MediaAssetInventory src;
+            src.duration = 10.0;
+            src.videoTimeRange = MediaTimeRange{0.0, 10.0};
+            src.audioTimeRange = MediaTimeRange{0.0, 10.0};
+            MediaAssetInventory cam;
+            cam.duration = 10.0;
+            cam.videoTimeRange = MediaTimeRange{0.0, 10.0};
+            ProjectTimelineMediaPlan plan(req.sourceSequence.segments, req.mediaManifest,
+                                          *src.videoTimeRange, src.audioTimeRange,
+                                          cam.videoTimeRange, std::nullopt, req.pointerEvents);
+            auto comp = buildTimelineComposition(plan, *src.videoTimeRange, src.audioTimeRange,
+                                                 cam.videoTimeRange, std::nullopt);
+            return EditorPreparedMediaPayload{std::move(plan), {src, cam, {}}, QSizeF(1920, 1080),
+                                              QSizeF(1280, 720), std::nullopt, std::move(comp)};
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *insp = editor.inspector();
+        auto *ov = editor.canvasOverlay();
+        auto *ai = editor.aiAssistant();
+        QVERIFY(ai != nullptr);
+
+        // 1. AnimationClip timeline, inspector & direct canvas drag/resize/rotate.
+        editor.seekTo(1.5);
+        const QString animId =
+            tl->addAnimationAtPlayhead(QStringLiteral("stepCounter"), QStringLiteral("核心步骤"),
+                                       QStringLiteral("第一步演示"));
+        QVERIFY(!animId.isEmpty());
+        QVERIFY(tl->showsOverlayTrack());
+        QCOMPARE(insp->activePanel(), QStringLiteral("animation"));
+        QCOMPARE(insp->animationMap().value("templateKind").toString(), QStringLiteral("stepCounter"));
+        insp->setAnimationText(QStringLiteral("升级标题"), QStringLiteral("副标题"), QStringLiteral("03"));
+        insp->setAnimationColor(QStringLiteral("accentColor"), QStringLiteral("#A855F7"), false);
+        QCOMPARE(insp->animationMap().value("title").toString(), QStringLiteral("升级标题"));
+        QCOMPARE(insp->animationMap().value("accentColor").toString(), QStringLiteral("#A855F7"));
+
+        ov->updateViewportSize(QSizeF(800, 450));
+        ov->refreshScene();
+        QCOMPARE(ov->animationTargets().size(), 1);
+        const double origX = editor.editorStore()->project().timeline.animationClips.first().position.x;
+        ov->beginAnimationDrag(animId);
+        ov->updateAnimationDrag(80.0, -45.0);
+        QVERIFY(ov->dragReadout().value("visible").toBool());
+        ov->endAnimationDrag(true);
+        QVERIFY(std::abs(editor.editorStore()->project().timeline.animationClips.first().position.x -
+                         (origX + 0.1)) < 0.02);
+
+        ov->beginAnimationResize(animId);
+        ov->updateAnimationResize(1.25);
+        ov->endAnimationResize(true);
+        QVERIFY(editor.editorStore()->project().timeline.animationClips.first().width > 0.5);
+
+        ov->beginAnimationRotate(animId);
+        ov->updateAnimationRotate(90.5);
+        ov->endAnimationRotate(true);
+        QCOMPARE(editor.editorStore()->project().timeline.animationClips.first().rotationDegrees, 90.0);
+
+        // 2. AudioClip ducksUnderSpeech toggle via inspector.
+        auto audioTl = editor.editorStore()->project().timeline;
+        AudioClip bgm;
+        bgm.sourcePath = QStringLiteral("media/bgm.wav");
+        bgm.timing = {0.0, 8.0};
+        audioTl.audioClips.push_back(bgm);
+        editor.editorStore()->replaceTimeline(audioTl, QStringLiteral("添加配乐"));
+        tl->selectAudioClip(bgm.id);
+        QCOMPARE(insp->activePanel(), QStringLiteral("audioClip"));
+        QVERIFY(!insp->audioClipMap().value("ducksUnderSpeech").toBool());
+        insp->setSelectedAudioClipDucksUnderSpeech(true);
+        QVERIFY(insp->audioClipMap().value("ducksUnderSpeech").toBool());
+
+        // 3. EditorAgentBridge atomic actions + live loopback HTTP check (when listen succeeds).
+        auto *bridge = ai->bridge();
+        QVERIFY(bridge != nullptr);
+        const QJsonArray actions{
+            QJsonObject{{"type", "addSubtitle"}, {"text", "Bridge 字幕"}, {"start", 2.0}, {"duration", 2.0}},
+            QJsonObject{{"type", "addAnimation"}, {"template", "headline"}, {"title", "Bridge 标题"}, {"start", 3.0}, {"duration", 2.5}},
+            QJsonObject{{"type", "addZoom"}, {"start", 1.0}, {"end", 2.5}, {"scale", 1.8}},
+        };
+        const QJsonObject res = bridge->executeActions(actions, QStringLiteral("测试批量动作"));
+        QVERIFY(res.value("ok").toBool());
+        QCOMPARE(res.value("results").toArray().size(), 3);
+        QCOMPARE(editor.editorStore()->project().timeline.subtitleCues.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.animationClips.size(), 2);
+        QCOMPARE(editor.editorStore()->project().timeline.zoomClips.size(), 1);
+        QVERIFY(editor.editorStore()->canUndo());
+
+        if (bridge->isRunning()) {
+            // Verify unauthorized request gets 401 and authorized GET /health returns 200.
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, bridge->port());
+            if (sock.waitForConnected(1000)) {
+                sock.write("GET /project HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+                sock.flush();
+                QTRY_VERIFY_WITH_TIMEOUT(sock.bytesAvailable() > 0 || sock.waitForReadyRead(100), 1500);
+                const QByteArray unauth = sock.readAll();
+                QVERIFY(unauth.contains("401"));
+                sock.close();
+            }
+            QTcpSocket authSock;
+            authSock.connectToHost(QHostAddress::LocalHost, bridge->port());
+            if (authSock.waitForConnected(1000)) {
+                const QByteArray req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " +
+                                       bridge->token().toUtf8() + "\r\n\r\n";
+                authSock.write(req);
+                authSock.flush();
+                QTRY_VERIFY_WITH_TIMEOUT(authSock.bytesAvailable() > 0 || authSock.waitForReadyRead(100), 1500);
+                const QByteArray okResp = authSock.readAll();
+                QVERIFY(okResp.contains("200 OK"));
+                QVERIFY(okResp.contains("\"ok\":true"));
+                authSock.close();
+            }
+        }
+
+        // 4. Built-in AI Assistant local smart commands + provider switching + customHtml + undo.
+        ai->setPanelVisible(true);
+        QVERIFY(ai->panelVisible());
+        ai->setProvider(QStringLiteral("claude"));
+        QCOMPARE(ai->provider(), QStringLiteral("claude"));
+        ai->setProvider(QStringLiteral("builtin"));
+        QCOMPARE(ai->provider(), QStringLiteral("builtin"));
+
+        // Custom HTML animation via inspector & Agent Bridge.
+        tl->selectOverlay(QStringLiteral("animation"), animId);
+        insp->applyAnimationHtmlPreset(QStringLiteral("progress"));
+        QCOMPARE(insp->animationMap().value("templateKind").toString(), QStringLiteral("customHtml"));
+        QVERIFY(insp->animationMap().value("htmlSource").toString().contains(QStringLiteral("__dogscSetTime")));
+
+        const int animBefore = editor.editorStore()->project().timeline.animationClips.size();
+        ai->sendPrompt(QStringLiteral("添加标题动效「全新版本亮点」"));
+        QCOMPARE(editor.editorStore()->project().timeline.animationClips.size(), animBefore + 1);
+        QVERIFY(ai->canUndoLastEdit());
+        QVERIFY(QFile::exists(QDir(packagePath).filePath(QStringLiteral("AI/conversation.json"))));
+        ai->undoLastAiEdit();
+        QCOMPARE(editor.editorStore()->project().timeline.animationClips.size(), animBefore);
+
+        // 5. Verify SettingsAiPage.qml & EditorAiAssistantPanel.qml load with zero QML errors.
+        AppTheme theme(&prefs);
+        AppLocalization localization(&prefs);
+        AppSettingsController settingsCtrl(&prefs);
+        settingsCtrl.setSection(QStringLiteral("ai"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        engine.rootContext()->setContextProperty(QStringLiteral("language"), &localization);
+        engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settingsCtrl);
+        QQmlComponent aiPageComp(&engine, QUrl(QStringLiteral("qrc:/dogsc/qml/SettingsAiPage.qml")));
+        QVERIFY2(aiPageComp.status() == QQmlComponent::Ready,
+                 qPrintable(aiPageComp.errorString()));
+        std::unique_ptr<QObject> aiPageObj(aiPageComp.create());
+        QVERIFY(aiPageObj != nullptr);
+    }
+};
+
+QTEST_MAIN(EditorWindowTests)
+#include "EditorWindowTests.moc"

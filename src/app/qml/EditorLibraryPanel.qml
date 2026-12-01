@@ -1,0 +1,313 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import DogSC
+
+// Collapsible left Media Library drawer (Batch C: Multi-Recording & Media Assets).
+Rectangle {
+    id: root
+    readonly property var lib: editor.library
+    property string activeTab: "recordings" // "recordings" | "media"
+
+    color: theme.base
+
+    function sourceColor(idx) {
+        const palette = ["#3B82F6", "#10B981", "#F59E0B", "#EC4899", "#8B5CF6", "#06B6D4"]
+        if (idx === undefined || idx < 0) return theme.platinumAccent
+        return palette[idx % palette.length]
+    }
+
+    FolderDialog {
+        id: importProjectDialog
+        title: qsTr("导入已有录屏项目到当前工程")
+        acceptLabel: qsTr("导入")
+        currentFolder: "file:///" + settings.projectsFolder
+        onAccepted: lib.importRecordingProjectUrl(selectedFolder)
+    }
+
+    FileDialog {
+        id: importMediaDialog
+        title: qsTr("导入视频、音频或图片到媒体库")
+        nameFilters: [
+            qsTr("所有支持的媒体 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi *.mp3 *.wav *.m4a *.aac *.flac *.png *.jpg *.jpeg *.webp *.bmp)"),
+            qsTr("视频文件 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi)"),
+            qsTr("音频文件 (*.mp3 *.wav *.m4a *.aac *.flac)"),
+            qsTr("图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)")
+        ]
+        onAccepted: lib.importMediaFileUrl(selectedFile)
+    }
+
+    Column {
+        anchors.fill: parent
+        spacing: 0
+
+        // Header.
+        Item {
+            width: parent.width
+            height: 44
+            Row {
+                anchors.left: parent.left; anchors.leftMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 7
+                AppLineIcon { anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; kind: "box"; color: theme.primaryText }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("媒体库")
+                    font.family: theme.fontFamily; font.pointSize: 10.5; font.weight: Font.DemiBold
+                    color: theme.primaryText
+                }
+            }
+            Item {
+                anchors.right: parent.right; anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                width: 26; height: 26
+                Rectangle { anchors.fill: parent; radius: 7; color: Qt.alpha(theme.chrome, closeLibMa.containsMouse ? 0.08 : 0) }
+                AppLineIcon { anchors.centerIn: parent; width: 12; height: 12; kind: "close"; color: theme.secondaryText }
+                MouseArea { id: closeLibMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.panelVisible = false }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
+        }
+
+        // Segmented tabs: 录屏素材 | 外部媒体.
+        Item {
+            width: parent.width
+            height: 42
+            EditorSegmentedControl {
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.leftMargin: 10; anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                currentId: root.activeTab
+                options: [
+                    { id: "recordings", title: qsTr("录屏 (%1)").arg(lib.recordingSourceCount) },
+                    { id: "media", title: qsTr("媒体 (%1)").arg(lib.mediaAssetCount) }
+                ]
+                onSelected: id => root.activeTab = id
+            }
+        }
+
+        // Scrollable asset cards.
+        Flickable {
+            id: listScroll
+            width: parent.width
+            height: Math.max(parent.height - 44 - 42 - 52, 80)
+            contentWidth: width
+            contentHeight: cardsCol.implicitHeight + 16
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 5 }
+
+            Column {
+                id: cardsCol
+                x: 10; y: 6
+                width: Math.max(listScroll.width - 20, 120)
+                spacing: 8
+
+                // Recordings list.
+                Repeater {
+                    model: root.activeTab === "recordings" ? lib.recordingSources : []
+                    delegate: Rectangle {
+                        id: recCard
+                        required property var modelData
+                        width: cardsCol.width
+                        height: recInner.implicitHeight + 16
+                        radius: 10
+                        color: theme.cardFill
+                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.08)
+
+                        Column {
+                            id: recInner
+                            x: 10; y: 8
+                            width: parent.width - 20
+                            spacing: 6
+
+                            Row {
+                                width: parent.width; spacing: 6
+                                Rectangle {
+                                    width: 8; height: 8; radius: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: root.sourceColor(recCard.modelData.colorIndex)
+                                }
+                                Text {
+                                    width: parent.width - 56
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: recCard.modelData.title || qsTr("录屏")
+                                    elide: Text.ElideRight
+                                    font.family: theme.fontFamily; font.pointSize: 8.75; font.weight: Font.Medium
+                                    color: theme.primaryText
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: recCard.modelData.durationText || ""
+                                    font.family: "Consolas"; font.pointSize: 7.75
+                                    color: theme.tertiaryText
+                                }
+                            }
+
+                            Row {
+                                width: parent.width; spacing: 6
+                                Rectangle {
+                                    height: 18; width: badgeLbl.implicitWidth + 10; radius: 5
+                                    color: Qt.alpha(theme.chrome, 0.07)
+                                    Text {
+                                        id: badgeLbl; anchors.centerIn: parent
+                                        text: recCard.modelData.isPrimary ? qsTr("主录屏") : qsTr("已导入")
+                                        font.family: theme.fontFamily; font.pointSize: 7.25; color: theme.secondaryText
+                                    }
+                                }
+                                AppLineIcon { visible: !!recCard.modelData.hasCamera; anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; kind: "camera"; color: theme.tertiaryText }
+                                AppLineIcon { visible: !!recCard.modelData.hasMicrophone; anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; kind: "microphone"; color: theme.tertiaryText }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("已用 %1 段").arg(recCard.modelData.usageCount || 0)
+                                    font.family: theme.fontFamily; font.pointSize: 7.5; color: theme.tertiaryText
+                                }
+                            }
+
+                            Row {
+                                width: parent.width; spacing: 6
+                                Rectangle {
+                                    height: 24; width: recCard.modelData.isPrimary ? parent.width : parent.width - 30; radius: 6
+                                    color: Qt.alpha(theme.platinumAccent, addRecMa.containsMouse ? 0.22 : 0.12)
+                                    Text { anchors.centerIn: parent; text: qsTr("+ 加入主时间线"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.platinumAccent }
+                                    MouseArea { id: addRecMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.insertRecordingToTimeline(recCard.modelData.id) }
+                                }
+                                Rectangle {
+                                    visible: !recCard.modelData.isPrimary
+                                    width: 24; height: 24; radius: 6
+                                    color: Qt.alpha("#EF4444", rmRecMa.containsMouse ? 0.20 : 0.10)
+                                    AppLineIcon { anchors.centerIn: parent; width: 12; height: 12; kind: "trash"; color: "#EF4444" }
+                                    MouseArea { id: rmRecMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.removeRecordingSource(recCard.modelData.id) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // External Media Assets list.
+                Text {
+                    visible: root.activeTab === "media" && lib.mediaAssetCount === 0
+                    width: cardsCol.width
+                    topPadding: 24
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("尚未导入外部媒体\n点击下方按钮导入视频、音频或图片")
+                    font.family: theme.fontFamily; font.pointSize: 8.5
+                    color: theme.tertiaryText
+                    lineHeight: 1.5
+                }
+
+                Repeater {
+                    model: root.activeTab === "media" ? lib.mediaAssets : []
+                    delegate: Rectangle {
+                        id: assetCard
+                        required property var modelData
+                        width: cardsCol.width
+                        height: assetInner.implicitHeight + 16
+                        radius: 10
+                        color: theme.cardFill
+                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.08)
+
+                        Column {
+                            id: assetInner
+                            x: 10; y: 8
+                            width: parent.width - 20
+                            spacing: 6
+
+                            Row {
+                                width: parent.width; spacing: 6
+                                AppLineIcon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 13; height: 13
+                                    kind: assetCard.modelData.kind === "audio" ? "waveform"
+                                        : assetCard.modelData.kind === "image" ? "photoAdd" : "film"
+                                    color: assetCard.modelData.kind === "audio" ? "#10B981"
+                                         : assetCard.modelData.kind === "image" ? theme.trackOverlayStroke : "#8B5CF6"
+                                }
+                                Text {
+                                    width: parent.width - 58
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: assetCard.modelData.name || ""
+                                    elide: Text.ElideRight
+                                    font.family: theme.fontFamily; font.pointSize: 8.75; font.weight: Font.Medium
+                                    color: theme.primaryText
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: assetCard.modelData.durationText || ""
+                                    font.family: "Consolas"; font.pointSize: 7.75; color: theme.tertiaryText
+                                }
+                            }
+
+                            Row {
+                                width: parent.width; spacing: 5
+                                Rectangle {
+                                    visible: assetCard.modelData.kind === "video"
+                                    height: 24; width: Math.floor((parent.width - 34) / 2); radius: 6
+                                    color: Qt.alpha("#8B5CF6", pipMa.containsMouse ? 0.24 : 0.14)
+                                    Text { anchors.centerIn: parent; text: qsTr("画中画"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: "#8B5CF6" }
+                                    MouseArea { id: pipMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "overlay") }
+                                }
+                                Rectangle {
+                                    visible: assetCard.modelData.kind === "video"
+                                    height: 24; width: Math.floor((parent.width - 34) / 2); radius: 6
+                                    color: Qt.alpha(theme.platinumAccent, mainMa.containsMouse ? 0.22 : 0.12)
+                                    Text { anchors.centerIn: parent; text: qsTr("加入主轨"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.platinumAccent }
+                                    MouseArea { id: mainMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "primary") }
+                                }
+                                Rectangle {
+                                    visible: assetCard.modelData.kind === "audio"
+                                    height: 24; width: parent.width - 30; radius: 6
+                                    color: Qt.alpha("#10B981", audAddMa.containsMouse ? 0.24 : 0.14)
+                                    Text { anchors.centerIn: parent; text: qsTr("+ 加入音频轨"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: "#10B981" }
+                                    MouseArea { id: audAddMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "audio") }
+                                }
+                                Rectangle {
+                                    visible: assetCard.modelData.kind === "image"
+                                    height: 24; width: parent.width - 30; radius: 6
+                                    color: Qt.alpha(theme.trackOverlayStroke, imgAddMa.containsMouse ? 0.24 : 0.14)
+                                    Text { anchors.centerIn: parent; text: qsTr("+ 加入贴图"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.trackOverlayStroke }
+                                    MouseArea { id: imgAddMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "overlay") }
+                                }
+                                Rectangle {
+                                    width: 24; height: 24; radius: 6
+                                    color: Qt.alpha("#EF4444", rmAstMa.containsMouse ? 0.20 : 0.10)
+                                    AppLineIcon { anchors.centerIn: parent; width: 12; height: 12; kind: "trash"; color: "#EF4444" }
+                                    MouseArea { id: rmAstMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.removeMediaAsset(assetCard.modelData.id) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Footer import button.
+        Item {
+            width: parent.width
+            height: 52
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: theme.hairline }
+            Rectangle {
+                anchors.fill: parent; anchors.margins: 10
+                radius: 9
+                color: Qt.alpha(theme.platinumAccent, impBtnMa.containsMouse ? 0.22 : 0.13)
+                border.width: 1; border.color: Qt.alpha(theme.platinumAccent, 0.35)
+                Row {
+                    anchors.centerIn: parent; spacing: 6
+                    AppLineIcon { anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; kind: "plus"; color: theme.platinumAccent }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.activeTab === "recordings" ? qsTr("导入录屏项目…") : qsTr("导入视频 / 音频 / 图片…")
+                        font.family: theme.fontFamily; font.pointSize: 8.75; font.weight: Font.Medium
+                        color: theme.platinumAccent
+                    }
+                }
+                MouseArea {
+                    id: impBtnMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    enabled: !lib.isImporting
+                    onClicked: root.activeTab === "recordings" ? importProjectDialog.open() : importMediaDialog.open()
+                }
+            }
+        }
+    }
+
+    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: theme.hairline }
+}

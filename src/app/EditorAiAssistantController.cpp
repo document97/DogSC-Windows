@@ -1,0 +1,746 @@
+// In-editor AI Editing Assistant controller implementation.
+// Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
+#include "EditorAiAssistantController.h"
+#include "EditorWindowController.h"
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QUuid>
+
+namespace dogsc {
+namespace {
+
+QString extractJsonBlock(const QString &text) {
+    static const QRegularExpression kFence(
+        QStringLiteral("```(?:json)?\\s*(\\{[\\s\\S]*?\\})\\s*```"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = kFence.match(text);
+    if (m.hasMatch())
+        return m.captured(1);
+    const qsizetype firstBrace = text.indexOf(QStringLiteral("{\"actions\""));
+    if (firstBrace >= 0) {
+        const qsizetype lastBrace = text.lastIndexOf(QLatin1Char('}'));
+        if (lastBrace > firstBrace)
+            return text.mid(firstBrace, lastBrace - firstBrace + 1);
+    }
+    return {};
+}
+
+QString stripJsonBlock(const QString &text) {
+    static const QRegularExpression kFence(
+        QStringLiteral("```(?:json)?\\s*\\{[\\s\\S]*?\\}\\s*```"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString out = text;
+    out.remove(kFence);
+    return out.trimmed();
+}
+
+} // namespace
+
+EditorAiAssistantController::EditorAiAssistantController(EditorWindowController *owner,
+                                                         AppPreferences *preferences,
+                                                         QObject *parent)
+    : QObject(parent), m_owner(owner), m_preferences(preferences),
+      m_bridge(std::make_unique<EditorAgentBridge>(owner, this)) {
+    connect(m_bridge.get(), &EditorAgentBridge::stateChanged, this,
+            &EditorAiAssistantController::bridgeChanged);
+    connect(m_bridge.get(), &EditorAgentBridge::activityLogged, this, [this](const QString &s) {
+        m_transientStatus = s;
+        emit stateChanged();
+    });
+    if (m_preferences) {
+        connect(m_preferences, &AppPreferences::changed, this, [this](const QString &key) {
+            if (key.startsWith(QLatin1String("ai."))) {
+                syncBridgeWithPreferences();
+                emit stateChanged();
+            }
+        });
+    }
+}
+
+EditorAiAssistantController::~EditorAiAssistantController() {
+    cancelRequest();
+    unbind();
+}
+
+void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *media,
+                                       EditorPlaybackController *playback,
+                                       EditorTimelineController *timeline,
+                                       const QString &packagePath) {
+    cancelRequest();
+    m_store = store;
+    m_timeline = timeline;
+    m_packagePath = packagePath;
+    m_lastEditCanUndo = false;
+    m_transientStatus.clear();
+    m_bridge->bind(store, media, playback, timeline, packagePath);
+    syncBridgeWithPreferences();
+    loadConversation();
+    emit stateChanged();
+    emit bridgeChanged();
+}
+
+void EditorAiAssistantController::unbind() {
+    cancelRequest();
+    m_store = nullptr;
+    m_timeline = nullptr;
+    m_packagePath.clear();
+    m_lastEditCanUndo = false;
+    m_messages.clear();
+    m_bridge->unbind();
+    emit messagesChanged();
+    emit stateChanged();
+    emit bridgeChanged();
+}
+
+void EditorAiAssistantController::syncBridgeWithPreferences() {
+    if (!m_bridge)
+        return;
+    const bool enabled = !m_preferences || m_preferences->agentBridgeEnabled();
+    if (enabled && m_store) {
+        if (!m_bridge->isRunning())
+            m_bridge->start(0);
+    } else if (m_bridge->isRunning()) {
+        m_bridge->stop();
+    }
+}
+
+void EditorAiAssistantController::setPanelVisible(bool visible) {
+    if (m_panelVisible == visible)
+        return;
+    m_panelVisible = visible;
+    emit panelVisibleChanged();
+}
+
+void EditorAiAssistantController::togglePanel() {
+    setPanelVisible(!m_panelVisible);
+}
+
+bool EditorAiAssistantController::hasApiConfigured() const {
+    if (!m_preferences)
+        return false;
+    if (!m_preferences->aiApiKey().isEmpty())
+        return true;
+    const QString url = m_preferences->aiApiBaseUrl().toLower();
+    return url.contains(QLatin1String("localhost")) || url.contains(QLatin1String("127.0.0.1"));
+}
+
+QString EditorAiAssistantController::statusText() const {
+    if (isBusy()) {
+        const QString prov = provider();
+        if (prov == QLatin1String("claude"))
+            return QStringLiteral("Claude Code 正在执行剪辑任务…");
+        if (prov == QLatin1String("codex"))
+            return QStringLiteral("Codex CLI 正在执行剪辑任务…");
+        if (prov == QLatin1String("customCli"))
+            return QStringLiteral("外部 CLI Agent 正在执行…");
+        return QStringLiteral("AI 正在流式生成并规划剪辑…");
+    }
+    if (!m_transientStatus.isEmpty())
+        return m_transientStatus;
+    const QString prov = provider();
+    if (prov == QLatin1String("claude"))
+        return claudeAvailable() ? QStringLiteral("已就绪：托管本机 Claude Code CLI（直连 Bridge）")
+                                 : QStringLiteral("未检测到 claude 命令（请确认已安装并加入 PATH）");
+    if (prov == QLatin1String("codex"))
+        return codexAvailable() ? QStringLiteral("已就绪：托管本机 Codex CLI（直连 Bridge）")
+                                : QStringLiteral("未检测到 codex 命令（请确认已安装并加入 PATH）");
+    if (prov == QLatin1String("customCli")) {
+        const QString cmd = m_preferences ? m_preferences->aiCustomCliCommand() : QString{};
+        return cmd.isEmpty() ? QStringLiteral("请在「设置 → AI」配置自定义 CLI 命令")
+                             : QStringLiteral("托管 CLI：%1").arg(cmd);
+    }
+    if (hasApiConfigured())
+        return QStringLiteral("已连接模型（SSE 流式）：%1").arg(m_preferences->aiModel());
+    return QStringLiteral("本地快捷指令模式（支持配置 OpenAI 兼容模型或切换 Claude / Codex CLI）");
+}
+
+QString EditorAiAssistantController::provider() const {
+    return m_preferences ? m_preferences->aiProvider() : QStringLiteral("builtin");
+}
+
+void EditorAiAssistantController::setProvider(const QString &provider) {
+    if (m_preferences)
+        m_preferences->setAiProvider(provider);
+    m_transientStatus.clear();
+    emit stateChanged();
+}
+
+bool EditorAiAssistantController::claudeAvailable() const {
+    return !QStandardPaths::findExecutable(QStringLiteral("claude")).isEmpty();
+}
+
+bool EditorAiAssistantController::codexAvailable() const {
+    return !QStandardPaths::findExecutable(QStringLiteral("codex")).isEmpty();
+}
+
+QString EditorAiAssistantController::cliPath() const {
+    const QString beside =
+        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("dogsc-cli.exe"));
+    if (QFileInfo::exists(beside))
+        return beside;
+    return QStandardPaths::findExecutable(QStringLiteral("dogsc-cli"));
+}
+
+QString EditorAiAssistantController::conversationFilePath() const {
+    if (m_packagePath.isEmpty())
+        return {};
+    return QDir(m_packagePath).filePath(QStringLiteral("AI/conversation.json"));
+}
+
+void EditorAiAssistantController::loadConversation() {
+    m_messages.clear();
+    const QString path = conversationFilePath();
+    if (!path.isEmpty()) {
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly)) {
+            const auto arr = QJsonDocument::fromJson(f.readAll()).array();
+            for (const auto &v : arr) {
+                if (v.isObject())
+                    m_messages.push_back(v.toObject().toVariantMap());
+            }
+        }
+    }
+    emit messagesChanged();
+}
+
+void EditorAiAssistantController::saveConversation() const {
+    const QString path = conversationFilePath();
+    if (path.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QJsonArray arr;
+    for (const auto &v : m_messages)
+        arr.append(QJsonObject::fromVariantMap(v.toMap()));
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+}
+
+void EditorAiAssistantController::appendMessage(const QString &role, const QString &text,
+                                                const QString &actionSummary, bool edited) {
+    m_messages.push_back(QVariantMap{
+        {QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper()},
+        {QStringLiteral("role"), role},
+        {QStringLiteral("text"), text},
+        {QStringLiteral("actionSummary"), actionSummary},
+        {QStringLiteral("edited"), edited},
+        {QStringLiteral("timestamp"), QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"))},
+    });
+    if (edited)
+        m_lastEditCanUndo = true;
+    saveConversation();
+    emit messagesChanged();
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::updateStreamingMessage(int index, const QString &text,
+                                                         const QString &actionSummary,
+                                                         bool edited) {
+    if (index < 0 || index >= m_messages.size())
+        return;
+    auto m = m_messages[index].toMap();
+    m[QStringLiteral("text")] = text;
+    if (!actionSummary.isEmpty())
+        m[QStringLiteral("actionSummary")] = actionSummary;
+    if (edited) {
+        m[QStringLiteral("edited")] = true;
+        m_lastEditCanUndo = true;
+    }
+    m_messages[index] = m;
+    emit messagesChanged();
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::clearConversation() {
+    cancelRequest();
+    m_messages.clear();
+    m_lastEditCanUndo = false;
+    m_transientStatus.clear();
+    saveConversation();
+    emit messagesChanged();
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::undoLastAiEdit() {
+    if (!m_store || !m_store->canUndo())
+        return;
+    if (m_store->undo()) {
+        m_lastEditCanUndo = false;
+        appendMessage(QStringLiteral("assistant"), QStringLiteral("已撤销上一次 AI 剪辑修改。"));
+    }
+}
+
+void EditorAiAssistantController::copyBridgeInfo() {
+    if (!m_bridge || !m_bridge->isRunning())
+        return;
+    const QString info = QStringLiteral("DOGSC_BRIDGE_URL=%1\nDOGSC_BRIDGE_TOKEN=%2\n"
+                                        "# 发现文件：%3")
+                             .arg(m_bridge->endpointUrl(), m_bridge->token(),
+                                  m_bridge->discoveryFilePath());
+    if (auto *cb = QGuiApplication::clipboard())
+        cb->setText(info);
+    m_transientStatus = QStringLiteral("已复制本地 Agent Bridge 连接信息到剪贴板");
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::cancelRequest() {
+    if (m_activeReply) {
+        m_activeReply->abort();
+        m_activeReply->deleteLater();
+        m_activeReply = nullptr;
+    }
+    if (m_cliProcess) {
+        if (m_cliProcess->state() != QProcess::NotRunning) {
+            m_cliProcess->kill();
+            m_cliProcess->waitForFinished(1000);
+        }
+        m_cliProcess->deleteLater();
+        m_cliProcess = nullptr;
+    }
+    m_streamingMessageIndex = -1;
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::sendPrompt(const QString &prompt) {
+    const QString trimmed = prompt.trimmed();
+    if (trimmed.isEmpty() || !m_store)
+        return;
+    m_lastUserPrompt = trimmed;
+    appendMessage(QStringLiteral("user"), trimmed);
+    const QString prov = provider();
+    if (prov == QLatin1String("claude") || prov == QLatin1String("codex") ||
+        prov == QLatin1String("customCli")) {
+        sendCliPrompt(trimmed);
+        return;
+    }
+    if (hasApiConfigured())
+        sendRemoteCompletion(trimmed, 0);
+    else
+        handleLocalSmartCommand(trimmed);
+}
+
+void EditorAiAssistantController::handleLocalSmartCommand(const QString &prompt) {
+    const QString lower = prompt.toLower();
+    QJsonArray actions;
+
+    // Parse common Chinese & English editing commands deterministically.
+    static const QRegularExpression kQuoted(QStringLiteral("[：:\"“「]([^\"”」\\n]+)[”」\"]?"));
+    const auto qMatch = kQuoted.match(prompt);
+    const QString extracted = qMatch.hasMatch() ? qMatch.captured(1).trimmed() : QString{};
+
+    if (lower.contains(QStringLiteral("撤销")) || lower == QLatin1String("undo")) {
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("undo")}});
+    } else if (lower.contains(QStringLiteral("清理字幕")) || lower.contains(QStringLiteral("clean subtitle"))) {
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("cleanSubtitles")}});
+    } else if (lower.contains(QStringLiteral("字幕")) || lower.contains(QStringLiteral("subtitle"))) {
+        const QString text = extracted.isEmpty() ? QStringLiteral("这里是一条字幕") : extracted;
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("addSubtitle")},
+                                   {QStringLiteral("text"), text},
+                                   {QStringLiteral("duration"), 2.8}});
+    } else if (lower.contains(QStringLiteral("动效")) || lower.contains(QStringLiteral("标题")) ||
+               lower.contains(QStringLiteral("卡片")) || lower.contains(QStringLiteral("步骤")) ||
+               lower.contains(QStringLiteral("animation"))) {
+        QString tpl = QStringLiteral("lowerThird");
+        if (lower.contains(QStringLiteral("大标题")) || lower.contains(QStringLiteral("headline")))
+            tpl = QStringLiteral("headline");
+        else if (lower.contains(QStringLiteral("徽章")) || lower.contains(QStringLiteral("标注")) ||
+                 lower.contains(QStringLiteral("badge")))
+            tpl = QStringLiteral("calloutBadge");
+        else if (lower.contains(QStringLiteral("步骤")) || lower.contains(QStringLiteral("step")))
+            tpl = QStringLiteral("stepCounter");
+        else if (lower.contains(QStringLiteral("引用")) || lower.contains(QStringLiteral("quote")))
+            tpl = QStringLiteral("quoteCard");
+        const QString title = extracted.isEmpty() ? QStringLiteral("核心亮点") : extracted;
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("addAnimation")},
+                                   {QStringLiteral("template"), tpl},
+                                   {QStringLiteral("title"), title},
+                                   {QStringLiteral("subtitle"), QStringLiteral("DogSC 动态标注")},
+                                   {QStringLiteral("duration"), 3.0}});
+    } else if (lower.contains(QStringLiteral("放大")) || lower.contains(QStringLiteral("缩放")) ||
+               lower.contains(QStringLiteral("zoom"))) {
+        static const QRegularExpression kScaleRe(QStringLiteral("([1-4](?:\\.[0-9]+)?)\\s*[xX×倍]"));
+        const auto m = kScaleRe.match(prompt);
+        const double scale = m.hasMatch() ? m.captured(1).toDouble() : 1.8;
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("addZoom")},
+                                   {QStringLiteral("scale"), scale},
+                                   {QStringLiteral("duration"), 2.2}});
+    } else if (lower.contains(QStringLiteral("分割")) || lower.contains(QStringLiteral("切开")) ||
+               lower.contains(QStringLiteral("split"))) {
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("splitSegment")}});
+    } else if (lower.contains(QStringLiteral("倍速")) || lower.contains(QStringLiteral("加速")) ||
+               lower.contains(QStringLiteral("speed"))) {
+        static const QRegularExpression kRateRe(QStringLiteral("([1-4](?:\\.[0-9]+)?)\\s*[xX×倍]"));
+        const auto m = kRateRe.match(prompt);
+        const double rate = m.hasMatch() ? m.captured(1).toDouble() : 1.5;
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("setSegmentRate")},
+                                   {QStringLiteral("rate"), rate}});
+    } else if (lower.contains(QStringLiteral("黑场")) || lower.contains(QStringLiteral("dip"))) {
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("setSegmentTransition")},
+                                   {QStringLiteral("kind"), QStringLiteral("dipToBlack")},
+                                   {QStringLiteral("duration"), 0.45}});
+    } else if (lower.contains(QStringLiteral("避让")) || lower.contains(QStringLiteral("duck"))) {
+        actions.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("setAudioDucking")},
+                                   {QStringLiteral("ducksUnderSpeech"), true}});
+    }
+
+    if (actions.isEmpty()) {
+        const auto summary = m_bridge->projectSummaryJson();
+        const auto counts = summary.value(QStringLiteral("counts")).toObject();
+        appendMessage(
+            QStringLiteral("assistant"),
+            QStringLiteral("当前项目「%1」时长 %2s（%3 段录屏、%4 条字幕、%5 个缩放、%6 个动效）。\n"
+                           "你可以直接输入例如：「添加字幕：欢迎观看」「添加步骤动效：第一步」「重点放大 2×」「在当前位置分割」「清理字幕」，"
+                           "或在「设置 → AI」配置 OpenAI 兼容 API Key 后使用自然语言自由对话剪辑。")
+                .arg(summary.value(QStringLiteral("title")).toString())
+                .arg(summary.value(QStringLiteral("duration")).toDouble(), 0, 'f', 1)
+                .arg(counts.value(QStringLiteral("segments")).toInt())
+                .arg(counts.value(QStringLiteral("subtitleCues")).toInt())
+                .arg(counts.value(QStringLiteral("zoomClips")).toInt())
+                .arg(counts.value(QStringLiteral("animationClips")).toInt()));
+        return;
+    }
+
+    const QJsonObject res = m_bridge->executeActions(actions, QStringLiteral("AI 快捷剪辑"));
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        const QString sum = res.value(QStringLiteral("summary")).toString();
+        appendMessage(QStringLiteral("assistant"),
+                      QStringLiteral("已完成剪辑操作：%1。如果不满意可随时点击撤销。").arg(sum),
+                      sum, true);
+    } else {
+        appendMessage(QStringLiteral("assistant"),
+                      QStringLiteral("未能执行该操作：%1")
+                          .arg(res.value(QStringLiteral("error")).toString()));
+    }
+}
+
+void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
+    cancelRequest();
+    const QString prov = provider();
+    QString program;
+    QStringList args;
+    const QString cliExe = cliPath();
+    const QString bridgeHint =
+        QStringLiteral("[DogSC Agent Bridge 已连接]\n"
+                       "环境变量已注入 DOGSC_BRIDGE_URL=%1、DOGSC_BRIDGE_TOKEN、DOGSC_BRIDGE_FILE=%2%3\n"
+                       "请直接通过 dogsc-cli（project / timeline / action）或 HTTP Bridge 协助用户完成以下视频剪辑需求：\n\n%4")
+            .arg(m_bridge ? m_bridge->endpointUrl() : QString{},
+                 m_bridge ? m_bridge->discoveryFilePath() : QString{},
+                 cliExe.isEmpty() ? QString{} : QStringLiteral("、DOGSC_CLI_PATH=%1").arg(cliExe),
+                 prompt);
+
+    if (prov == QLatin1String("claude")) {
+        program = QStandardPaths::findExecutable(QStringLiteral("claude"));
+        if (program.isEmpty()) {
+            appendMessage(QStringLiteral("assistant"),
+                          QStringLiteral("未在本机 PATH 中找到 `claude` 命令。\n"
+                                         "请先安装 Claude Code CLI，或点击上方切回「内置模型」模式。"));
+            return;
+        }
+        args << QStringLiteral("-p") << bridgeHint;
+    } else if (prov == QLatin1String("codex")) {
+        program = QStandardPaths::findExecutable(QStringLiteral("codex"));
+        if (program.isEmpty()) {
+            appendMessage(QStringLiteral("assistant"),
+                          QStringLiteral("未在本机 PATH 中找到 `codex` 命令。\n"
+                                         "请先安装 Codex CLI，或点击上方切回「内置模型」模式。"));
+            return;
+        }
+        args << QStringLiteral("exec") << bridgeHint;
+    } else {
+        const QString rawCmd = m_preferences ? m_preferences->aiCustomCliCommand() : QString{};
+        const QStringList tokens = QProcess::splitCommand(rawCmd);
+        if (tokens.isEmpty()) {
+            appendMessage(QStringLiteral("assistant"),
+                          QStringLiteral("请在「设置 → AI」配置自定义 CLI 命令（例如 `claude -p` 或本地脚本路径）。"));
+            return;
+        }
+        program = tokens.first();
+        args = tokens.mid(1);
+        args << bridgeHint;
+    }
+
+    appendMessage(QStringLiteral("assistant"), QStringLiteral("正在连接 %1…").arg(prov));
+    m_streamingMessageIndex = int(m_messages.size()) - 1;
+    m_streamingContent.clear();
+
+    auto *proc = new QProcess(this);
+    m_cliProcess = proc;
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    if (!m_packagePath.isEmpty())
+        proc->setWorkingDirectory(m_packagePath);
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (m_bridge && m_bridge->isRunning()) {
+        env.insert(QStringLiteral("DOGSC_BRIDGE_URL"), m_bridge->endpointUrl());
+        env.insert(QStringLiteral("DOGSC_BRIDGE_TOKEN"), m_bridge->token());
+        env.insert(QStringLiteral("DOGSC_BRIDGE_FILE"), m_bridge->discoveryFilePath());
+    }
+    if (!cliExe.isEmpty())
+        env.insert(QStringLiteral("DOGSC_CLI_PATH"), cliExe);
+    proc->setProcessEnvironment(env);
+
+    const auto undoBefore = m_store ? m_store->undoActionName() : QString{};
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc] {
+        const QString chunk = QString::fromUtf8(proc->readAllStandardOutput());
+        if (chunk.isEmpty())
+            return;
+        m_streamingContent += chunk;
+        updateStreamingMessage(m_streamingMessageIndex, m_streamingContent.trimmed());
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (m_cliProcess != proc)
+            return;
+        const QString err = proc->errorString();
+        m_cliProcess = nullptr;
+        proc->deleteLater();
+        updateStreamingMessage(m_streamingMessageIndex,
+                               QStringLiteral("启动 CLI 失败：%1").arg(err));
+        m_streamingMessageIndex = -1;
+        saveConversation();
+        emit stateChanged();
+    });
+    connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, proc, undoBefore](int exitCode, QProcess::ExitStatus) {
+                const QString tail = QString::fromUtf8(proc->readAllStandardOutput());
+                if (!tail.isEmpty())
+                    m_streamingContent += tail;
+                const int msgIdx = m_streamingMessageIndex;
+                m_streamingMessageIndex = -1;
+                if (m_cliProcess == proc)
+                    m_cliProcess = nullptr;
+                proc->deleteLater();
+
+                const QString finalText = m_streamingContent.trimmed().isEmpty()
+                                              ? QStringLiteral("CLI 执行结束（退出码 %1）。").arg(exitCode)
+                                              : m_streamingContent.trimmed();
+                const bool editedByBridge =
+                    m_store && m_store->canUndo() && m_store->undoActionName() != undoBefore;
+                updateStreamingMessage(msgIdx, finalText,
+                                       editedByBridge ? m_store->undoActionName() : QString{},
+                                       editedByBridge);
+                saveConversation();
+                emit stateChanged();
+            });
+
+    proc->start(program, args);
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::sendRemoteCompletion(const QString &prompt, int turnIndex,
+                                                       const QString &extraToolContext) {
+    if (turnIndex == 0)
+        cancelRequest();
+    else if (m_activeReply) {
+        m_activeReply->deleteLater();
+        m_activeReply = nullptr;
+    }
+
+    QString baseUrl = m_preferences ? m_preferences->aiApiBaseUrl() : QStringLiteral("https://api.openai.com/v1");
+    while (baseUrl.endsWith(QLatin1Char('/')))
+        baseUrl.chop(1);
+    const QUrl endpoint(baseUrl + QStringLiteral("/chat/completions"));
+    QNetworkRequest req(endpoint);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("Accept", "text/event-stream, application/json");
+    const QString apiKey = m_preferences ? m_preferences->aiApiKey() : QString{};
+    if (!apiKey.isEmpty())
+        req.setRawHeader("Authorization", ("Bearer " + apiKey).toUtf8());
+
+    const QString snapshot =
+        QString::fromUtf8(QJsonDocument(m_bridge->timelineSnapshotJson()).toJson(QJsonDocument::Compact));
+    const QString sysPrompt = QStringLiteral(
+        "你是 DogSC 视频剪辑助手。请用中文简洁回复用户。\n"
+        "1) 如需先查询项目最新状态，可在回复中输出 ```json {\"query\":\"timeline\"} ```（或 \"project\"），系统会自动回传最新 JSON。\n"
+        "2) 如需修改时间线，请在回复末尾输出 ```json {\"actions\":[...]} ```：\n"
+        "支持 type：addSubtitle, importSrt, cleanSubtitles, setSubtitleStyle, addZoom, "
+        "addAnimation, splitSegment, setSegmentRate, setSegmentTransition, setSegmentStyle, "
+        "setCanvasStyle, setAudioDucking, seek, undo, redo。\n"
+        "动效 addAnimation 的 template 可选：lowerThird, headline, calloutBadge, stepCounter, quoteCard, customHtml（当为 customHtml 时可传 htmlSource 字段编写任意 HTML/CSS/SVG/JS 透明动效，时间钩子为 window.__dogscSetTime(localTime, progress, duration)）。\n"
+        "当前时间线快照：%1")
+                                  .arg(snapshot);
+
+    QJsonArray msgs;
+    msgs.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
+                            {QStringLiteral("content"), sysPrompt}});
+    const int historyStart = std::max(0, int(m_messages.size()) - 10);
+    for (int i = historyStart; i < m_messages.size(); ++i) {
+        const auto m = m_messages[i].toMap();
+        const QString r = m.value(QStringLiteral("role")).toString();
+        const QString t = m.value(QStringLiteral("text")).toString();
+        if ((r == QLatin1String("user") || r == QLatin1String("assistant")) && !t.isEmpty()) {
+            msgs.append(QJsonObject{{QStringLiteral("role"), r},
+                                    {QStringLiteral("content"), t}});
+        }
+    }
+    if (msgs.size() == 1) {
+        msgs.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                {QStringLiteral("content"), prompt}});
+    }
+    if (!extraToolContext.isEmpty()) {
+        msgs.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                {QStringLiteral("content"), extraToolContext}});
+    }
+
+    if (turnIndex == 0 || m_streamingMessageIndex < 0) {
+        appendMessage(QStringLiteral("assistant"), QStringLiteral("…"));
+        m_streamingMessageIndex = int(m_messages.size()) - 1;
+    }
+    m_remoteTurnIndex = turnIndex;
+    m_sseBuffer.clear();
+    m_rawResponse.clear();
+    m_streamingContent.clear();
+
+    const QJsonObject payload{
+        {QStringLiteral("model"), m_preferences ? m_preferences->aiModel() : QStringLiteral("gpt-4o-mini")},
+        {QStringLiteral("messages"), msgs},
+        {QStringLiteral("temperature"), 0.3},
+        {QStringLiteral("stream"), true},
+    };
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    emit stateChanged();
+
+    connect(m_activeReply, &QNetworkReply::readyRead, this, [this]() {
+        if (!m_activeReply)
+            return;
+        const QByteArray chunk = m_activeReply->readAll();
+        if (chunk.isEmpty())
+            return;
+        m_rawResponse.append(chunk);
+        m_sseBuffer.append(chunk);
+        bool updated = false;
+        while (true) {
+            const qsizetype nl = m_sseBuffer.indexOf('\n');
+            if (nl < 0)
+                break;
+            const QByteArray line = m_sseBuffer.left(nl).trimmed();
+            m_sseBuffer.remove(0, nl + 1);
+            if (!line.startsWith("data:"))
+                continue;
+            const QByteArray data = line.mid(5).trimmed();
+            if (data.isEmpty() || data == "[DONE]")
+                continue;
+            const QJsonObject obj = QJsonDocument::fromJson(data).object();
+            const QJsonArray choices = obj.value(QStringLiteral("choices")).toArray();
+            if (choices.isEmpty())
+                continue;
+            const QJsonObject delta = choices.first().toObject().value(QStringLiteral("delta")).toObject();
+            const QString piece = delta.value(QStringLiteral("content")).toString();
+            if (!piece.isEmpty()) {
+                m_streamingContent += piece;
+                updated = true;
+            }
+        }
+        if (updated)
+            updateStreamingMessage(m_streamingMessageIndex, m_streamingContent);
+    });
+
+    connect(m_activeReply, &QNetworkReply::finished, this, [this]() {
+        QPointer<QNetworkReply> reply = m_activeReply;
+        m_activeReply = nullptr;
+        const int msgIdx = m_streamingMessageIndex;
+        const int turnIdx = m_remoteTurnIndex;
+        emit stateChanged();
+        if (!reply)
+            return;
+        const auto err = reply->error();
+        const QByteArray tail = reply->readAll();
+        if (!tail.isEmpty())
+            m_rawResponse.append(tail);
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        if (err == QNetworkReply::OperationCanceledError) {
+            m_streamingMessageIndex = -1;
+            return;
+        }
+        if (err != QNetworkReply::NoError) {
+            m_streamingMessageIndex = -1;
+            updateStreamingMessage(
+                msgIdx,
+                QStringLiteral("AI 接口调用失败：%1\n请检查「设置 → AI」中的接口地址、模型名称或 API Key。")
+                    .arg(errStr));
+            saveConversation();
+            return;
+        }
+        QString content = m_streamingContent;
+        if (content.isEmpty()) {
+            // Non-streaming JSON fallback for local gateways that ignore stream=true.
+            const auto doc = QJsonDocument::fromJson(m_rawResponse).object();
+            const auto choices = doc.value(QStringLiteral("choices")).toArray();
+            content = choices.isEmpty()
+                          ? QString{}
+                          : choices.first().toObject().value(QStringLiteral("message")).toObject()
+                                .value(QStringLiteral("content")).toString();
+        }
+        if (content.isEmpty()) {
+            m_streamingMessageIndex = -1;
+            updateStreamingMessage(msgIdx, QStringLiteral("模型返回了空内容，请重试。"));
+            saveConversation();
+            return;
+        }
+        handleRemoteReply(content, msgIdx, turnIdx);
+    });
+}
+
+void EditorAiAssistantController::handleRemoteReply(const QString &content, int messageIndex,
+                                                    int turnIndex) {
+    const QString jsonStr = extractJsonBlock(content);
+    QString display = stripJsonBlock(content);
+    QString actionSummary;
+    bool edited = false;
+
+    if (!jsonStr.isEmpty()) {
+        const auto obj = QJsonDocument::fromJson(jsonStr.toUtf8()).object();
+        // Multi-turn query tool call: fetch fresh project/timeline JSON and continue.
+        const QString queryKind = obj.value(QStringLiteral("query")).toString();
+        if (!queryKind.isEmpty() && turnIndex < 2 && m_bridge) {
+            const QJsonObject queried = queryKind == QLatin1String("project")
+                                            ? m_bridge->projectSummaryJson()
+                                            : m_bridge->timelineSnapshotJson();
+            const QString toolFeedback =
+                QStringLiteral("[查询结果 %1]\n%2\n请基于以上最新数据给出最终答复或输出 actions JSON。")
+                    .arg(queryKind,
+                         QString::fromUtf8(QJsonDocument(queried).toJson(QJsonDocument::Compact)));
+            updateStreamingMessage(messageIndex,
+                                   QStringLiteral("正在核对%1数据并继续规划…")
+                                       .arg(queryKind == QLatin1String("project") ? QStringLiteral("项目")
+                                                                                  : QStringLiteral("时间线")));
+            sendRemoteCompletion(m_lastUserPrompt, turnIndex + 1, toolFeedback);
+            return;
+        }
+
+        const auto actions = obj.value(QStringLiteral("actions")).toArray();
+        if (!actions.isEmpty()) {
+            const auto res = m_bridge->executeActions(actions, QStringLiteral("AI 助手编辑"));
+            if (res.value(QStringLiteral("ok")).toBool()) {
+                actionSummary = res.value(QStringLiteral("summary")).toString();
+                edited = !actionSummary.isEmpty();
+            } else {
+                const QString err = res.value(QStringLiteral("error")).toString();
+                if (!err.isEmpty())
+                    display += (display.isEmpty() ? QString{} : QStringLiteral("\n")) +
+                               QStringLiteral("（执行动作提示：%1）").arg(err);
+            }
+        }
+    }
+    if (display.isEmpty())
+        display = edited ? QStringLiteral("已为你执行：%1").arg(actionSummary) : content;
+    m_streamingMessageIndex = -1;
+    updateStreamingMessage(messageIndex, display, actionSummary, edited);
+    saveConversation();
+}
+
+} // namespace dogsc

@@ -1,0 +1,772 @@
+#include "D3D11ImagePipeline.h"
+#include <QPolygonF>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <d3dcompiler.h>
+#include <array>
+#include <stdexcept>
+#include <vector>
+namespace dogsc {
+namespace {
+using Microsoft::WRL::ComPtr;
+void checked(HRESULT hr, const char *operation) {
+    if (FAILED(hr))
+        throw std::runtime_error(QString("%1: HRESULT 0x%2")
+                                     .arg(operation)
+                                     .arg(quint32(hr), 8, 16, QChar('0'))
+                                     .toStdString());
+}
+float linear(double srgb) {
+    return float(srgb <= .04045 ? srgb / 12.92 : std::pow((srgb + .055) / 1.055, 2.4));
+}
+enum Mode { layerMode = 0, readbackMode = 2, blurX = 3, blurY = 4, repeatMode = 5,
+            presentMode = 7 };
+struct alignas(16) Parameters {
+    float canvas[4]{}, targetExtent[4]{}, rect[4]{}, source[4]{}, color[4]{}, row0[4]{}, row1[4]{},
+        row2[4]{}, maskRect[4]{}, options[4]{}, maskA[4]{}, maskAInfo[4]{}, maskB[4]{},
+        maskBInfo[4]{}, cut[4]{}, cutInfo[4]{}, canvasMaskRect[4]{}, flags[4]{}, grad0[4]{},
+        grad1[4]{}, gradColor0[4]{}, gradColor1[4]{}, clipRect[4]{}, extra[4]{};
+};
+static_assert(sizeof(Parameters) % 16 == 0);
+constexpr const char *program = R"HLSL(
+cbuffer Settings : register(b0) {
+    float4 canvas,targetExtent,rect,sourceRect,color,row0,row1,row2,maskRect,options;
+    float4 maskA,maskAInfo,maskB,maskBInfo,cut,cutInfo,canvasMaskRect,flags;
+    float4 grad0,grad1,gradColor0,gradColor1,clipRect,extra;
+};
+Texture2D<float4> picture : register(t0);
+Texture2D<float> coverage : register(t1);
+Texture2D<float> atlasA : register(t2);
+Texture2D<float> atlasB : register(t3);
+Texture2D<float> atlasCut : register(t4);
+Texture2D<float4> canvasMask : register(t5);
+Texture2D<float4> mixBase : register(t6);
+SamplerState filtering : register(s0);
+SamplerState border : register(s1);
+struct Vertex {float4 position:SV_Position;};
+Vertex vs(uint id:SV_VertexID) {
+    Vertex v;float2 uv=float2((id<<1)&2,id&2);
+    v.position=float4(uv*float2(2,-2)+float2(-1,1),0,1);return v;
+}
+float boxCoverage(float2 local,float2 size,float2 fw) {
+    float2 edge=min(local,size-local)/max(fw,1e-4)+.5;
+    float2 c=saturate(edge);return c.x*c.y;
+}
+float rounded(Texture2D<float> atlas,float4 r,float4 info,float2 q,float2 fw) {
+    if(info.w<.5) return 1;
+    float2 local=q-r.xy;
+    if(info.w>1.5) return boxCoverage(local,r.zw,fw);
+    float cap=info.x;float2 size=info.yz;
+    if(cap>0) {
+        float2 a;float side=2*cap+2;
+        a.x=local.x<cap?local.x:(local.x>=size.x-cap?local.x-(size.x-side):cap+1);
+        a.y=local.y<cap?local.y:(local.y>=size.y-cap?local.y-(size.y-side):cap+1);
+        return atlas.SampleLevel(border,a/side,0);
+    }
+    return atlas.SampleLevel(border,local/size,0);
+}
+float3 encode(float3 c) {
+    c=saturate(c);
+    return c<=.0031308?c*12.92:1.055*pow(c,1/2.4)-.055;
+}
+float4 ps(Vertex v):SV_Target {
+    float2 p=v.position.xy;
+    float mode=options.w;
+    if(mode==2 || mode==7) {
+        float4 value=picture.SampleLevel(filtering,p/canvas.xy,0);
+        if(value.a<=1e-7) return 0;
+        if(mode==2) return float4(value.rgb/value.a,value.a);
+        return float4(encode(value.rgb/value.a)*value.a,value.a);
+    }
+    if(mode==5) {
+        float2 uv=frac((p-rect.xy)/rect.zw);
+        float4 value=picture.SampleLevel(filtering,uv,0);
+        if(options.x<.5) value.rgb*=value.a;
+        return value;
+    }
+    if(mode==3 || mode==4) {
+        float2 uv=p/canvas.xy;
+        float2 stepUV=(mode==3?float2(1,0):float2(0,1))/canvas.xy;
+        float sigma=options.x;int radius=(int)ceil(sigma*3);
+        float4 result=0;float weightSum=0;
+        [loop] for(int i=-radius;i<=radius;++i) {
+            float weight=exp(-float(i*i)/(2*sigma*sigma));
+            float2 at=uv+stepUV*i;
+            result+=(extra.y>.5?picture.SampleLevel(border,at,0):picture.SampleLevel(filtering,at,0))*weight;
+            weightSum+=weight;
+        }
+        return result/weightSum;
+    }
+    float2 c=targetExtent.xy+p*targetExtent.zw/canvas.xy;
+    float3 input=float3(c,1);
+    float divisor=dot(row2.xyz,input);
+    float2 q=float2(dot(row0.xyz,input),dot(row1.xyz,input))/divisor;
+    float2 fw=fwidth(q);
+    if(abs(divisor)<1e-8) return 0;
+    float k=1;
+    if(clipRect.z>0) k*=all(q>=clipRect.xy)&&all(q<=clipRect.xy+clipRect.zw)?1:0;
+    k*=rounded(atlasA,maskA,maskAInfo,q,fw);
+    k*=rounded(atlasB,maskB,maskBInfo,q,fw);
+    if(cutInfo.w>.5) k*=1-rounded(atlasCut,cut,cutInfo,q,fw);
+    if(flags.x>.5) {
+        float m=canvasMask.SampleLevel(border,(c-canvasMaskRect.xy)/canvasMaskRect.zw,0).a;
+        k*=flags.x>1.5?1-m:m;
+    }
+    if(options.y>0) {
+        float2 maskUV=(q-maskRect.xy)/maskRect.zw;
+        k*=any(maskUV<0)||any(maskUV>1)?0:coverage.SampleLevel(filtering,maskUV,0);
+    }
+    float4 value;
+    float kind=flags.w;
+    if(kind>.5) {
+        float t;
+        if(kind<1.5) {
+            float2 axis=grad0.zw-grad0.xy;
+            t=dot(q-grad0.xy,axis)/max(dot(axis,axis),1e-8);
+        } else if(kind<2.5) {
+            t=(distance(q,grad0.xy)-grad1.x)/max(grad1.y-grad1.x,1e-6);
+        } else if(kind<3.5) {
+            float d=distance(q,grad0.xy)/max(grad1.x,1e-6);
+            t=1-exp(-4.5*d*d);
+        } else {
+            t=(abs(dot(q-grad0.xy,grad0.zw))-grad1.x)/max(grad1.y,1e-6);
+        }
+        value=lerp(gradColor0,gradColor1,saturate(t))*color.a;
+    } else {
+        float2 unit=(q-rect.xy)/rect.zw;
+        bool inside=all(unit>=0)&&all(unit<=1);
+        if(!inside && flags.z<.5 && flags.y<.5) value=0; else {
+        if(options.w==1) {
+            value=float4(color.rgb*color.a,color.a);
+        } else {
+            if(options.z>0) unit.x=1-unit.x;
+            float2 uv=sourceRect.xy+saturate(unit)*sourceRect.zw;
+            if(flags.y>.5) {
+                float w,h;picture.GetDimensions(w,h);
+                float2 half=.5/float2(w,h);
+                uv=clamp(uv,sourceRect.xy+half,sourceRect.xy+sourceRect.zw-half);
+            }
+            value=picture.SampleLevel(filtering,uv,0);
+            if(options.x<.5) value.rgb*=value.a;
+            value*=color.a;
+        }
+        }
+    }
+    if(extra.z>.5) {
+        if(extra.x>0) value=float4(value.rgb*(1-extra.x),extra.x+value.a*(1-extra.x));
+        float4 base=mixBase.SampleLevel(filtering,p/canvas.xy,0);
+        return lerp(base,value,saturate(k*extra.w));
+    }
+    return value*k;
+}
+)HLSL";
+ComPtr<ID3DBlob> compile(const char *entry, const char *profile) {
+    ComPtr<ID3DBlob> blob, error;
+    const auto hr = D3DCompile(
+        program, std::strlen(program), "DogSC shared image pipeline", nullptr, nullptr, entry,
+        profile, D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &error);
+    if (FAILED(hr) && error)
+        throw std::runtime_error(static_cast<const char *>(error->GetBufferPointer()));
+    checked(hr, "D3DCompile");
+    return blob;
+}
+void rect(float *out, CompositionRect r) {
+    out[0] = float(r.x);
+    out[1] = float(r.y);
+    out[2] = float(r.width);
+    out[3] = float(r.height);
+}
+void linearColor(float *out, const QColor &c, double alphaScale = 1) {
+    const float a = float(c.alphaF() * alphaScale);
+    out[0] = linear(c.redF()) * a;
+    out[1] = linear(c.greenF()) * a;
+    out[2] = linear(c.blueF()) * a;
+    out[3] = a;
+}
+Parameters params(const GpuImage &target) {
+    Parameters p;
+    p.canvas[0] = float(target.size.width());
+    p.canvas[1] = float(target.size.height());
+    rect(p.targetExtent, target.area());
+    p.row0[0] = 1;
+    p.row1[1] = 1;
+    p.row2[2] = 1;
+    p.color[3] = 1;
+    return p;
+}
+Parameters params(QSize size) {
+    GpuImage target;
+    target.size = size;
+    return params(target);
+}
+void mask(float *rectOut, float *info, const GpuMask &m) {
+    rect(rectOut, m.rect);
+    if (m.atlas.view) {
+        info[0] = float(m.cap);
+        info[1] = float(m.width);
+        info[2] = float(m.height);
+        info[3] = 1;
+    } else {
+        info[3] = 2;
+    }
+}
+} // namespace
+struct D3D11ImagePipeline::Impl {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11SamplerState> sampler, repeatSampler, borderSampler;
+    ComPtr<ID3D11BlendState> blend, replace;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11DepthStencilState> depth;
+    struct Pooled {
+        GpuImage image;
+        DXGI_FORMAT format;
+        bool inUse = false;
+    };
+    std::vector<Pooled> pool;
+    GpuImage surface(QSize size, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        if (size.width() < 1 || size.height() < 1 || size.width() > 16384 || size.height() > 16384)
+            throw std::invalid_argument("Invalid GPU canvas size");
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = UINT(size.width());
+        desc.Height = UINT(size.height());
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        GpuImage image;
+        image.size = size;
+        image.premultiplied = true;
+        checked(device->CreateTexture2D(&desc, nullptr, &image.texture), "CreateTexture2D");
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipLevels = 1;
+        view.Format =
+            format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : format;
+        checked(device->CreateShaderResourceView(image.texture.Get(), &view, &image.view),
+                "CreateShaderResourceView");
+        D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+        rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rtv.Format = view.Format;
+        checked(device->CreateRenderTargetView(image.texture.Get(), &rtv, &image.target),
+                "CreateRenderTargetView");
+        return image;
+    }
+    GpuImage pooled(QSize size, CompositionRect extent) {
+        GpuImage result;
+        for (auto &entry : pool)
+            if (!entry.inUse && entry.image.size == size) {
+                entry.inUse = true;
+                result = entry.image;
+                break;
+            }
+        if (!result.view) {
+            result = surface(size);
+            pool.push_back({result, DXGI_FORMAT_R16G16B16A16_FLOAT, true});
+        }
+        const float clear[4]{};
+        context->ClearRenderTargetView(result.target.Get(), clear);
+        result.extent = extent;
+        return result;
+    }
+    void draw(const GpuImage &target, const Parameters &p, ID3D11ShaderResourceView *image,
+              ID3D11ShaderResourceView *mask, bool blending = true, bool repeats = false,
+              std::array<ID3D11ShaderResourceView *, 5> extras = {}) {
+        ComPtr<ID3D11RenderTargetView> ownView;
+        ID3D11RenderTargetView *rtv = target.target.Get();
+        if (!rtv) {
+            D3D11_RENDER_TARGET_VIEW_DESC desc{};
+            desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+            D3D11_TEXTURE2D_DESC texture;
+            target.texture->GetDesc(&texture);
+            desc.Format = texture.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS
+                              ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                              : texture.Format;
+            checked(device->CreateRenderTargetView(target.texture.Get(), &desc, &ownView),
+                    "CreateRenderTargetView");
+            rtv = ownView.Get();
+        }
+        ID3D11ShaderResourceView *empty[7]{};
+        context->PSSetShaderResources(0, 7, empty);
+        context->OMSetRenderTargets(1, &rtv, nullptr);
+        context->OMSetBlendState(blending ? blend.Get() : replace.Get(), nullptr, 0xffffffff);
+        context->OMSetDepthStencilState(depth.Get(), 0);
+        context->RSSetState(raster.Get());
+        const D3D11_VIEWPORT viewport{0, 0, float(target.size.width()), float(target.size.height()),
+                                      0, 1};
+        context->RSSetViewports(1, &viewport);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(vs.Get(), nullptr, 0);
+        context->PSSetShader(ps.Get(), nullptr, 0);
+        context->GSSetShader(nullptr, nullptr, 0);
+        context->HSSetShader(nullptr, nullptr, 0);
+        context->DSSetShader(nullptr, nullptr, 0);
+        context->UpdateSubresource(constants.Get(), 0, nullptr, &p, 0, 0);
+        auto buffer = constants.Get();
+        context->PSSetConstantBuffers(0, 1, &buffer);
+        ID3D11SamplerState *samplers[2]{repeats ? repeatSampler.Get() : sampler.Get(),
+                                        borderSampler.Get()};
+        context->PSSetSamplers(0, 2, samplers);
+        ID3D11ShaderResourceView *views[7]{image,     mask,      extras[0], extras[1],
+                                           extras[2], extras[3], extras[4]};
+        context->PSSetShaderResources(0, 7, views);
+        context->Draw(3, 0);
+        context->PSSetShaderResources(0, 7, empty);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+    GpuImage upload(const QImage &input, bool isCoverage, bool raw = false) {
+        if (input.isNull())
+            return {};
+        const auto image =
+            raw ? (input.format() == QImage::Format_Alpha8 ||
+                           input.format() == QImage::Format_Grayscale8
+                       ? input
+                       : input.convertToFormat(QImage::Format_Grayscale8))
+                : input.convertToFormat(isCoverage ? QImage::Format_Grayscale8
+                                                   : QImage::Format_RGBA8888);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = UINT(image.width());
+        desc.Height = UINT(image.height());
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = isCoverage ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{image.constBits(), UINT(image.bytesPerLine()), 0};
+        GpuImage output;
+        output.size = image.size();
+        checked(device->CreateTexture2D(&desc, &data, &output.texture), "UploadTexture");
+        checked(device->CreateShaderResourceView(output.texture.Get(), nullptr, &output.view),
+                "UploadView");
+        return output;
+    }
+    // Reused straight-alpha staging textures for per-frame uploads.
+    std::vector<std::pair<GpuImage, bool>> uploads;
+    GpuImage frameUpload(const QImage &input) {
+        const auto image = input.format() == QImage::Format_RGBA8888 ||
+                                   input.format() == QImage::Format_RGBA8888_Premultiplied
+                               ? input
+                               : input.convertToFormat(QImage::Format_RGBA8888);
+        GpuImage straight;
+        for (auto &[entry, inUse] : uploads)
+            if (!inUse && entry.size == image.size()) {
+                inUse = true;
+                straight = entry;
+                break;
+            }
+        if (!straight.view) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = UINT(image.width());
+            desc.Height = UINT(image.height());
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            straight.size = image.size();
+            checked(device->CreateTexture2D(&desc, nullptr, &straight.texture), "FrameTexture");
+            checked(device->CreateShaderResourceView(straight.texture.Get(), nullptr,
+                                                     &straight.view),
+                    "FrameView");
+            uploads.push_back({straight, true});
+        }
+        context->UpdateSubresource(straight.texture.Get(), 0, nullptr, image.constBits(),
+                                   UINT(image.bytesPerLine()), 0);
+        straight.premultiplied = image.format() == QImage::Format_RGBA8888_Premultiplied;
+        return straight;
+    }
+};
+D3D11ImagePipeline::D3D11ImagePipeline(ID3D11Device *external) : d(std::make_unique<Impl>()) {
+    if (external) {
+        d->device = external;
+        external->GetImmediateContext(&d->context);
+    } else {
+        auto hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                    &d->device, nullptr, &d->context);
+        if (FAILED(hr))
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                                   &d->device, nullptr, &d->context);
+        checked(hr, "D3D11CreateDevice");
+    }
+    const auto vs = compile("vs", "vs_5_0"), ps = compile("ps", "ps_5_0");
+    checked(
+        d->device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &d->vs),
+        "CreateVertexShader");
+    checked(
+        d->device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &d->ps),
+        "CreatePixelShader");
+    D3D11_BUFFER_DESC buffer{};
+    buffer.ByteWidth = sizeof(Parameters);
+    buffer.Usage = D3D11_USAGE_DEFAULT;
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    checked(d->device->CreateBuffer(&buffer, nullptr, &d->constants), "CreateBuffer");
+    D3D11_SAMPLER_DESC sampling{};
+    sampling.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampling.MaxLOD = D3D11_FLOAT32_MAX;
+    checked(d->device->CreateSamplerState(&sampling, &d->sampler), "CreateSamplerState");
+    sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    checked(d->device->CreateSamplerState(&sampling, &d->repeatSampler),
+            "CreateRepeatSamplerState");
+    sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+    std::fill(std::begin(sampling.BorderColor), std::end(sampling.BorderColor), 0.0f);
+    checked(d->device->CreateSamplerState(&sampling, &d->borderSampler),
+            "CreateBorderSamplerState");
+    D3D11_BLEND_DESC blending{};
+    auto &rt = blending.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D11_BLEND_ONE;
+    rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp = D3D11_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+    rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    checked(d->device->CreateBlendState(&blending, &d->blend), "CreateBlendState");
+    rt.BlendEnable = FALSE;
+    checked(d->device->CreateBlendState(&blending, &d->replace), "CreateReplaceState");
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.DepthClipEnable = TRUE;
+    checked(d->device->CreateRasterizerState(&raster, &d->raster), "CreateRasterizerState");
+    D3D11_DEPTH_STENCIL_DESC depth{};
+    depth.DepthEnable = FALSE;
+    checked(d->device->CreateDepthStencilState(&depth, &d->depth), "CreateDepthState");
+}
+D3D11ImagePipeline::~D3D11ImagePipeline() = default;
+ID3D11Device *D3D11ImagePipeline::device() const {
+    return d->device.Get();
+}
+ID3D11DeviceContext *D3D11ImagePipeline::context() const {
+    return d->context.Get();
+}
+GpuImage D3D11ImagePipeline::upload(const QImage &image) {
+    const auto straight = d->upload(image, false);
+    if (!straight.view)
+        return {};
+    // Decode sRGB and premultiply at native pixel centers before any scaled
+    // sampling. Filtering straight RGBA first darkens translucent sprite edges.
+    auto target = d->surface(straight.size);
+    auto p = params(target);
+    rect(p.rect, {0, 0, double(straight.size.width()), double(straight.size.height())});
+    rect(p.source, {0, 0, 1, 1});
+    d->draw(target, p, straight.view.Get(), nullptr, false);
+    return target;
+}
+GpuImage D3D11ImagePipeline::uploadCoverage(const QImage &image) {
+    return d->upload(image, true);
+}
+GpuImage D3D11ImagePipeline::uploadMask(const QImage &image) {
+    return d->upload(image, true, true);
+}
+GpuImage D3D11ImagePipeline::transparent(QSize size) {
+    auto image = d->surface(size);
+    const float clear[4]{};
+    d->context->ClearRenderTargetView(image.target.Get(), clear);
+    return image;
+}
+GpuImage D3D11ImagePipeline::composite(QSize size, const QVector<GpuLayer> &layers,
+                                       QColor background) {
+    auto base = transparent(size);
+    GpuLayer fill;
+    fill.destination = {0, 0, double(size.width()), double(size.height())};
+    fill.color = background;
+    QVector<GpuLayer> all{fill};
+    all += layers;
+    return composite(base, all);
+}
+GpuImage D3D11ImagePipeline::composite(const GpuImage &base, const QVector<GpuLayer> &layers) {
+    if (!base.texture || !base.premultiplied)
+        throw std::invalid_argument("Composite requires a linear premultiplied GPU target");
+    auto target = d->surface(base.size);
+    target.extent = base.extent;
+    d->context->CopyResource(target.texture.Get(), base.texture.Get());
+    for (const auto &layer : layers)
+        draw(target, layer);
+    return target;
+}
+static Parameters layerParameters(const GpuImage &target, const GpuLayer &layer,
+                                   std::array<ID3D11ShaderResourceView *, 5> &extras) {
+    auto p = params(target);
+    rect(p.rect, layer.destination);
+    rect(p.source, layer.normalizedSource);
+    const auto &t = layer.canvasToLayer;
+    p.row0[0] = float(t.m11());
+    p.row0[1] = float(t.m21());
+    p.row0[2] = float(t.dx());
+    p.row1[0] = float(t.m12());
+    p.row1[1] = float(t.m22());
+    p.row1[2] = float(t.dy());
+    p.row2[0] = float(t.m13());
+    p.row2[1] = float(t.m23());
+    p.row2[2] = float(t.m33());
+    p.color[0] = linear(layer.color.redF());
+    p.color[1] = linear(layer.color.greenF());
+    p.color[2] = linear(layer.color.blueF());
+    p.color[3] = float(layer.color.alphaF() * std::clamp(layer.opacity, 0.0, 1.0));
+    if (!layer.image.view)
+        p.options[3] = 1;
+    p.options[0] = layer.image.premultiplied ? 1.0f : 0.0f;
+    if (layer.coverage.view && layer.coverageRect.width > 0 && layer.coverageRect.height > 0) {
+        p.options[1] = 1;
+        rect(p.maskRect, layer.coverageRect);
+    }
+    p.options[2] = layer.mirrored ? 1.0f : 0.0f;
+    extras = {};
+    if (layer.mask) {
+        mask(p.maskA, p.maskAInfo, *layer.mask);
+        extras[0] = layer.mask->atlas.view.Get();
+    }
+    if (layer.mask2) {
+        mask(p.maskB, p.maskBInfo, *layer.mask2);
+        extras[1] = layer.mask2->atlas.view.Get();
+    }
+    if (layer.cutout) {
+        mask(p.cut, p.cutInfo, *layer.cutout);
+        extras[2] = layer.cutout->atlas.view.Get();
+    }
+    if (layer.canvasMask.view) {
+        p.flags[0] = layer.invertCanvasMask ? 2.0f : 1.0f;
+        rect(p.canvasMaskRect, layer.canvasMask.area());
+        extras[3] = layer.canvasMask.view.Get();
+    }
+    p.flags[1] = layer.clampsSource ? 1.0f : 0.0f;
+    p.flags[2] = layer.unbounded ? 1.0f : 0.0f;
+    if (const auto &g = layer.gradient) {
+        p.flags[3] = float(int(g->kind) + 1);
+        p.grad0[0] = float(g->start.x());
+        p.grad0[1] = float(g->start.y());
+        p.grad0[2] = float(g->end.x());
+        p.grad0[3] = float(g->end.y());
+        p.grad1[0] = float(g->radius0);
+        p.grad1[1] = float(g->radius1);
+        linearColor(p.gradColor0, g->color0);
+        linearColor(p.gradColor1, g->color1);
+        p.color[3] = float(std::clamp(layer.opacity, 0.0, 1.0));
+    }
+    if (layer.clip)
+        rect(p.clipRect, *layer.clip);
+    p.extra[0] = float(std::clamp(layer.dimming, 0.0, 1.0));
+    return p;
+}
+void D3D11ImagePipeline::draw(GpuImage &target, const GpuLayer &layer, Blend blendMode) {
+    if (!target.texture || !target.premultiplied)
+        throw std::invalid_argument("Drawing requires a linear premultiplied GPU target");
+    const bool fills = layer.unbounded || layer.gradient;
+    if ((!fills && (layer.destination.width <= 0 || layer.destination.height <= 0)) ||
+        !std::isfinite(layer.opacity) || layer.opacity <= 0)
+        return;
+    std::array<ID3D11ShaderResourceView *, 5> extras;
+    const auto p = layerParameters(target, layer, extras);
+    d->draw(target, p, layer.image.view.Get(), layer.coverage.view.Get(),
+            blendMode == Blend::over, false, extras);
+}
+GpuImage D3D11ImagePipeline::mix(const GpuImage &base, const GpuLayer &layer) {
+    if (!base.texture || !base.premultiplied)
+        throw std::invalid_argument("Mix requires a linear premultiplied base");
+    auto target = d->pooled(base.size, base.extent);
+    std::array<ID3D11ShaderResourceView *, 5> extras;
+    auto p = layerParameters(target, layer, extras);
+    // A colour layer keeps mode 1 in options.w; mix is flagged separately.
+    p.extra[2] = 1;
+    // Opacity scales the blend weight, not the mixed colour.
+    p.extra[3] = float(std::clamp(layer.opacity, 0.0, 1.0));
+    p.color[3] = float(layer.color.alphaF());
+    if (layer.gradient)
+        p.color[3] = 1;
+    extras[4] = base.view.Get();
+    d->draw(target, p, layer.image.view.Get(), layer.coverage.view.Get(), false, false, extras);
+    return target;
+}
+GpuImage D3D11ImagePipeline::repeatOverlay(const GpuImage &base, const GpuImage &tile,
+                                           QSizeF period, QPointF translation) {
+    if (!base.texture || !base.premultiplied || !tile.view || !std::isfinite(period.width()) ||
+        !std::isfinite(period.height()) || period.width() <= 0 || period.height() <= 0 ||
+        !std::isfinite(translation.x()) || !std::isfinite(translation.y()))
+        throw std::invalid_argument("Invalid repeated overlay");
+    auto target = d->surface(base.size);
+    d->context->CopyResource(target.texture.Get(), base.texture.Get());
+    auto p = params(base.size);
+    rect(p.rect, {translation.x(), translation.y(), period.width(), period.height()});
+    p.options[0] = tile.premultiplied ? 1.0f : 0.0f;
+    p.options[3] = repeatMode;
+    d->draw(target, p, tile.view.Get(), nullptr, true, true);
+    return target;
+}
+GpuImage D3D11ImagePipeline::gaussianBlur(const GpuImage &source, double sigma) {
+    if (!source.texture || !source.premultiplied || !std::isfinite(sigma) || sigma > 16384)
+        throw std::invalid_argument("Invalid linear blur source");
+    if (sigma <= .01)
+        return source;
+    auto x = d->surface(source.size), y = d->surface(source.size);
+    auto p = params(source.size);
+    p.options[0] = float(sigma);
+    p.options[3] = blurX;
+    d->draw(x, p, source.view.Get(), nullptr, false);
+    p.options[3] = blurY;
+    d->draw(y, p, x.view.Get(), nullptr, false);
+    return y;
+}
+void D3D11ImagePipeline::beginFrame() {
+    for (auto &entry : d->pool)
+        entry.inUse = false;
+    for (auto &entry : d->uploads)
+        entry.second = false;
+    // Keep the pool bounded when canvas sizes change (window resize, export).
+    constexpr size_t limit = 48;
+    if (d->pool.size() > limit)
+        d->pool.erase(d->pool.begin(), d->pool.begin() + qsizetype(d->pool.size() - limit));
+    if (d->uploads.size() > 8)
+        d->uploads.erase(d->uploads.begin(), d->uploads.begin() + qsizetype(d->uploads.size() - 8));
+}
+qsizetype D3D11ImagePipeline::pooledSurfaceCount() const {
+    return qsizetype(d->pool.size());
+}
+GpuImage D3D11ImagePipeline::frameSurface(QSize pixels, CompositionRect extent) {
+    return d->pooled(pixels, extent);
+}
+GpuImage D3D11ImagePipeline::transparentFrame(QSize pixels, CompositionRect extent) {
+    auto image = d->pooled(pixels, extent);
+    const float clear[4]{};
+    d->context->ClearRenderTargetView(image.target.Get(), clear);
+    return image;
+}
+GpuImage D3D11ImagePipeline::persistentCopy(const GpuImage &source) {
+    if (!source.texture)
+        return {};
+    D3D11_TEXTURE2D_DESC desc;
+    source.texture->GetDesc(&desc);
+    auto copy = d->surface(source.size, desc.Format);
+    d->context->CopyResource(copy.texture.Get(), source.texture.Get());
+    copy.extent = source.extent;
+    copy.premultiplied = source.premultiplied;
+    return copy;
+}
+GpuImage D3D11ImagePipeline::uploadFrame(const QImage &image) {
+    if (image.isNull())
+        return {};
+    const auto straight = d->frameUpload(image);
+    auto target = d->pooled(straight.size, {});
+    auto p = params(target);
+    rect(p.rect, {0, 0, double(straight.size.width()), double(straight.size.height())});
+    rect(p.source, {0, 0, 1, 1});
+    p.options[0] = straight.premultiplied ? 1.0f : 0.0f;
+    d->draw(target, p, straight.view.Get(), nullptr, false);
+    return target;
+}
+GpuImage D3D11ImagePipeline::resample(const GpuImage &source, QSize pixels,
+                                      CompositionRect extent) {
+    auto target = d->pooled(pixels, extent);
+    GpuLayer layer;
+    layer.image = source;
+    layer.destination = source.area();
+    draw(target, layer, Blend::replace);
+    return target;
+}
+GpuImage D3D11ImagePipeline::blur(const GpuImage &source, double sigma, bool clampEdges) {
+    if (!source.texture || !source.premultiplied || !std::isfinite(sigma) || sigma > 16384)
+        throw std::invalid_argument("Invalid linear blur source");
+    if (sigma <= .01)
+        return source;
+    // Work at a resolution where the deviation is a few pixels. Each halving
+    // averages 2x2 texels through bilinear filtering, so no step aliases.
+    const auto area = source.area();
+    const double unitsPerPixel = area.width / source.size.width();
+    double pixelSigma = sigma / unitsPerPixel;
+    GpuImage working = source;
+    while (pixelSigma > 6 && working.size.width() > 16 && working.size.height() > 16) {
+        const QSize half((working.size.width() + 1) / 2, (working.size.height() + 1) / 2);
+        working = resample(working, half, area);
+        pixelSigma = sigma * half.width() / area.width;
+    }
+    auto x = d->pooled(working.size, area), y = d->pooled(working.size, area);
+    auto p = params(working.size);
+    p.options[0] = float(pixelSigma);
+    p.options[3] = blurX;
+    p.extra[1] = clampEdges ? 0.0f : 1.0f;
+    d->draw(x, p, working.view.Get(), nullptr, false);
+    p.options[3] = blurY;
+    d->draw(y, p, x.view.Get(), nullptr, false);
+    return y;
+}
+void D3D11ImagePipeline::present(const GpuImage &source, ID3D11Texture2D *texture) {
+    if (!source.view || !texture)
+        throw std::invalid_argument("Invalid presentation");
+    D3D11_TEXTURE2D_DESC desc;
+    texture->GetDesc(&desc);
+    GpuImage target;
+    target.texture = texture;
+    const bool srgb = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                      desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    D3D11_RENDER_TARGET_VIEW_DESC rtv{};
+    rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    rtv.Format = desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM
+                                                              : desc.Format;
+    checked(d->device->CreateRenderTargetView(texture, &rtv, &target.target), "PresentTarget");
+    target.size = QSize(int(desc.Width), int(desc.Height));
+    const QRect area(QPoint(), target.size);
+    target.premultiplied = true;
+    auto p = params(target);
+    p.options[3] = srgb ? readbackMode : presentMode;
+    if (srgb) {
+        // An sRGB view encodes; keep premultiplied output for the scene graph.
+        p.options[3] = layerMode;
+        rect(p.rect, {0, 0, double(area.width()), double(area.height())});
+        rect(p.source, {0, 0, 1, 1});
+        p.options[0] = 1;
+    }
+    d->draw(target, p, source.view.Get(), nullptr, false);
+}
+QImage D3D11ImagePipeline::readback(const GpuImage &source) {
+    if (!source.texture || !source.premultiplied)
+        throw std::invalid_argument("Invalid linear readback source");
+    auto output = d->surface(source.size, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+    auto p = params(source.size);
+    p.options[3] = readbackMode;
+    d->draw(output, p, source.view.Get(), nullptr, false);
+    D3D11_TEXTURE2D_DESC desc;
+    output.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    checked(d->device->CreateTexture2D(&desc, nullptr, &staging), "ReadbackTexture");
+    d->context->CopyResource(staging.Get(), output.texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    checked(d->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "ReadbackMap");
+    QImage image(source.size, QImage::Format_RGBA8888);
+    for (int y = 0; y < image.height(); ++y)
+        std::memcpy(image.scanLine(y),
+                    static_cast<const char *>(mapped.pData) + size_t(y) * mapped.RowPitch,
+                    size_t(image.width()) * 4);
+    d->context->Unmap(staging.Get(), 0);
+    return image;
+}
+std::optional<QTransform> D3D11ImagePipeline::inverseProjection(const ProjectedScreenQuad &quad,
+                                                                CompositionRect plane) {
+    const QPolygonF from{{quad.topLeft.x, quad.topLeft.y},
+                         {quad.topRight.x, quad.topRight.y},
+                         {quad.bottomRight.x, quad.bottomRight.y},
+                         {quad.bottomLeft.x, quad.bottomLeft.y}};
+    const QPolygonF to{{plane.x, plane.y},
+                       {plane.x + plane.width, plane.y},
+                       {plane.x + plane.width, plane.y + plane.height},
+                       {plane.x, plane.y + plane.height}};
+    QTransform transform;
+    if (!QTransform::quadToQuad(from, to, transform))
+        return std::nullopt;
+    return transform;
+}
+} // namespace dogsc

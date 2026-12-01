@@ -1,0 +1,139 @@
+// In-editor AI Editing Assistant controller: per-project persistent chat,
+// OpenAI-compatible remote LLM client + built-in local smart intent engine,
+// and direct integration with EditorAgentBridge for undoable timeline edits.
+// Ports DogSCApp/AgentChat.swift, AgentConversationPersistence.swift,
+// and EditorAIInspector.swift.
+// Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
+#pragma once
+#include "EditorAgentBridge.h"
+#include "editor/AppPreferences.h"
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QObject>
+#include <QPointer>
+#include <QProcess>
+#include <QVariantList>
+
+namespace dogsc {
+
+class EditorWindowController;
+
+class EditorAiAssistantController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool panelVisible READ panelVisible WRITE setPanelVisible NOTIFY panelVisibleChanged)
+    Q_PROPERTY(bool busy READ isBusy NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(bool hasApiConfigured READ hasApiConfigured NOTIFY stateChanged)
+    Q_PROPERTY(bool canUndoLastEdit READ canUndoLastEdit NOTIFY stateChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+    Q_PROPERTY(bool bridgeRunning READ bridgeRunning NOTIFY bridgeChanged)
+    Q_PROPERTY(int bridgePort READ bridgePort NOTIFY bridgeChanged)
+    Q_PROPERTY(QString bridgeEndpoint READ bridgeEndpoint NOTIFY bridgeChanged)
+    Q_PROPERTY(QString bridgeToken READ bridgeToken NOTIFY bridgeChanged)
+    Q_PROPERTY(QString bridgeDiscoveryPath READ bridgeDiscoveryPath NOTIFY bridgeChanged)
+    Q_PROPERTY(QString provider READ provider WRITE setProvider NOTIFY stateChanged)
+    Q_PROPERTY(bool claudeAvailable READ claudeAvailable NOTIFY stateChanged)
+    Q_PROPERTY(bool codexAvailable READ codexAvailable NOTIFY stateChanged)
+    Q_PROPERTY(QString cliPath READ cliPath CONSTANT)
+
+  public:
+    EditorAiAssistantController(EditorWindowController *owner, AppPreferences *preferences,
+                                QObject *parent = nullptr);
+    ~EditorAiAssistantController() override;
+
+    void bind(EditorStore *store, EditorMediaSession *media, EditorPlaybackController *playback,
+              EditorTimelineController *timeline, const QString &packagePath);
+    void unbind();
+
+    EditorAgentBridge *bridge() const {
+        return m_bridge.get();
+    }
+
+    bool panelVisible() const {
+        return m_panelVisible;
+    }
+    void setPanelVisible(bool visible);
+    bool isBusy() const {
+        return m_activeReply != nullptr ||
+               (m_cliProcess != nullptr && m_cliProcess->state() != QProcess::NotRunning);
+    }
+    QString provider() const;
+    void setProvider(const QString &provider);
+    bool claudeAvailable() const;
+    bool codexAvailable() const;
+    QString cliPath() const;
+    QVariantList messages() const {
+        return m_messages;
+    }
+    bool hasApiConfigured() const;
+    bool canUndoLastEdit() const {
+        return m_lastEditCanUndo && m_store && m_store->canUndo();
+    }
+    QString statusText() const;
+    bool bridgeRunning() const {
+        return m_bridge && m_bridge->isRunning();
+    }
+    int bridgePort() const {
+        return m_bridge ? m_bridge->port() : 0;
+    }
+    QString bridgeEndpoint() const {
+        return m_bridge ? m_bridge->endpointUrl() : QString{};
+    }
+    QString bridgeToken() const {
+        return m_bridge ? m_bridge->token() : QString{};
+    }
+    QString bridgeDiscoveryPath() const {
+        return m_bridge ? m_bridge->discoveryFilePath() : QString{};
+    }
+
+    Q_INVOKABLE void togglePanel();
+    Q_INVOKABLE void sendPrompt(const QString &prompt);
+    Q_INVOKABLE void cancelRequest();
+    Q_INVOKABLE void clearConversation();
+    Q_INVOKABLE void undoLastAiEdit();
+    Q_INVOKABLE void copyBridgeInfo();
+
+  signals:
+    void panelVisibleChanged();
+    void messagesChanged();
+    void stateChanged();
+    void bridgeChanged();
+
+  private:
+    QString conversationFilePath() const;
+    void loadConversation();
+    void saveConversation() const;
+    void appendMessage(const QString &role, const QString &text,
+                       const QString &actionSummary = QString{}, bool edited = false);
+    void updateStreamingMessage(int index, const QString &text,
+                                const QString &actionSummary = QString{}, bool edited = false);
+    void sendRemoteCompletion(const QString &prompt, int turnIndex = 0,
+                              const QString &extraToolContext = QString{});
+    void sendCliPrompt(const QString &prompt);
+    void handleLocalSmartCommand(const QString &prompt);
+    void handleRemoteReply(const QString &content, int messageIndex, int turnIndex);
+    void syncBridgeWithPreferences();
+
+    QPointer<EditorWindowController> m_owner;
+    QPointer<AppPreferences> m_preferences;
+    QPointer<EditorStore> m_store;
+    QPointer<EditorTimelineController> m_timeline;
+    QString m_packagePath;
+    std::unique_ptr<EditorAgentBridge> m_bridge;
+    QNetworkAccessManager m_nam;
+    QPointer<QNetworkReply> m_activeReply;
+    QPointer<QProcess> m_cliProcess;
+    QByteArray m_sseBuffer;
+    QByteArray m_rawResponse;
+    QString m_streamingContent;
+    int m_streamingMessageIndex = -1;
+    int m_remoteTurnIndex = 0;
+    QString m_lastUserPrompt;
+
+    bool m_panelVisible = false;
+    bool m_lastEditCanUndo = false;
+    QString m_transientStatus;
+    QVariantList m_messages;
+};
+
+} // namespace dogsc
