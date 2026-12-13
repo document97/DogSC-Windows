@@ -163,6 +163,7 @@ struct EditorExportRequest {
     ExportOutputKind outputKind = ExportOutputKind::video;
     std::optional<MediaTimeRange> outputRange;
     QString packagePath;
+    bool directCopyRaw = false;
 };
 
 namespace EditorExportRequestBuilder {

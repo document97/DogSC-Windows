@@ -413,6 +413,7 @@ class EditorWindowTests : public QObject {
         QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.scene.presets")) != nullptr);
         QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.export.sheet")) != nullptr);
         QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.export.start")) != nullptr);
+        QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.export.directCopy")) != nullptr);
         QVERIFY(win->findChild<QObject *>(QStringLiteral("editor.canvas.quickbar")) != nullptr);
 
         // Painted items draw cleanly without crashing.
@@ -762,6 +763,7 @@ class EditorWindowTests : public QObject {
         QCOMPARE(exp->outputKind(), QStringLiteral("video"));
         QCOMPARE(exp->fileExtension(), QStringLiteral("mp4"));
         QVERIFY(exp->canStartExport());
+        QVERIFY(exp->canDirectCopyRaw());
         QVERIFY(exp->estimatedSizeText().contains(QStringLiteral("MB")) ||
                 exp->estimatedSizeText().contains(QStringLiteral("KB")));
 
@@ -796,6 +798,7 @@ class EditorWindowTests : public QObject {
         QCOMPARE(exp->fileExtension(), QStringLiteral("m4a"));
         QVERIFY(exp->outputPath().endsWith(QStringLiteral(".m4a")));
         QVERIFY(exp->canStartExport());
+        QVERIFY(!exp->canDirectCopyRaw());
 
         // Custom file name collision automatically appends -2.
         QFile existing(QDir(exportDir).filePath(QStringLiteral("clip.m4a")));
@@ -821,6 +824,11 @@ class EditorWindowTests : public QObject {
         QVERIFY(exp->isRangeScope());
         QCOMPARE(exp->selectedSegmentCount(), 1);
         QVERIFY(exp->rangeSummaryText().contains(QStringLiteral("0:04.00")));
+        QVERIFY(!exp->canDirectCopyRaw());
+        exp->closeSheet();
+        exp->setOutputKind(QStringLiteral("video"));
+        exp->openFullExport();
+        QVERIFY(!exp->canDirectCopyRaw());
     }
 
     void canvasDirectManipulationSnapsAndCommitsAndZoomEnvelopePaints() {

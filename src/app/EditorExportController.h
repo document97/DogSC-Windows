@@ -64,6 +64,7 @@ class EditorExportController : public QObject {
     Q_PROPERTY(QString mediaErrorMessage READ mediaErrorMessage NOTIFY stateChanged)
 
     Q_PROPERTY(bool canStartExport READ canStartExport NOTIFY stateChanged)
+    Q_PROPERTY(bool canDirectCopyRaw READ canDirectCopyRaw NOTIFY stateChanged)
     Q_PROPERTY(QString disabledExportReason READ disabledExportReason NOTIFY stateChanged)
     Q_PROPERTY(QString exportActionTitle READ exportActionTitle NOTIFY stateChanged)
 
@@ -125,6 +126,7 @@ class EditorExportController : public QObject {
     QString mediaErrorMessage() const;
 
     bool canStartExport() const;
+    bool canDirectCopyRaw() const;
     QString disabledExportReason() const;
     QString exportActionTitle() const;
 
@@ -162,6 +164,7 @@ class EditorExportController : public QObject {
     Q_INVOKABLE void setOutputDirectory(const QString &folderPath);
 
     Q_INVOKABLE void startExport();
+    Q_INVOKABLE void startDirectCopyRaw();
     Q_INVOKABLE void cancelExport();
     Q_INVOKABLE void revealExportedFile();
 

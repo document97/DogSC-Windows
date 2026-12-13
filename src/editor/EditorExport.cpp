@@ -222,11 +222,40 @@ EditorExportRequest make(const QString &editorSessionID, quint64 mediaGeneration
     const auto &inventories = preparedMedia.payload->inventories;
     if (!inventories.source.videoTimeRange)
         throw EditorExportRequestError(K::mediaManifestMismatch);
-    auto plan = std::make_shared<const ProjectTimelineMediaPlan>(
-        project.timeline.sourceSequence.segments, project.media,
-        *inventories.source.videoTimeRange, inventories.source.audioTimeRange,
-        inventories.camera.videoTimeRange, inventories.microphone.audioTimeRange,
-        prepared.pointerEvents);
+    // Preserve the prepared plan (which carries extraDurations & per-segment sourcePathOverride)
+    // unless camera timing was updated independently of preparation.
+    std::shared_ptr<const ProjectTimelineMediaPlan> plan;
+    if (prepared.mediaManifest == project.media) {
+        plan = std::make_shared<const ProjectTimelineMediaPlan>(preparedMedia.payload->plan);
+    } else {
+        QHash<QString, double> extraDurations;
+        for (const auto &s : project.additionalSources)
+            if (s.duration > 0)
+                extraDurations.insert(s.id, s.duration);
+        auto rebuilt = std::make_shared<ProjectTimelineMediaPlan>(
+            project.timeline.sourceSequence.segments, project.media,
+            *inventories.source.videoTimeRange, inventories.source.audioTimeRange,
+            inventories.camera.videoTimeRange, inventories.microphone.audioTimeRange,
+            prepared.pointerEvents, extraDurations);
+        // Copy any resolved per-segment path overrides from the prepared plan.
+        auto copyOverrides = [](const TimelineMediaPlan &from, TimelineMediaPlan &to) {
+            QHash<QString, QString> paths;
+            for (const auto &s : from.slices())
+                if (!s.sourcePathOverride.isEmpty())
+                    paths.insert(s.segmentId, s.sourcePathOverride);
+            for (auto &s : to.mutableSlices())
+                if (const auto it = paths.constFind(s.segmentId); it != paths.cend())
+                    s.sourcePathOverride = it.value();
+        };
+        copyOverrides(preparedMedia.payload->plan.primary, rebuilt->primary);
+        if (preparedMedia.payload->plan.systemAudio && rebuilt->systemAudio)
+            copyOverrides(*preparedMedia.payload->plan.systemAudio, *rebuilt->systemAudio);
+        if (preparedMedia.payload->plan.camera && rebuilt->camera)
+            copyOverrides(*preparedMedia.payload->plan.camera, *rebuilt->camera);
+        if (preparedMedia.payload->plan.microphone && rebuilt->microphone)
+            copyOverrides(*preparedMedia.payload->plan.microphone, *rebuilt->microphone);
+        plan = std::move(rebuilt);
+    }
     std::optional<MediaTimeRange> validatedRange;
     if (outputRange) {
         const double duration = plan->primary.outputDuration();

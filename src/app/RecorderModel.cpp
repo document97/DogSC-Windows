@@ -2,11 +2,14 @@
 #include "AppDialog.h"
 #include "AppLocalization.h"
 #include "editor/AppPreferences.h"
+#include "editor/EditorExport.h"
+#include "export/DirectExportPipeline.h"
 #include "platform/windows/VideoReader.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
 #include <QtGui/qscreen_platform.h>
@@ -527,6 +530,8 @@ QString RecorderModel::phase() const {
 }
 
 QString RecorderModel::transitionTitle() const {
+    if (m_directExportingCompleted)
+        return appLocalized(QStringLiteral("正在直出 MP4…"));
     return appLocalized(stageTitle(m_stage));
 }
 
@@ -1591,6 +1596,7 @@ void RecorderModel::finishCompletedRecording() {
         return;
     m_completed.reset();
     m_resolvingCompleted = false;
+    m_directExportingCompleted = false;
     ++m_completionPreviewSerial;
     m_completionPreview = {};
     m_completionPreviewLoading = false;
@@ -1626,6 +1632,76 @@ void RecorderModel::saveCompletedRecording() {
 
 void RecorderModel::editCompletedRecording() {
     persistCompletedRecording(true);
+}
+
+bool RecorderModel::canDirectExportRaw() const {
+    if (m_phase != Phase::recordingComplete || !m_completed || !m_completed->recordingPath)
+        return false;
+    const QFileInfo info(*m_completed->recordingPath);
+    return info.isFile() &&
+           info.suffix().compare(QStringLiteral("mp4"), Qt::CaseInsensitive) == 0;
+}
+
+void RecorderModel::directExportCompletedRecording() {
+    if (!canDirectExportRaw() || m_resolvingCompleted)
+        return;
+    m_resolvingCompleted = true;
+    m_directExportingCompleted = true;
+    emit changed();
+
+    const QString sourcePath = *m_completed->recordingPath;
+    const RecorderProject project = m_completed->project;
+    const QString exportDir =
+        m_preferences ? m_preferences->exportDirectory()
+                      : QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    const bool playSound = !m_preferences || m_preferences->exportCompletionSoundEnabled();
+    QPointer<RecorderModel> self(this);
+    m_pool.start([self, sourcePath, project, exportDir, playSound] {
+        QString finalPath;
+        QString error;
+        QString tempPath;
+        try {
+            if (EditorExportRequestBuilder::fileNameComponent(project.title)) {
+                finalPath = EditorExportRequestBuilder::makeOutputPath(
+                    exportDir, project.title, ExportOutputKind::video);
+            } else {
+                finalPath = EditorExportRequestBuilder::makeDefaultOutputPath(
+                    project, exportDir, {}, ExportOutputKind::video);
+            }
+            tempPath = ExportFileTransaction::makeTemporaryPath(finalPath);
+            DirectExportPipeline::copyRawSource(sourcePath, tempPath);
+            ExportFileTransaction::promote(tempPath, finalPath);
+        } catch (const std::exception &e) {
+            if (!tempPath.isEmpty())
+                QFile::remove(tempPath);
+            finalPath.clear();
+            error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            QCoreApplication::instance(),
+            [self, finalPath, error, playSound] {
+                if (!self || self->m_phase != Phase::recordingComplete)
+                    return;
+                self->m_resolvingCompleted = false;
+                self->m_directExportingCompleted = false;
+                if (finalPath.isEmpty()) {
+                    self->appendCompletedError(
+                        appFormat(appLocalized(QStringLiteral("直出 MP4 失败：%@")), {error}));
+                    return;
+                }
+                self->m_lastDirectExportPath = finalPath;
+                self->setErrorMessage({});
+#ifdef _WIN32
+                if (playSound)
+                    MessageBeep(MB_OK);
+#endif
+                if (self->revealPath)
+                    self->revealPath(finalPath);
+                self->finishCompletedRecording();
+                emit self->directExportCompleted(finalPath);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void RecorderModel::persistCompletedRecording(bool thenEdit) {

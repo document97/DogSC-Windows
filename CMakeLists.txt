@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DogSCWindows VERSION 0.2.1 LANGUAGES CXX)
+project(DogSCWindows VERSION 0.2.1.1 LANGUAGES CXX)
 # cl.exe localizes its /showIncludes prefix (e.g. "注意: 包含文件:") and prints
 # it as UTF-8, while CMake's own detection decodes it with the console code
 # page. A mismatched prefix makes Ninja silently drop every header dependency,
@@ -166,7 +166,7 @@ if(WIN32)
         src/app/StudioPrompterController.h src/app/StudioPrompterController.cpp
         src/app/PermissionOnboarding.h src/app/PermissionOnboarding.cpp)
     target_compile_definitions(dogsc_shell PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(dogsc_shell PUBLIC dogsc_recording_win dogsc_app Qt6::Gui Qt6::Quick PRIVATE cfgmgr32 user32 ole32)
+    target_link_libraries(dogsc_shell PUBLIC dogsc_recording_win dogsc_app Qt6::Gui Qt6::Quick PRIVATE dogsc_export cfgmgr32 user32 ole32)
     file(GLOB DOGSC_APP_QML CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/app/qml/*.qml)
     add_library(dogsc_app STATIC src/app/AppLocalization.h src/app/AppLocalization.cpp
         src/app/AppLineIcon.h src/app/AppLineIcon.cpp src/app/AppDialog.h src/app/AppDialog.cpp
@@ -175,7 +175,7 @@ if(WIN32)
         src/app/SingleInstanceGuard.h src/app/SingleInstanceGuard.cpp
         src/app/AppShell.h src/app/AppShell.cpp)
     set(DOGSC_UPDATE_REPO "document97/DogSC-Windows" CACHE STRING "GitHub owner/repo used for in-app update checks")
-    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="19"
+    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="20"
         DOGSC_UPDATE_REPO="${DOGSC_UPDATE_REPO}"
         PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_media winmm shell32 ole32 user32)
@@ -186,7 +186,7 @@ if(WIN32)
         src/export/VideoExporter.h src/export/VideoExporter.cpp)
     target_compile_definitions(dogsc_export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_export PUBLIC src)
-    target_link_libraries(dogsc_export PUBLIC dogsc_media dogsc_gpu PRIVATE ole32)
+    target_link_libraries(dogsc_export PUBLIC dogsc_media dogsc_gpu PRIVATE ole32 mfplat mfreadwrite mfuuid windowsapp)
     add_library(dogsc_editor_ui STATIC src/app/EditorPresentation.h src/app/EditorPresentation.cpp
         src/app/EditorTimelineController.h src/app/EditorTimelineController.cpp
         src/app/EditorTimelineItems.h src/app/EditorTimelineItems.cpp

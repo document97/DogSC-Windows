@@ -94,6 +94,9 @@ class D3D11ImagePipeline {
                            QPointF translation = {});
     GpuImage gaussianBlur(const GpuImage &, double sigma);
     QImage readback(const GpuImage &);
+    // Converts linear premultiplied GPU image directly to limited-range BT.709 NV12
+    // on the GPU (Y R8_UNORM + UV R8G8_UNORM) and copies 1.5 bytes/px into `destination`.
+    void readbackNv12(const GpuImage &, QSize encodedSize, uchar *destination);
     ID3D11Device *device() const;
     ID3D11DeviceContext *context() const;
     static std::optional<QTransform> inverseProjection(const ProjectedScreenQuad &,

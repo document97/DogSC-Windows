@@ -268,6 +268,36 @@ void VideoExporter::performExport(const EditorExportRequest &request,
     if (!project.media || !request.mediaPlan)
         throw ExportError(ExportError::Kind::missingAssetReference, ExportAssetRole::screenRecording);
     const bool video = request.outputKind == ExportOutputKind::video;
+    if (request.directCopyRaw && video) {
+        loadRequiredVideo(request.assets.source.path, ExportAssetRole::screenRecording);
+        const auto finalPath = request.outputPath;
+        const auto tempPath = ExportFileTransaction::makeTemporaryPath(finalPath);
+        try {
+            if (callbacks.cancelled && callbacks.cancelled())
+                throw ExportError(ExportError::Kind::cancelled);
+            if (callbacks.stage)
+                callbacks.stage(ExportStage::processing);
+            DirectExportPipeline::copyRawSource(request.assets.source.path, tempPath, callbacks);
+        } catch (...) {
+            QFile::remove(tempPath);
+            throw;
+        }
+        if (callbacks.stage)
+            callbacks.stage(ExportStage::finishing);
+        try {
+            if (callbacks.cancelled && callbacks.cancelled())
+                throw ExportError(ExportError::Kind::cancelled);
+            ExportFileTransaction::promote(tempPath, finalPath);
+        } catch (const ExportError &) {
+            QFile::remove(tempPath);
+            throw;
+        } catch (const std::exception &error) {
+            QFile::remove(tempPath);
+            throw ExportError::failed(
+                QString("写入最终文件失败：%1").arg(QString::fromUtf8(error.what())));
+        }
+        return;
+    }
     const RequiredProjectMedia required(project);
 
     DirectExportJob job;
@@ -331,12 +361,24 @@ void VideoExporter::performExport(const EditorExportRequest &request,
             job.stickerImages.insert(it.key(), loadRequiredImage(it->path, ExportAssetRole::sticker));
 
     const auto &plan = *request.mediaPlan;
-    if (video && required.cameraVideo && (!plan.camera || plan.camera->playableDuration() <= 0))
-        throw ExportError(ExportError::Kind::unusableMediaRange, ExportAssetRole::cameraRecording);
+    const bool hasTimelineCuts =
+        project.timeline.sourceSequence.segments.has_value() || request.outputRange.has_value();
+    if (video && required.cameraVideo && (!plan.camera || plan.camera->playableDuration() <= 0)) {
+        if (!hasTimelineCuts)
+            throw ExportError(ExportError::Kind::unusableMediaRange,
+                              ExportAssetRole::cameraRecording);
+        // Cutting out the portion overlapping the camera leaves a valid screen-only edit.
+        job.cameraPath.reset();
+        cameraRange.reset();
+    }
     if (required.microphoneAudio &&
-        (!plan.microphone || plan.microphone->playableDuration() <= 0))
-        throw ExportError(ExportError::Kind::unusableMediaRange,
-                          ExportAssetRole::microphoneRecording);
+        (!plan.microphone || plan.microphone->playableDuration() <= 0)) {
+        if (!hasTimelineCuts)
+            throw ExportError(ExportError::Kind::unusableMediaRange,
+                              ExportAssetRole::microphoneRecording);
+        job.microphonePath.reset();
+        microphoneRange.reset();
+    }
     try {
         job.composition = buildTimelineComposition(plan, *source.timeRange, systemAudioRange,
                                                    cameraRange, microphoneRange);

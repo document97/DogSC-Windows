@@ -151,20 +151,43 @@ struct VideoReader::State {
 };
 VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>()) {
     auto &s = *m_state;
-    com_ptr<IMFAttributes> attributes;
-    check_hresult(MFCreateAttributes(attributes.put(), 1));
-    // Software RGB conversion is reserved for analysis/oracle reads, not the
-    // final playback renderer. See docs/platform-notes.md for the GPU work.
-    check_hresult(attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE));
     const auto filename = path.toStdWString();
-    check_hresult(MFCreateSourceReaderFromURL(filename.c_str(), attributes.get(), s.reader.put()));
-    check_hresult(s.reader->SetStreamSelection(allStreams, FALSE));
-    check_hresult(s.reader->SetStreamSelection(videoStream, TRUE));
-    com_ptr<IMFMediaType> type;
-    check_hresult(MFCreateMediaType(type.put()));
-    check_hresult(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    check_hresult(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
-    check_hresult(s.reader->SetCurrentMediaType(videoStream, nullptr, type.get()));
+    auto initReader = [&](bool enableHardware) -> HRESULT {
+        com_ptr<IMFAttributes> attributes;
+        HRESULT hr = MFCreateAttributes(attributes.put(), enableHardware ? 2 : 1);
+        if (FAILED(hr))
+            return hr;
+        hr = attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        if (FAILED(hr))
+            return hr;
+        if (enableHardware)
+            attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        com_ptr<IMFSourceReader> candidate;
+        hr = MFCreateSourceReaderFromURL(filename.c_str(), attributes.get(), candidate.put());
+        if (FAILED(hr))
+            return hr;
+        hr = candidate->SetStreamSelection(allStreams, FALSE);
+        if (FAILED(hr))
+            return hr;
+        hr = candidate->SetStreamSelection(videoStream, TRUE);
+        if (FAILED(hr))
+            return hr;
+        com_ptr<IMFMediaType> type;
+        hr = MFCreateMediaType(type.put());
+        if (FAILED(hr))
+            return hr;
+        type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        hr = candidate->SetCurrentMediaType(videoStream, nullptr, type.get());
+        if (FAILED(hr))
+            return hr;
+        s.reader = std::move(candidate);
+        return S_OK;
+    };
+    HRESULT hr = initReader(true);
+    if (FAILED(hr))
+        hr = initReader(false);
+    check_hresult(hr);
     s.updateType();
     PROPVARIANT length{};
     check_hresult(s.reader->GetPresentationAttribute(mediaSource, MF_PD_DURATION, &length));
@@ -199,16 +222,38 @@ void VideoReader::setInterruption(std::function<bool()> interrupted) {
 }
 std::optional<DecodedVideoFrame> VideoReader::frameAt(double time, double tolerance) {
     auto &s = *m_state;
-    if (!std::isfinite(time) || time < 0 || time >= duration())
+    if (!std::isfinite(time) || time < 0 || duration() <= 0 || time >= duration())
         return std::nullopt;
     s.checkInterruption();
-    const auto target = static_cast<qint64>(time * 10000000);
+    const qint64 target =
+        std::clamp<qint64>(static_cast<qint64>(time * 10000000), 0, std::max<qint64>(s.duration - 1, 0));
     const qint64 slack =
         std::isfinite(tolerance) && tolerance > 0 ? std::llround(tolerance * 1e7) : 0;
-    // Backward requests reseek; far-forward ones (thumbnails, filmstrips) seek
-    // instead of decoding every intermediate frame.
-    if (time < s.lastRequest || (s.next && target - s.next->presentationTime100ns > 20000000))
+    if (s.exhausted && s.current && time >= s.lastRequest - 1e-4) {
+        s.lastRequest = time;
+        return s.current;
+    }
+    // Backward requests reseek; far-forward ones (thumbnails, filmstrips, large cuts)
+    // seek instead of decoding every intermediate frame.
+    const bool needSeek =
+        time < s.lastRequest - 1e-4 ||
+        (s.next && target - s.next->presentationTime100ns > 20000000) ||
+        (!s.current && !s.next && s.exhausted);
+    if (needSeek) {
         s.seek(target);
+        // Seeking past the last keyframe on Windows MF can land directly at EOF.
+        // Step back progressively so cut boundaries near EOF always yield a valid frame.
+        if (!s.next) {
+            for (const qint64 back : {qint64(5000000), qint64(20000000), target}) {
+                const qint64 fallbackPos = std::max<qint64>(target - back, 0);
+                s.seek(fallbackPos);
+                if (s.next)
+                    break;
+                if (fallbackPos == 0)
+                    break;
+            }
+        }
+    }
     s.lastRequest = time;
     // A seek lands on a key frame; within tolerance it is the answer.
     if (slack && !s.current && s.next &&

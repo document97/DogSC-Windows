@@ -506,6 +506,37 @@ Item {
                                 MouseArea { id: canMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: exp.closeSheet() }
                             }
                             Rectangle {
+                                objectName: "editor.export.directCopy"
+                                visible: !exp.isExporting && exp.canDirectCopyRaw
+                                height: 32; width: directCopyRow.implicitWidth + 22; radius: 16
+                                color: Qt.alpha(theme.chrome, directCopyMa.containsMouse && exp.canStartExport ? 0.14 : 0.08)
+                                opacity: exp.canStartExport ? 1.0 : 0.42
+                                Row {
+                                    id: directCopyRow; anchors.centerIn: parent; spacing: 6
+                                    AppLineIcon { width: 13; height: 13; anchors.verticalCenter: parent.verticalCenter; kind: "film"; color: theme.primaryText }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: qsTr("无裁剪直出原视频")
+                                        font.family: theme.fontFamily; font.pointSize: 8.75; font.weight: Font.Medium; color: theme.primaryText
+                                    }
+                                }
+                                MouseArea {
+                                    id: directCopyMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    enabled: exp.canStartExport && exp.canDirectCopyRaw
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: {
+                                        if (root.editingName) {
+                                            if (!exp.setOutputBaseName(root.nameDraft))
+                                                return
+                                            root.editingName = false
+                                        }
+                                        exp.startDirectCopyRaw()
+                                    }
+                                }
+                            }
+                            Rectangle {
                                 objectName: "editor.export.start"
                                 height: 32; width: actRow.implicitWidth + 28; radius: 16
                                 color: theme.platinumAccent

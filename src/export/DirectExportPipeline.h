@@ -89,6 +89,13 @@ struct ExportCallbacks {
 };
 
 namespace DirectExportPipeline {
+// True when the job requires zero cuts, visual transforms, overlays, audio
+// remixes, or codec/geometry changes and can bypass re-encoding losslessly.
+bool canFastCopy(const DirectExportJob &);
+// Copies a raw MP4 source file to `outputPath` in chunks and relocates the
+// moov box for fast-start playback, without decoding or re-encoding.
+void copyRawSource(const QString &sourcePath, const QString &outputPath,
+                   const ExportCallbacks &callbacks = {});
 // Throws ExportError (cancellation is ExportError::Kind::cancelled).
 void run(const DirectExportJob &, const ExportCallbacks &, double watchdogTimeout = 120);
 } // namespace DirectExportPipeline

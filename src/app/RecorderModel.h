@@ -142,6 +142,7 @@ class RecorderModel : public QObject {
     Q_PROPERTY(QString projectPath READ projectPath NOTIFY changed)
     Q_PROPERTY(QString completedTitle READ completedTitle NOTIFY changed)
     Q_PROPERTY(bool resolvingCompleted READ resolvingCompleted NOTIFY changed)
+    Q_PROPERTY(bool canDirectExportRaw READ canDirectExportRaw NOTIFY changed)
     Q_PROPERTY(QString completedPreview READ completedPreview NOTIFY completionPreviewChanged)
     Q_PROPERTY(QString completedMetadata READ completedMetadata NOTIFY completionPreviewChanged)
     Q_PROPERTY(bool completedPreviewLoading READ completedPreviewLoading NOTIFY completionPreviewChanged)
@@ -299,11 +300,17 @@ class RecorderModel : public QObject {
     Q_INVOKABLE void saveCompletedRecording();
     // Saves, then asks for the editor (editorRequested).
     Q_INVOKABLE void editCompletedRecording();
+    // Losslessly copies the recorded raw MP4 directly to the export directory and reveals it.
+    Q_INVOKABLE void directExportCompletedRecording();
     QString completedTitle() const {
         return m_completed ? m_completed->project.title : QString();
     }
     bool resolvingCompleted() const {
         return m_resolvingCompleted;
+    }
+    bool canDirectExportRaw() const;
+    QString lastDirectExportPath() const {
+        return m_lastDirectExportPath;
     }
     QString completedPreview() const;
     QString completedMetadata() const;
@@ -323,6 +330,8 @@ class RecorderModel : public QObject {
     std::function<void(const QString &)> openPrivacySettings;
     // Resets the projects folder to its default.
     std::function<void()> useDefaultProjectsFolder;
+    // Reveals an exported file in Windows Explorer.
+    std::function<void(const QString &)> revealPath;
     // Applies the projects-folder preference after it changed.
     void savedFolderChanged();
     void setRecorderDisplayId(std::function<std::optional<quint32>()>);
@@ -338,6 +347,7 @@ class RecorderModel : public QObject {
     void focusRestorationRequested();
     void completionPreviewChanged();
     void editorRequested(const QString &projectPath);
+    void directExportCompleted(const QString &outputPath);
 
   private:
     void initialize();
@@ -408,9 +418,10 @@ class RecorderModel : public QObject {
     QVector<RecordingMarker> m_markers;
     bool m_markerShortcutAvailable = false;
     RecordingQualityWarningMonitor m_quality;
-    QString m_error, m_completedPath;
+    QString m_error, m_completedPath, m_lastDirectExportPath;
     std::optional<RecordingSessionController::Finished> m_completed;
-    bool m_resolvingCompleted = false, m_completionPreviewLoading = false;
+    bool m_resolvingCompleted = false, m_directExportingCompleted = false,
+         m_completionPreviewLoading = false;
     CompletionPreview m_completionPreview;
     quint64 m_completionPreviewSerial = 0;
     quint64 m_catalogGeneration = 0;

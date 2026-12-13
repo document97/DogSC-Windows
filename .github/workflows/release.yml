@@ -39,7 +39,7 @@ jobs:
           }
           if (-not $tag) {
             $cmake = Get-Content CMakeLists.txt -Raw
-            if ($cmake -match 'project\s*\(\s*DogSCWindows\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+            if ($cmake -match 'project\s*\(\s*DogSCWindows\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
               $tag = "v$($Matches[1])"
             } else {
               throw 'Cannot resolve release version.'
@@ -96,8 +96,21 @@ jobs:
         run: |
           $tag = '${{ steps.meta.outputs.tag }}'
           $ver = '${{ steps.meta.outputs.version }}'
+          $sha = '${{ github.sha }}'
+          $shortSha = $sha.Substring(0, 7)
           $notes = @"
           ## DogSC for Windows ($tag)
+
+          ### 对应上游主仓库基线
+          - **上游原版仓库**：[laogou717/dogsc](https://github.com/laogou717/dogsc)
+          - **对应上游版本**：[`v0.2.1`](https://github.com/laogou717/dogsc/releases/tag/v0.2.1)
+          - **对应上游 Commit**：[`cac5ae55c34ea95197b2edba17fd0173bd688910`](https://github.com/laogou717/dogsc/commit/cac5ae55c34ea95197b2edba17fd0173bd688910)
+          - **本仓库构建 Commit**：[`$shortSha`](https://github.com/${{ github.repository }}/commit/$sha)（`$sha`）
+
+          ### 本次更新内容
+          - **修复剪切 / 分割 / 裁剪后导出失败**：修复片段接缝与末尾帧越界、接近文件尾部 seek 回退解码、probe 时长微小误差钳制、剪切后无重叠辅助轨（摄像头/麦克风）优雅省略、预览重准备期间 `mediaReady` 校验与编码器硬件属性回退。
+          - **大幅提升导出性能**：开启 Media Foundation 硬件解码与无节流硬件编码、D3D11 零拷贝 BGRA 纹理上传与 HLSL GPU 直接输出 BT.709 NV12（消除 CPU `convertToFormat` 与 `convertToNv12` 瓶颈）、并升级为 3 阶段异步生产者-消费者导出流水线。
+          - **无裁剪直出原视频**：无任何剪切/修改时自动分块无损直拷原 MP4 并前置 `moov`（秒出）；编辑器导出面板新增「**无裁剪直出原视频**」按钮，录制完成弹窗新增「**直出 MP4**」一键导出并在资源管理器显示。
 
           ### 下载说明
           - **安装包（推荐）**：``DogSC-v$ver-win64-setup.exe`` — 支持用户级免管理员安装、``.dogsc`` 文件关联，以及可选将 ``dogsc-cli.exe`` 加入 ``PATH``。

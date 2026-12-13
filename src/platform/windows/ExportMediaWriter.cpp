@@ -3,6 +3,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <windows.h>
 #include <codecapi.h>
@@ -101,6 +102,7 @@ ExportMediaWriter::ExportMediaWriter(const QString &path, std::optional<ExportVi
     com_ptr<IMFAttributes> attributes;
     check(MFCreateAttributes(attributes.put(), 4), "无法创建编码器属性");
     check(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE), "编码器属性");
+    check(attributes->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE), "编码器属性");
     check(attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4),
           "编码器属性");
     // MF_MPEG4SINK_MOOV_BEFORE_MDAT wrote files without a valid media data
@@ -140,7 +142,7 @@ ExportMediaWriter::ExportMediaWriter(const QString &path, std::optional<ExportVi
         check(MFCreateMediaType(input.put()), "视频格式");
         describe(input.get(), MFVideoFormat_NV12);
         com_ptr<IMFAttributes> encoding;
-        check(MFCreateAttributes(encoding.put(), 5), "编码参数");
+        check(MFCreateAttributes(encoding.put(), 6), "编码参数");
         check(encoding->SetUINT32(CODECAPI_AVEncCommonRateControlMode,
                                   eAVEncCommonRateControlMode_UnconstrainedVBR),
               "编码参数");
@@ -150,8 +152,13 @@ ExportMediaWriter::ExportMediaWriter(const QString &path, std::optional<ExportVi
               "编码参数");
         // AVVideoAllowFrameReorderingKey: false.
         check(encoding->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0), "编码参数");
-        if (FAILED(d->writer->SetInputMediaType(stream, input.get(), encoding.get())))
-            throw ExportError::failed("无法创建硬件视频编码轨");
+        // Favor high encode throughput when hardware encoder supports it (0=speed, 100=quality).
+        encoding->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, 35);
+        if (FAILED(d->writer->SetInputMediaType(stream, input.get(), encoding.get()))) {
+            // Retry with default encoder attributes for strict hardware/software MFT drivers.
+            if (FAILED(d->writer->SetInputMediaType(stream, input.get(), nullptr)))
+                throw ExportError::failed("无法创建硬件视频编码轨");
+        }
         d->videoStream = stream;
     }
     if (audio) {
@@ -212,6 +219,25 @@ void ExportMediaWriter::appendVideo(const QImage &frame, qint64 time, qint64 dur
     BYTE *destination = nullptr;
     check(buffer->Lock(&destination, nullptr, nullptr), "无法分配视频帧");
     convertToNv12(frame, d->size, destination);
+    buffer->Unlock();
+    check(buffer->SetCurrentLength(bytes), "无法分配视频帧");
+    com_ptr<IMFSample> sample;
+    check(MFCreateSample(sample.put()), "无法分配视频帧");
+    check(sample->AddBuffer(buffer.get()), "无法分配视频帧");
+    check(sample->SetSampleTime(time), "写入视频帧失败");
+    check(sample->SetSampleDuration(std::max<qint64>(duration, 1)), "写入视频帧失败");
+    check(d->writer->WriteSample(*d->videoStream, sample.get()), "写入视频帧失败");
+}
+
+void ExportMediaWriter::appendNv12(const uchar *nv12, qint64 time, qint64 duration) {
+    if (!d->videoStream || d->finished || !nv12)
+        throw ExportError::failed("视频编码器已失效");
+    const DWORD bytes = DWORD(d->size.width()) * d->size.height() * 3 / 2;
+    com_ptr<IMFMediaBuffer> buffer;
+    check(MFCreateMemoryBuffer(bytes, buffer.put()), "无法分配视频帧");
+    BYTE *destination = nullptr;
+    check(buffer->Lock(&destination, nullptr, nullptr), "无法分配视频帧");
+    std::memcpy(destination, nv12, bytes);
     buffer->Unlock();
     check(buffer->SetCurrentLength(bytes), "无法分配视频帧");
     com_ptr<IMFSample> sample;

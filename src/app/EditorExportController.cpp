@@ -316,7 +316,14 @@ bool EditorExportController::preparedMixHasAudio() const {
 }
 
 bool EditorExportController::mediaReady() const {
-    return m_media && m_media->prepared().has_value();
+    if (!m_media || !m_store)
+        return false;
+    if (m_media->lifecycle() != EditorMediaLifecycle::ready)
+        return false;
+    const auto &prepared = m_media->prepared();
+    if (!prepared)
+        return false;
+    return prepared->request.sourceSequence == m_store->project().timeline.sourceSequence;
 }
 
 QString EditorExportController::mediaErrorMessage() const {
@@ -341,6 +348,41 @@ QString EditorExportController::disabledExportReason() const {
 
 bool EditorExportController::canStartExport() const {
     return !isExporting() && disabledExportReason().isEmpty();
+}
+
+bool EditorExportController::canDirectCopyRaw() const {
+    if (!m_store || !m_media || !mediaReady())
+        return false;
+    if (m_outputKind != ExportOutputKind::video || m_scope.outputRange().has_value())
+        return false;
+    const auto &prepared = m_media->prepared();
+    if (!prepared || !prepared->request.source)
+        return false;
+    const QFileInfo srcInfo(prepared->request.source->path);
+    if (!srcInfo.isFile() ||
+        srcInfo.suffix().compare(QStringLiteral("mp4"), Qt::CaseInsensitive) != 0)
+        return false;
+    const auto &project = m_store->project();
+    const auto &tl = project.timeline;
+    if (tl.sourceSequence.segments.has_value())
+        return false;
+    const auto crop = project.canvas.crop.clamped();
+    if (std::abs(crop.x) > 1e-5 || std::abs(crop.y) > 1e-5 ||
+        std::abs(crop.width - 1.0) > 1e-5 || std::abs(crop.height - 1.0) > 1e-5)
+        return false;
+    if (project.openingSequence.isEnabled)
+        return false;
+    if (!tl.zoomClips.isEmpty() || !tl.screenMotionClips.isEmpty() ||
+        !tl.cameraMotionClips.isEmpty() || !tl.mosaicClips.isEmpty() ||
+        !tl.stickerClips.isEmpty() || !tl.audioClips.isEmpty() || !tl.videoClips.isEmpty() ||
+        !tl.subtitleCues.isEmpty() || !tl.animationClips.isEmpty() ||
+        !tl.segmentSceneStyles.isEmpty() || !tl.segmentTransitions.isEmpty() ||
+        !tl.primarySegmentAudioOverrides.isEmpty())
+        return false;
+    const RequiredProjectMedia required(project);
+    if (required.cameraVideo || required.microphoneAudio)
+        return false;
+    return true;
 }
 
 QString EditorExportController::exportActionTitle() const {
@@ -701,6 +743,40 @@ void EditorExportController::startExport() {
             resolveWallpaperPath(project.canvas.backgroundSource), resolveStickerPaths(project),
             m_selectedOutputPath, m_outputKind, m_scope.outputRange());
         req.packagePath = m_packagePath;
+        m_exporter->startExport(req);
+    } catch (const std::exception &e) {
+        m_requestErrorMessage = QString::fromUtf8(e.what());
+    }
+    emit stateChanged();
+}
+
+void EditorExportController::startDirectCopyRaw() {
+    if (!m_store || !m_media || isExporting() || !canDirectCopyRaw())
+        return;
+    m_requestErrorMessage.clear();
+    m_store->prepareForExternalAction();
+    const auto &prepared = m_media->prepared();
+    if (!prepared || !mediaReady()) {
+        m_requestErrorMessage =
+            m_media->errorMessage().isEmpty() ? trText("导出素材尚未准备完成。") : m_media->errorMessage();
+        emit stateChanged();
+        return;
+    }
+    if (m_selectedOutputPath.isEmpty()) {
+        m_requestErrorMessage = trText("请先选择导出保存位置。");
+        emit stateChanged();
+        return;
+    }
+    try {
+        auto project = m_store->project();
+        project.exportSettings.videoCodec = resolvedVideoCodec();
+        project.exportSettings.quality = resolvedQuality();
+        auto req = EditorExportRequestBuilder::make(
+            m_store->sessionId(), prepared->generation, project, *prepared,
+            resolveWallpaperPath(project.canvas.backgroundSource), resolveStickerPaths(project),
+            m_selectedOutputPath, ExportOutputKind::video, std::nullopt);
+        req.packagePath = m_packagePath;
+        req.directCopyRaw = true;
         m_exporter->startExport(req);
     } catch (const std::exception &e) {
         m_requestErrorMessage = QString::fromUtf8(e.what());

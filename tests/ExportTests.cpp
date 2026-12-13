@@ -3,9 +3,11 @@
 // compositor and Media Foundation, inspected by decoding them again.
 #include "core/ExportPolicy.h"
 #include "export/VideoExporter.h"
+#include "platform/windows/ExportMediaWriter.h"
 #include "platform/windows/MediaAnalyzer.h"
 #include "platform/windows/PlaybackEngine.h"
 #include "platform/windows/TimelinePreviewMedia.h"
+#include "render/D3D11ImagePipeline.h"
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -524,6 +526,285 @@ class ExportTests : public QObject {
         QCOMPARE(exporter.lastExportPath(), QString());
         QVERIFY(!QFile::exists(cancelled));
         QCOMPARE(sounds, 1);
+    }
+
+    void multiSegmentCutsTailTrimAndMiddleDeleteExportCleanly() {
+        if (m_source.isEmpty())
+            QSKIP("ffmpeg is required to author the export fixtures");
+        // Multi-segment cut: keep [0.0, 0.45], delete middle [0.45, 0.85], keep [0.85, 1.15],
+        // delete [1.15, 1.55], and keep [1.55, 2.00] all the way to EOF.
+        const QVector<Segment> segments{
+            {"s1", 0.0, 0.45, 1.0}, {"s2", 0.85, 0.30, 1.0}, {"s3", 1.55, 0.45, 1.0}};
+        const auto prepared = prepare(m_colours, segments);
+        const auto output = m_folder.filePath("multi-cut.mp4");
+        EXPORT_OK(requestFor(prepared, output), {});
+        {
+            VideoReader reader(output);
+            QVERIFY2(qAbs(reader.duration() - 1.20) < 0.06,
+                     qPrintable(QString::number(reader.duration())));
+            // s1 (0..0.45) is red; s2 covers 0.85..1.15 -> output 0.45..0.60 red, 0.60..0.75 blue;
+            // s3 (0.75..1.20) is blue.
+            QVERIFY(reddish(centre(reader.frameAt(0.10)->image)));
+            QVERIFY(reddish(centre(reader.frameAt(0.50)->image)));
+            QVERIFY(bluish(centre(reader.frameAt(0.68)->image)));
+            QVERIFY(bluish(centre(reader.frameAt(1.10)->image)));
+        }
+
+        // Tail-only segment right near EOF (past the last keyframe).
+        const QVector<Segment> tailOnly{{"tail", 1.75, 0.25, 1.0}};
+        const auto tailPrepared = prepare(m_colours, tailOnly);
+        const auto tailOutput = m_folder.filePath("tail-only.mp4");
+        EXPORT_OK(requestFor(tailPrepared, tailOutput), {});
+        {
+            VideoReader reader(tailOutput);
+            QVERIFY2(qAbs(reader.duration() - 0.25) < 0.06,
+                     qPrintable(QString::number(reader.duration())));
+            const auto f = reader.frameAt(0.10);
+            QVERIFY(f);
+            QVERIFY(bluish(centre(f->image)));
+        }
+
+        // Small probe-duration overshoot (<= 0.08 s) is clamped safely in TimelineComposition,
+        // while a larger overshoot still throws sliceOutsideSource.
+        {
+            MediaManifest manifest;
+            manifest.screen.relativePath = "media/source.mp4";
+            const QVector<Segment> tinyOvershoot{{"a", 0.0, 2.04, 1.0}};
+            const ProjectTimelineMediaPlan planTiny(tinyOvershoot, manifest, {0.0, 2.04});
+            const auto bundle = buildTimelineComposition(planTiny, {0.0, 2.0}, std::nullopt,
+                                                         std::nullopt, std::nullopt);
+            QCOMPARE(bundle.primaryVideo.segments().size(), 1);
+            QVERIFY(bundle.primaryVideo.segments().first().sourceDuration <= 2.0 + 1e-6);
+
+            const QVector<Segment> hugeOvershoot{{"b", 0.0, 2.25, 1.0}};
+            const ProjectTimelineMediaPlan planHuge(hugeOvershoot, manifest, {0.0, 2.25});
+            QVERIFY_THROWS_EXCEPTION(
+                TimelineCompositionError,
+                buildTimelineComposition(planHuge, {0.0, 2.0}, std::nullopt, std::nullopt,
+                                         std::nullopt));
+        }
+
+        // Deleting the time span covered by a shorter camera clip omits camera gracefully
+        // instead of failing with unusableMediaRange.
+        const QString shortCam = m_folder.filePath("short-cam.mp4");
+        QVERIFY(ffmpeg({"-f", "lavfi", "-i", "color=c=green:s=160x90:r=30:d=0.5", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", shortCam}));
+        {
+            Prepared camCut;
+            MediaManifest manifest;
+            manifest.screen.relativePath = "media/source.mp4";
+            manifest.camera = MediaReference{};
+            manifest.camera->relativePath = "media/camera.mp4";
+            camCut.project.media = manifest;
+            // Only keep 1.2..1.8 s of the 2 s source, after the 0.5 s camera ends.
+            camCut.project.timeline.sourceSequence.segments = QVector<Segment>{{"after", 1.2, 0.6, 1.0}};
+            camCut.project.exportSettings.frameRate = 30;
+            EditorMediaRequest req;
+            req.editorSessionID = "export";
+            req.source = EditorMediaInput::fromPath(m_colours);
+            req.camera = EditorMediaInput::fromPath(shortCam);
+            req.sourceSequence = camCut.project.timeline.sourceSequence;
+            req.mediaManifest = manifest;
+            auto payload = prepareTimelinePreviewMedia(req, [] { return false; });
+            camCut.media = EditorPreparedMedia{
+                1, req, std::make_shared<const EditorPreparedMediaPayload>(std::move(payload))};
+            const QString camCutOut = m_folder.filePath("cut-no-cam.mp4");
+            EXPORT_OK(requestFor(camCut, camCutOut), {});
+            VideoReader reader(camCutOut);
+            QVERIFY2(qAbs(reader.duration() - 0.6) < 0.06,
+                     qPrintable(QString::number(reader.duration())));
+            QVERIFY(bluish(centre(reader.frameAt(0.3)->image)));
+        }
+    }
+
+    void gpuReadbackNv12MatchesCpuConvertToNv12() {
+        D3D11ImagePipeline gpu;
+        // Test both even (160x90) and odd (161x91 -> 162x92) dimensions, plus Format_RGB32
+        // with zeroed X channel (verifying GPU shader forces alpha = 1).
+        for (const QSize srcSize : {QSize(160, 90), QSize(161, 91)}) {
+            QImage pattern(srcSize, QImage::Format_RGBA8888);
+            for (int y = 0; y < srcSize.height(); ++y) {
+                uchar *row = pattern.scanLine(y);
+                for (int x = 0; x < srcSize.width(); ++x) {
+                    int r = 0, g = 0, b = 0, a = 255;
+                    if (y < srcSize.height() / 3) {
+                        // Solid colour patches: black, white, red, green, blue, mid-grey.
+                        const int band = (x * 6) / srcSize.width();
+                        if (band == 1)
+                            r = g = b = 255;
+                        else if (band == 2)
+                            r = 255;
+                        else if (band == 3)
+                            g = 255;
+                        else if (band == 4)
+                            b = 255;
+                        else if (band == 5)
+                            r = g = b = 128;
+                    } else if (y < (srcSize.height() * 2) / 3) {
+                        // Smooth RGB gradient.
+                        r = (x * 255) / std::max(srcSize.width() - 1, 1);
+                        g = ((y - srcSize.height() / 3) * 255) / std::max(srcSize.height() / 3, 1);
+                        b = 255 - r;
+                    } else {
+                        // Translucent alpha over black.
+                        r = 220;
+                        g = 110;
+                        b = 60;
+                        a = (x * 255) / std::max(srcSize.width() - 1, 1);
+                    }
+                    row[x * 4 + 0] = uchar(r);
+                    row[x * 4 + 1] = uchar(g);
+                    row[x * 4 + 2] = uchar(b);
+                    row[x * 4 + 3] = uchar(a);
+                }
+            }
+            gpu.beginFrame();
+            const GpuImage uploaded = gpu.uploadFrame(pattern);
+            const QImage cpuRgba = gpu.readback(uploaded);
+            const QSize encoded((srcSize.width() + 1) & ~1, (srcSize.height() + 1) & ~1);
+            const size_t nv12Bytes = size_t(encoded.width()) * size_t(encoded.height()) * 3 / 2;
+            std::vector<uchar> cpuNv12(nv12Bytes, 0);
+            std::vector<uchar> gpuNv12(nv12Bytes, 0);
+            convertToNv12(cpuRgba, encoded, cpuNv12.data());
+            gpu.readbackNv12(uploaded, encoded, gpuNv12.data());
+
+            int maxDiffY = 0, maxDiffUV = 0;
+            double sumDiff = 0;
+            const size_t yCount = size_t(encoded.width()) * size_t(encoded.height());
+            for (size_t i = 0; i < nv12Bytes; ++i) {
+                const int diff = std::abs(int(gpuNv12[i]) - int(cpuNv12[i]));
+                sumDiff += diff;
+                if (i < yCount)
+                    maxDiffY = std::max(maxDiffY, diff);
+                else
+                    maxDiffUV = std::max(maxDiffUV, diff);
+            }
+            const double meanDiff = sumDiff / double(nv12Bytes);
+            QVERIFY2(maxDiffY <= 2,
+                     qPrintable(QString("Y maxDiff=%1 for %2x%3")
+                                    .arg(maxDiffY)
+                                    .arg(srcSize.width())
+                                    .arg(srcSize.height())));
+            QVERIFY2(maxDiffUV <= 2,
+                     qPrintable(QString("UV maxDiff=%1 for %2x%3")
+                                    .arg(maxDiffUV)
+                                    .arg(srcSize.width())
+                                    .arg(srcSize.height())));
+            QVERIFY2(meanDiff < 0.5, qPrintable(QString("meanDiff=%1").arg(meanDiff)));
+        }
+
+        // Format_RGB32 with X byte explicitly zeroed must render as opaque (alpha = 1).
+        QImage rgb32(64, 64, QImage::Format_RGB32);
+        for (int y = 0; y < rgb32.height(); ++y) {
+            uchar *row = rgb32.scanLine(y);
+            for (int x = 0; x < rgb32.width(); ++x) {
+                row[x * 4 + 0] = 40;  // B
+                row[x * 4 + 1] = 180; // G
+                row[x * 4 + 2] = 220; // R
+                row[x * 4 + 3] = 0;   // X byte zeroed (as MF RGB32 often leaves it)
+            }
+        }
+        gpu.beginFrame();
+        const QImage out = gpu.readback(gpu.uploadFrame(rgb32));
+        const QColor px = out.pixelColor(32, 32);
+        QCOMPARE(px.alpha(), 255);
+        QVERIFY(qAbs(px.red() - 220) <= 2);
+        QVERIFY(qAbs(px.green() - 180) <= 2);
+        QVERIFY(qAbs(px.blue() - 40) <= 2);
+    }
+
+    void fastCopyAndDirectCopyRawBypassReencoding() {
+        if (m_source.isEmpty())
+            QSKIP("ffmpeg is required to author the export fixtures");
+
+        // 1. Auto fast-copy when no edits, no canvas styling, and 1.0 audio volume.
+        auto clean = prepare(m_source);
+        clean.project.canvas.padding = 0;
+        clean.project.canvas.cornerRadius = 0;
+        clean.project.canvas.borderWidth = 0;
+        clean.project.canvas.shadowStrength = 0;
+        clean.project.audio.systemVolume = 1.0;
+        clean.project.exportSettings.resolution = CanvasResolution::source;
+        clean.project.exportSettings.frameRate = 30;
+        clean.project.exportSettings.videoCodec = ExportVideoCodec::h264;
+
+        DirectExportJob job;
+        job.project = clean.project;
+        job.plan = std::make_shared<const ProjectTimelineMediaPlan>(clean.media.plan());
+        job.sourcePath = m_source;
+        job.canvasSize = QSize(640, 360);
+        job.frameRate = 30;
+        const auto srcProbe = MediaAnalyzer::probe(m_source);
+        job.composition = buildTimelineComposition(*job.plan, *srcProbe.video->timeRange,
+                                                   srcProbe.audio->timeRange, std::nullopt,
+                                                   std::nullopt);
+        QVERIFY(DirectExportPipeline::canFastCopy(job));
+
+        // Disqualifiers flip canFastCopy to false.
+        {
+            auto withPad = job;
+            withPad.project.canvas.padding = 24;
+            QVERIFY(!DirectExportPipeline::canFastCopy(withPad));
+            auto withCrop = job;
+            withCrop.project.canvas.crop.width = 0.8;
+            QVERIFY(!DirectExportPipeline::canFastCopy(withCrop));
+            auto withVol = job;
+            withVol.project.audio.systemVolume = 0.82;
+            QVERIFY(!DirectExportPipeline::canFastCopy(withVol));
+            auto withCut = job;
+            withCut.project.timeline.sourceSequence.segments = QVector<Segment>{{"a", 0, 1, 1}};
+            QVERIFY(!DirectExportPipeline::canFastCopy(withCut));
+            auto withSub = job;
+            withSub.project.timeline.subtitleCues.push_back(SubtitleCue{});
+            QVERIFY(!DirectExportPipeline::canFastCopy(withSub));
+            auto withHevc = job;
+            withHevc.project.exportSettings.videoCodec = ExportVideoCodec::hevc;
+            QVERIFY(!DirectExportPipeline::canFastCopy(withHevc));
+            auto withRange = job;
+            withRange.outputRange = MediaTimeRange{0.0, 1.0};
+            QVERIFY(!DirectExportPipeline::canFastCopy(withRange));
+        }
+
+        const QString autoFastOut = m_folder.filePath("auto-fast.mp4");
+        QVector<double> fastProgress;
+        ExportCallbacks fastCb;
+        fastCb.progress = [&](double v) { fastProgress << v; };
+        EXPORT_OK(requestFor(clean, autoFastOut), fastCb);
+        QVERIFY(!fastProgress.isEmpty());
+        QCOMPARE(fastProgress.last(), 1.0);
+        const auto autoBoxes = topLevelBoxes(autoFastOut);
+        QVERIFY2(autoBoxes.indexOf("moov") >= 0 && autoBoxes.indexOf("moov") < autoBoxes.indexOf("mdat"),
+                 qPrintable(autoBoxes.join(',')));
+        // Exact source audio level preserved (no 0.82x re-mix).
+        QVERIFY2(qAbs(rms(autoFastOut, 0.5, 1.0) - rms(m_source, 0.5, 1.0)) < 0.002,
+                 qPrintable(QString::number(rms(autoFastOut, 0.5, 1.0))));
+
+        // 2. Explicit directCopyRaw bypasses default editor canvas padding/volume/re-encoding.
+        const auto styled = prepare(m_source); // default padding=100, systemVolume=0.82
+        auto rawReq = requestFor(styled, m_folder.filePath("direct-raw.mp4"));
+        rawReq.directCopyRaw = true;
+        EXPORT_OK(rawReq, {});
+        const auto rawProbe = MediaAnalyzer::probe(rawReq.outputPath);
+        QVERIFY(rawProbe.video && rawProbe.audio);
+        QCOMPARE(rawProbe.video->displaySize, std::optional(QSizeF(640, 360)));
+        const auto rawBoxes = topLevelBoxes(rawReq.outputPath);
+        QVERIFY2(rawBoxes.indexOf("moov") >= 0 && rawBoxes.indexOf("moov") < rawBoxes.indexOf("mdat"),
+                 qPrintable(rawBoxes.join(',')));
+        QVERIFY2(qAbs(rms(rawReq.outputPath, 0.5, 1.0) - rms(m_source, 0.5, 1.0)) < 0.002,
+                 qPrintable(QString::number(rms(rawReq.outputPath, 0.5, 1.0))));
+        QCOMPARE(QDir(m_folder.path()).entryList({"*.tmp.*"}, QDir::Files | QDir::Hidden).size(), 0);
+
+        // 3. copyRawSource respects cancellation cleanly.
+        const QString cancelledRaw = m_folder.filePath("cancelled-raw.mp4");
+        ExportCallbacks cancelCb;
+        cancelCb.cancelled = [] { return true; };
+        try {
+            DirectExportPipeline::copyRawSource(m_source, cancelledRaw, cancelCb);
+            QFAIL("expected cancellation");
+        } catch (const ExportError &error) {
+            QCOMPARE(error.kind(), ExportError::Kind::cancelled);
+        }
+        QVERIFY(!QFile::exists(cancelledRaw));
     }
 };
 int main(int argc, char **argv) {

@@ -439,6 +439,7 @@ class AppShellTests : public QObject {
     }
     void updateCheckerContracts() {
         QVERIFY(AppSettingsController::compareSemver(QStringLiteral("0.2.1"), QStringLiteral("v0.3.0")) < 0);
+        QVERIFY(AppSettingsController::compareSemver(QStringLiteral("0.2.1"), QStringLiteral("v0.2.1.1")) < 0);
         QCOMPARE(AppSettingsController::compareSemver(QStringLiteral("0.2.1"), QStringLiteral("v0.2.1")), 0);
         QVERIFY(AppSettingsController::compareSemver(QStringLiteral("0.2.1"), QStringLiteral("v0.1.9")) > 0);
 

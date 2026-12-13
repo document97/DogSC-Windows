@@ -22,7 +22,7 @@ if (-not $OutDir)   { $OutDir   = Join-Path $RepoRoot 'dist\release' }
 
 if (-not $Version) {
     $cmakeText = Get-Content (Join-Path $RepoRoot 'CMakeLists.txt') -Raw
-    if ($cmakeText -match 'project\s*\(\s*DogSCWindows\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') {
+    if ($cmakeText -match 'project\s*\(\s*DogSCWindows\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
         $Version = $Matches[1]
     } else {
         throw 'Unable to detect project version from CMakeLists.txt; pass -Version explicitly.'

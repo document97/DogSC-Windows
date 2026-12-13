@@ -16,17 +16,28 @@ TimelineCompositionTrack insert(const TimelineMediaPlan &plan, MediaTimeRange av
                                 double sourceTimeOffset, const QString &role) {
     using K = TimelineCompositionError::Kind;
     constexpr double epsilon = 1.0 / 120000.0;
+    // Small tolerance for container/decoder duration probe drift at cut boundaries.
+    constexpr double clampTolerance = 0.08;
     QVector<TimelineCompositionSegment> segments;
     for (const auto &slice : plan.slices()) {
-        const double sourceStart = sourceTimeOffset + slice.sourceStart;
-        const double sourceDuration = slice.duration * slice.sourceTimeScale;
-        const double sourceEnd = sourceStart + sourceDuration;
+        double sourceStart = sourceTimeOffset + slice.sourceStart;
+        double sourceDuration = slice.duration * slice.sourceTimeScale;
+        double sourceEnd = sourceStart + sourceDuration;
         if (!std::isfinite(slice.outputStart) || !std::isfinite(sourceStart) ||
             !std::isfinite(slice.duration) || slice.outputStart < 0 || slice.duration <= 0)
             throw TimelineCompositionError(K::invalidSlice, role, slice.segmentId);
         if (slice.sourcePathOverride.isEmpty()) {
-            if (sourceStart < available.start - epsilon || sourceEnd > available.end() + epsilon)
+            if (sourceStart < available.start - clampTolerance ||
+                sourceEnd > available.end() + clampTolerance)
                 throw TimelineCompositionError(K::sliceOutsideSource, role, slice.segmentId);
+            if (sourceStart < available.start) {
+                sourceStart = available.start;
+                sourceDuration = std::max(sourceEnd - sourceStart, epsilon);
+            }
+            if (sourceEnd > available.end() && sourceEnd <= available.end() + clampTolerance) {
+                sourceEnd = available.end();
+                sourceDuration = std::max(sourceEnd - sourceStart, epsilon);
+            }
         }
         segments.push_back({slice.segmentId, slice.outputStart, slice.duration,
                             slice.sourcePathOverride.isEmpty() ? sourceStart : slice.sourceStart,

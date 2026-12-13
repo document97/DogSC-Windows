@@ -21,7 +21,7 @@ float linear(double srgb) {
     return float(srgb <= .04045 ? srgb / 12.92 : std::pow((srgb + .055) / 1.055, 2.4));
 }
 enum Mode { layerMode = 0, readbackMode = 2, blurX = 3, blurY = 4, repeatMode = 5,
-            presentMode = 7 };
+            presentMode = 7, nv12YMode = 8, nv12UVMode = 9 };
 struct alignas(16) Parameters {
     float canvas[4]{}, targetExtent[4]{}, rect[4]{}, source[4]{}, color[4]{}, row0[4]{}, row1[4]{},
         row2[4]{}, maskRect[4]{}, options[4]{}, maskA[4]{}, maskAInfo[4]{}, maskB[4]{},
@@ -78,6 +78,30 @@ float4 ps(Vertex v):SV_Target {
         if(value.a<=1e-7) return 0;
         if(mode==2) return float4(value.rgb/value.a,value.a);
         return float4(encode(value.rgb/value.a)*value.a,value.a);
+    }
+    if(mode==8) {
+        int2 lim=max(int2(sourceRect.xy)-1,int2(0,0));
+        int2 sp=clamp(int2(floor(p)),int2(0,0),lim);
+        float4 value=picture.Load(int3(sp,0));
+        float3 rgb=value.a<=1e-7?0:encode(value.rgb/value.a)*value.a;
+        float y=((47.0*rgb.r+157.0*rgb.g+16.0*rgb.b)*(255.0/256.0)+16.0)/255.0;
+        return float4(saturate(y),0,0,1);
+    }
+    if(mode==9) {
+        int2 base=int2(floor(p))*2;
+        int2 lim=max(int2(sourceRect.xy)-1,int2(0,0));
+        float3 sum=0;
+        [unroll] for(int dy=0;dy<2;++dy) {
+            [unroll] for(int dx=0;dx<2;++dx) {
+                int2 sp=clamp(base+int2(dx,dy),int2(0,0),lim);
+                float4 v=picture.Load(int3(sp,0));
+                sum+=v.a<=1e-7?0:encode(v.rgb/v.a)*v.a;
+            }
+        }
+        float3 rgb=sum*0.25;
+        float u=clamp(((-26.0*rgb.r-86.0*rgb.g+112.0*rgb.b)*(255.0/256.0)+128.0)/255.0,16.0/255.0,240.0/255.0);
+        float v=clamp(((112.0*rgb.r-102.0*rgb.g-10.0*rgb.b)*(255.0/256.0)+128.0)/255.0,16.0/255.0,240.0/255.0);
+        return float4(u,v,0,1);
     }
     if(mode==5) {
         float2 uv=frac((p-rect.xy)/rect.zw);
@@ -148,7 +172,8 @@ float4 ps(Vertex v):SV_Target {
                 uv=clamp(uv,sourceRect.xy+half,sourceRect.xy+sourceRect.zw-half);
             }
             value=picture.SampleLevel(filtering,uv,0);
-            if(options.x<.5) value.rgb*=value.a;
+            if(options.x>1.5) value.a=1;
+            else if(options.x<.5) value.rgb*=value.a;
             value*=color.a;
         }
         }
@@ -348,18 +373,48 @@ struct D3D11ImagePipeline::Impl {
                 "UploadView");
         return output;
     }
-    // Reused straight-alpha staging textures for per-frame uploads.
-    std::vector<std::pair<GpuImage, bool>> uploads;
-    GpuImage frameUpload(const QImage &input) {
-        const auto image = input.format() == QImage::Format_RGBA8888 ||
-                                   input.format() == QImage::Format_RGBA8888_Premultiplied
-                               ? input
-                               : input.convertToFormat(QImage::Format_RGBA8888);
+    // Reused staging textures for zero-copy per-frame BGRA/RGBA uploads.
+    struct UploadSlot {
+        GpuImage image;
+        DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        bool inUse = false;
+    };
+    std::vector<UploadSlot> uploads;
+    // Cached readback & GPU NV12 targets/staging textures (avoid per-frame CreateTexture2D).
+    GpuImage rgbaReadbackRt;
+    ComPtr<ID3D11Texture2D> rgbaReadbackStaging;
+    QSize rgbaReadbackSize;
+    GpuImage nv12YRt, nv12UVRt;
+    ComPtr<ID3D11Texture2D> nv12YStaging, nv12UVStaging;
+    QSize nv12Size;
+
+    GpuImage frameUpload(const QImage &input, bool &opaqueRgb) {
+        opaqueRgb = false;
+        QImage image = input;
+        DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        switch (input.format()) {
+        case QImage::Format_RGB32:
+            fmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            opaqueRgb = true;
+            break;
+        case QImage::Format_ARGB32:
+        case QImage::Format_ARGB32_Premultiplied:
+            fmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            break;
+        case QImage::Format_RGBA8888:
+        case QImage::Format_RGBA8888_Premultiplied:
+            fmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            break;
+        default:
+            image = input.convertToFormat(QImage::Format_RGBA8888);
+            fmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            break;
+        }
         GpuImage straight;
-        for (auto &[entry, inUse] : uploads)
-            if (!inUse && entry.size == image.size()) {
-                inUse = true;
-                straight = entry;
+        for (auto &slot : uploads)
+            if (!slot.inUse && slot.image.size == image.size() && slot.format == fmt) {
+                slot.inUse = true;
+                straight = slot.image;
                 break;
             }
         if (!straight.view) {
@@ -368,7 +423,7 @@ struct D3D11ImagePipeline::Impl {
             desc.Height = UINT(image.height());
             desc.MipLevels = 1;
             desc.ArraySize = 1;
-            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            desc.Format = fmt;
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -377,11 +432,12 @@ struct D3D11ImagePipeline::Impl {
             checked(device->CreateShaderResourceView(straight.texture.Get(), nullptr,
                                                      &straight.view),
                     "FrameView");
-            uploads.push_back({straight, true});
+            uploads.push_back({straight, fmt, true});
         }
         context->UpdateSubresource(straight.texture.Get(), 0, nullptr, image.constBits(),
                                    UINT(image.bytesPerLine()), 0);
-        straight.premultiplied = image.format() == QImage::Format_RGBA8888_Premultiplied;
+        straight.premultiplied = image.format() == QImage::Format_RGBA8888_Premultiplied ||
+                                 image.format() == QImage::Format_ARGB32_Premultiplied;
         return straight;
     }
 };
@@ -623,7 +679,7 @@ void D3D11ImagePipeline::beginFrame() {
     for (auto &entry : d->pool)
         entry.inUse = false;
     for (auto &entry : d->uploads)
-        entry.second = false;
+        entry.inUse = false;
     // Keep the pool bounded when canvas sizes change (window resize, export).
     constexpr size_t limit = 48;
     if (d->pool.size() > limit)
@@ -657,12 +713,13 @@ GpuImage D3D11ImagePipeline::persistentCopy(const GpuImage &source) {
 GpuImage D3D11ImagePipeline::uploadFrame(const QImage &image) {
     if (image.isNull())
         return {};
-    const auto straight = d->frameUpload(image);
+    bool opaqueRgb = false;
+    const auto straight = d->frameUpload(image, opaqueRgb);
     auto target = d->pooled(straight.size, {});
     auto p = params(target);
     rect(p.rect, {0, 0, double(straight.size.width()), double(straight.size.height())});
     rect(p.source, {0, 0, 1, 1});
-    p.options[0] = straight.premultiplied ? 1.0f : 0.0f;
+    p.options[0] = opaqueRgb ? 2.0f : (straight.premultiplied ? 1.0f : 0.0f);
     d->draw(target, p, straight.view.Get(), nullptr, false);
     return target;
 }
@@ -732,27 +789,95 @@ void D3D11ImagePipeline::present(const GpuImage &source, ID3D11Texture2D *textur
 QImage D3D11ImagePipeline::readback(const GpuImage &source) {
     if (!source.texture || !source.premultiplied)
         throw std::invalid_argument("Invalid linear readback source");
-    auto output = d->surface(source.size, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+    if (d->rgbaReadbackSize != source.size || !d->rgbaReadbackStaging) {
+        d->rgbaReadbackRt = d->surface(source.size, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+        D3D11_TEXTURE2D_DESC desc;
+        d->rgbaReadbackRt.texture->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        d->rgbaReadbackStaging.Reset();
+        checked(d->device->CreateTexture2D(&desc, nullptr, &d->rgbaReadbackStaging),
+                "ReadbackTexture");
+        d->rgbaReadbackSize = source.size;
+    }
     auto p = params(source.size);
     p.options[3] = readbackMode;
-    d->draw(output, p, source.view.Get(), nullptr, false);
-    D3D11_TEXTURE2D_DESC desc;
-    output.texture->GetDesc(&desc);
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> staging;
-    checked(d->device->CreateTexture2D(&desc, nullptr, &staging), "ReadbackTexture");
-    d->context->CopyResource(staging.Get(), output.texture.Get());
+    d->draw(d->rgbaReadbackRt, p, source.view.Get(), nullptr, false);
+    d->context->CopyResource(d->rgbaReadbackStaging.Get(), d->rgbaReadbackRt.texture.Get());
     D3D11_MAPPED_SUBRESOURCE mapped;
-    checked(d->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "ReadbackMap");
+    checked(d->context->Map(d->rgbaReadbackStaging.Get(), 0, D3D11_MAP_READ, 0, &mapped),
+            "ReadbackMap");
     QImage image(source.size, QImage::Format_RGBA8888);
     for (int y = 0; y < image.height(); ++y)
         std::memcpy(image.scanLine(y),
                     static_cast<const char *>(mapped.pData) + size_t(y) * mapped.RowPitch,
                     size_t(image.width()) * 4);
-    d->context->Unmap(staging.Get(), 0);
+    d->context->Unmap(d->rgbaReadbackStaging.Get(), 0);
     return image;
+}
+void D3D11ImagePipeline::readbackNv12(const GpuImage &source, QSize encodedSize,
+                                      uchar *destination) {
+    if (!source.texture || !source.premultiplied || !destination || encodedSize.width() < 2 ||
+        encodedSize.height() < 2 || (encodedSize.width() & 1) || (encodedSize.height() & 1))
+        throw std::invalid_argument("Invalid NV12 readback arguments");
+    const QSize uvSize(encodedSize.width() / 2, encodedSize.height() / 2);
+    if (d->nv12Size != encodedSize || !d->nv12YStaging || !d->nv12UVStaging) {
+        d->nv12YRt = d->surface(encodedSize, DXGI_FORMAT_R8_UNORM);
+        d->nv12UVRt = d->surface(uvSize, DXGI_FORMAT_R8G8_UNORM);
+        auto makeStaging = [&](ID3D11Texture2D *rt, ComPtr<ID3D11Texture2D> &out) {
+            D3D11_TEXTURE2D_DESC desc;
+            rt->GetDesc(&desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            out.Reset();
+            checked(d->device->CreateTexture2D(&desc, nullptr, &out), "Nv12StagingTexture");
+        };
+        makeStaging(d->nv12YRt.texture.Get(), d->nv12YStaging);
+        makeStaging(d->nv12UVRt.texture.Get(), d->nv12UVStaging);
+        d->nv12Size = encodedSize;
+    }
+    auto py = params(encodedSize);
+    py.source[0] = float(source.size.width());
+    py.source[1] = float(source.size.height());
+    py.options[3] = nv12YMode;
+    d->draw(d->nv12YRt, py, source.view.Get(), nullptr, false);
+
+    auto puv = params(uvSize);
+    puv.source[0] = float(source.size.width());
+    puv.source[1] = float(source.size.height());
+    puv.options[3] = nv12UVMode;
+    d->draw(d->nv12UVRt, puv, source.view.Get(), nullptr, false);
+
+    d->context->CopyResource(d->nv12YStaging.Get(), d->nv12YRt.texture.Get());
+    d->context->CopyResource(d->nv12UVStaging.Get(), d->nv12UVRt.texture.Get());
+
+    const int w = encodedSize.width(), h = encodedSize.height();
+    D3D11_MAPPED_SUBRESOURCE mappedY{};
+    checked(d->context->Map(d->nv12YStaging.Get(), 0, D3D11_MAP_READ, 0, &mappedY), "Nv12MapY");
+    if (int(mappedY.RowPitch) == w) {
+        std::memcpy(destination, mappedY.pData, size_t(w) * h);
+    } else {
+        for (int y = 0; y < h; ++y)
+            std::memcpy(destination + size_t(y) * w,
+                        static_cast<const char *>(mappedY.pData) + size_t(y) * mappedY.RowPitch,
+                        size_t(w));
+    }
+    d->context->Unmap(d->nv12YStaging.Get(), 0);
+
+    uchar *chroma = destination + size_t(w) * h;
+    D3D11_MAPPED_SUBRESOURCE mappedUV{};
+    checked(d->context->Map(d->nv12UVStaging.Get(), 0, D3D11_MAP_READ, 0, &mappedUV), "Nv12MapUV");
+    if (int(mappedUV.RowPitch) == w) {
+        std::memcpy(chroma, mappedUV.pData, size_t(w) * uvSize.height());
+    } else {
+        for (int y = 0; y < uvSize.height(); ++y)
+            std::memcpy(chroma + size_t(y) * w,
+                        static_cast<const char *>(mappedUV.pData) + size_t(y) * mappedUV.RowPitch,
+                        size_t(w));
+    }
+    d->context->Unmap(d->nv12UVStaging.Get(), 0);
 }
 std::optional<QTransform> D3D11ImagePipeline::inverseProjection(const ProjectedScreenQuad &quad,
                                                                 CompositionRect plane) {

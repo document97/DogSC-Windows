@@ -218,21 +218,32 @@ Window {
                 }
             }
             Item { width: 1; height: 14 }
-            Row {
+            Column {
                 spacing: 8
-                RecorderPillButton {
-                    objectName: "recording.completion.save"
-                    width: (root.cardWidth - 16 - 8) / 2
-                    kind: "soft"
-                    text: root.resolving ? recorder.transitionTitle : "保存项目"
-                    onClicked: recorder.saveCompletedRecording()
+                Row {
+                    spacing: 8
+                    RecorderPillButton {
+                        objectName: "recording.completion.save"
+                        width: (root.cardWidth - 16 - 8) / 2
+                        kind: "soft"
+                        text: root.resolving ? recorder.transitionTitle : "保存项目"
+                        onClicked: recorder.saveCompletedRecording()
+                    }
+                    RecorderPillButton {
+                        objectName: "recording.completion.edit"
+                        width: (root.cardWidth - 16 - 8) / 2
+                        kind: "primary"
+                        text: "进入编辑 →"
+                        onClicked: recorder.editCompletedRecording()
+                    }
                 }
                 RecorderPillButton {
-                    objectName: "recording.completion.edit"
-                    width: (root.cardWidth - 16 - 8) / 2
-                    kind: "primary"
-                    text: "进入编辑 →"
-                    onClicked: recorder.editCompletedRecording()
+                    objectName: "recording.completion.directExport"
+                    visible: recorder.canDirectExportRaw
+                    width: root.cardWidth - 16
+                    kind: "soft"
+                    text: root.resolving ? recorder.transitionTitle : "直出 MP4"
+                    onClicked: recorder.directExportCompletedRecording()
                 }
             }
         }

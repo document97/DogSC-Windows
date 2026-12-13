@@ -181,6 +181,7 @@ int main(int argc, char *argv[]) {
     recorder.useDefaultProjectsFolder = [&] {
         preferences->setValue(QStringLiteral("cn.laogou.dogsc.projects-folder"), QVariant());
     };
+    recorder.revealPath = [&](const QString &path) { appShell.settings()->reveal(path); };
     dogsc::RecorderCaptureExclusion captureExclusion;
     QObject::connect(&recorder, &dogsc::RecorderModel::changed, &captureExclusion, [&] {
         using Phase = dogsc::RecorderModel::Phase;

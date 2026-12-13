@@ -32,6 +32,9 @@ class ExportMediaWriter {
     // Straight-alpha sRGB RGBA8888 (D3D11ImagePipeline::readback), encoded as
     // composited over black. Times are in 100 ns units.
     void appendVideo(const QImage &frame, qint64 time, qint64 duration);
+    // Pre-converted limited-range BT.709 NV12 buffer (encodedSize().width() *
+    // encodedSize().height() * 3 / 2 bytes, e.g. from D3D11ImagePipeline::readbackNv12).
+    void appendNv12(const uchar *nv12, qint64 time, qint64 duration);
     // Interleaved stereo float frames at 48 kHz, starting at `time`.
     void appendAudio(const float *interleaved, int frames, qint64 time);
     // Writes the index; the file is incomplete without it.

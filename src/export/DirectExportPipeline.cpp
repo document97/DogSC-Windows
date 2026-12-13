@@ -11,8 +11,25 @@
 #include "platform/windows/TimelinePreviewMedia.h"
 #include "render/SharedFrameRenderer.h"
 #include "storage/ProjectMediaExchange.h"
+#include <QFile>
+#include <QFileInfo>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <mutex>
+#include <thread>
+#include <vector>
+#ifdef Q_OS_WIN
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <objbase.h>
+#include <windows.h>
+#include <winrt/base.h>
+#endif
 namespace dogsc {
 namespace {
 QTransform preferredTransform(const QString &path) {
@@ -171,10 +188,26 @@ ExportCompositionVideoReader::readerForPath(const QString &path) {
 
 int ExportCompositionVideoReader::segmentIndex(double outputTime) const {
     const auto &segments = m_track.segments();
-    for (int index = 0; index < segments.size(); ++index)
-        if (outputTime >= segments[index].outputStart - 1e-9 &&
-            outputTime < segments[index].outputStart + segments[index].outputDuration)
+    if (segments.isEmpty() || !std::isfinite(outputTime) || outputTime < -1e-6)
+        return -1;
+    for (int index = 0; index < segments.size(); ++index) {
+        const double start = segments[index].outputStart;
+        const double end = start + segments[index].outputDuration;
+        if (outputTime >= start - 1e-6 && outputTime < end)
             return index;
+    }
+    // Floating-point gaps between adjacent cut segments or the final ceiling-rounded
+    // schedule frame: snap cleanly to the adjacent/last segment within one frame step.
+    for (int index = 0; index < segments.size(); ++index) {
+        const double start = segments[index].outputStart;
+        const double end = start + segments[index].outputDuration;
+        if (outputTime >= start - 1e-4 && outputTime <= end + 1e-4)
+            return index;
+    }
+    const auto &last = segments.back();
+    const double lastEnd = last.outputStart + last.outputDuration;
+    if (outputTime >= lastEnd && outputTime <= lastEnd + 0.05)
+        return int(segments.size() - 1);
     return -1;
 }
 bool ExportCompositionVideoReader::covers(double outputTime) const {
@@ -219,16 +252,20 @@ std::optional<QImage> ExportCompositionVideoReader::frame(double outputTime) {
         m_reader = entry->reader.get();
         m_transform = entry->transform;
         std::optional<QImage> first;
-        if (const auto fileTime = m_track.sourceTime(outputTime)) {
-            const double end = std::max(m_reader->duration() - 1e-4, 0.0);
-            if (const auto decoded = m_reader->frameAt(std::clamp(*fileTime, 0.0, end))) {
-                if (onRead)
-                    onRead();
-                first = oriented(decoded->image);
-                m_pending = next();
-            }
+        const double clampedOut =
+            std::clamp(outputTime, seg.outputStart,
+                       seg.outputStart + std::max(seg.outputDuration - 1e-6, 0.0));
+        const double targetFileTime =
+            seg.sourceStart + std::max(clampedOut - seg.outputStart, 0.0) * seg.sourceTimeScale;
+        const double end = std::max(m_reader->duration() - 1e-4, 0.0);
+        if (const auto decoded = m_reader->frameAt(std::clamp(targetFileTime, 0.0, end))) {
+            if (onRead)
+                onRead();
+            first = oriented(decoded->image);
+            m_pending = next();
         }
-        m_current = m_holds ? ExportCameraCutContinuity::frame(previous, first) : first;
+        // Keep last valid picture across degenerate cut boundaries so cuts near EOF never fail.
+        m_current = first ? first : (m_holds ? ExportCameraCutContinuity::frame(previous, first) : previous);
     }
     bool advanced = false;
     QImage raw;
@@ -257,9 +294,204 @@ std::optional<QImage> ExportLoopingWallpaperVideoReader::frame(double outputTime
 // MARK: - Video pipeline
 
 namespace DirectExportPipeline {
+namespace {
+#ifdef Q_OS_WIN
+struct ThreadApartment {
+    HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ~ThreadApartment() {
+        if (SUCCEEDED(result))
+            CoUninitialize();
+    }
+};
+std::optional<ExportVideoCodec> probeSourceVideoCodec(const QString &path) {
+    ThreadApartment apartment;
+    const bool mfStarted = SUCCEEDED(MFStartup(MF_VERSION));
+    if (!mfStarted)
+        return std::nullopt;
+    struct MfGuard {
+        ~MfGuard() {
+            MFShutdown();
+        }
+    } mfGuard;
+    winrt::com_ptr<IMFSourceReader> reader;
+    const auto native = QFileInfo(path).absoluteFilePath().toStdWString();
+    if (FAILED(MFCreateSourceReaderFromURL(native.c_str(), nullptr, reader.put())))
+        return std::nullopt;
+    winrt::com_ptr<IMFMediaType> type;
+    if (FAILED(reader->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
+                                          0, type.put())))
+        return std::nullopt;
+    GUID subtype{};
+    if (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)))
+        return std::nullopt;
+    if (subtype == MFVideoFormat_H264)
+        return ExportVideoCodec::h264;
+    if (subtype == MFVideoFormat_HEVC)
+        return ExportVideoCodec::hevc;
+    return std::nullopt;
+}
+#else
+std::optional<ExportVideoCodec> probeSourceVideoCodec(const QString &) {
+    return std::nullopt;
+}
+#endif
+} // namespace
+
+bool canFastCopy(const DirectExportJob &job) {
+    if (!job.plan || !job.composition || job.sourcePath.isEmpty())
+        return false;
+    if (job.outputRange.has_value())
+        return false;
+    const auto &project = job.project;
+    const auto &tl = project.timeline;
+    if (tl.sourceSequence.segments.has_value())
+        return false;
+    const auto &primarySegs = job.composition->primaryVideo.segments();
+    if (primarySegs.size() != 1)
+        return false;
+    const auto &seg = primarySegs.front();
+    if (!seg.sourcePathOverride.isEmpty() || std::abs(seg.sourceTimeScale - 1.0) > 1e-6 ||
+        seg.outputStart > 1e-6)
+        return false;
+
+    const QFileInfo info(job.sourcePath);
+    if (!info.isFile() || info.suffix().compare(QStringLiteral("mp4"), Qt::CaseInsensitive) != 0)
+        return false;
+    if (!readIsoMovieTracks(job.sourcePath))
+        return false;
+
+    const auto &c = project.canvas;
+    const auto crop = c.crop.clamped();
+    if (std::abs(crop.x) > 1e-5 || std::abs(crop.y) > 1e-5 ||
+        std::abs(crop.width - 1.0) > 1e-5 || std::abs(crop.height - 1.0) > 1e-5)
+        return false;
+    if (c.padding > 1e-5 || c.cornerRadius > 1e-5 || c.borderWidth > 1e-5 ||
+        std::abs(c.contentScale - 1.0) > 1e-5 || std::abs(c.contentPosition.x - 0.5) > 1e-5 ||
+        std::abs(c.contentPosition.y - 0.5) > 1e-5 || c.screenFrame != ScreenFrameStyle::none ||
+        c.aspectRatio != CanvasAspectRatio::adaptive)
+        return false;
+
+    if (project.openingSequence.isEnabled || job.cameraPath.has_value() ||
+        job.composition->camera.has_value() || job.microphonePath.has_value() ||
+        job.composition->microphone.has_value() || project.camera.beauty.isEnabled())
+        return false;
+    if (!job.stickerImages.isEmpty())
+        return false;
+    for (const auto &ps : job.plan->pointer.segments())
+        if (!ps.track.events().isEmpty())
+            return false;
+    if (!tl.zoomClips.isEmpty() || !tl.screenMotionClips.isEmpty() ||
+        !tl.cameraMotionClips.isEmpty() || !tl.mosaicClips.isEmpty() ||
+        !tl.stickerClips.isEmpty() || !tl.audioClips.isEmpty() || !tl.videoClips.isEmpty() ||
+        !tl.subtitleCues.isEmpty() || !tl.animationClips.isEmpty() ||
+        !tl.segmentSceneStyles.isEmpty() || !tl.segmentTransitions.isEmpty() ||
+        !tl.primarySegmentAudioOverrides.isEmpty())
+        return false;
+
+    const auto probe = MediaAnalyzer::probe(job.sourcePath);
+    if (!probe.video || !probe.video->displaySize || !probe.video->timeRange)
+        return false;
+    const auto &t = probe.video->transform;
+    if (std::abs(t[0] - 1.0) > 1e-4 || std::abs(t[1]) > 1e-4 || std::abs(t[2]) > 1e-4 ||
+        std::abs(t[3] - 1.0) > 1e-4)
+        return false;
+
+    const int srcW = std::max(int(std::lround(probe.video->displaySize->width())), 2);
+    const int srcH = std::max(int(std::lround(probe.video->displaySize->height())), 2);
+    const QSize sourceEncoded((srcW + 1) & ~1, (srcH + 1) & ~1);
+    const QSize targetEncoded((job.canvasSize.width() + 1) & ~1,
+                              (job.canvasSize.height() + 1) & ~1);
+    if (sourceEncoded != targetEncoded)
+        return false;
+    if (probe.video->nominalFrameRate && job.frameRate > 0 &&
+        std::abs(*probe.video->nominalFrameRate - double(job.frameRate)) > 5.0)
+        return false;
+
+    if (probe.audio) {
+        if (project.audio.isSystemMuted || std::abs(project.audio.systemVolume - 1.0) > 1e-4)
+            return false;
+    }
+
+    const auto sourceCodec = probeSourceVideoCodec(job.sourcePath);
+    if (!sourceCodec || *sourceCodec != project.exportSettings.resolvedVideoCodec())
+        return false;
+
+    return true;
+}
+
+void copyRawSource(const QString &sourcePath, const QString &outputPath,
+                   const ExportCallbacks &callbacks) {
+    if (callbacks.cancelled && callbacks.cancelled())
+        throw ExportError(ExportError::Kind::cancelled);
+    QFile src(sourcePath);
+    if (!src.open(QIODevice::ReadOnly))
+        throw ExportError::failed(QString("无法读取原始视频文件：%1").arg(sourcePath));
+    const qint64 totalBytes = src.size();
+    if (totalBytes <= 0)
+        throw ExportError::failed(QString("原始视频文件为空：%1").arg(sourcePath));
+    QFile dst(outputPath);
+    if (!dst.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        throw ExportError::failed(QString("无法创建输出文件：%1").arg(outputPath));
+
+    constexpr qint64 chunkSize = 4 * 1024 * 1024;
+    std::vector<char> buffer(size_t(std::min<qint64>(chunkSize, totalBytes)));
+    qint64 copied = 0;
+    if (callbacks.progress)
+        callbacks.progress(0.0);
+    while (copied < totalBytes) {
+        if (callbacks.cancelled && callbacks.cancelled()) {
+            dst.close();
+            QFile::remove(outputPath);
+            throw ExportError(ExportError::Kind::cancelled);
+        }
+        const qint64 n = src.read(buffer.data(), qint64(buffer.size()));
+        if (n < 0) {
+            dst.close();
+            QFile::remove(outputPath);
+            throw ExportError::failed("读取原始视频数据失败");
+        }
+        if (n == 0)
+            break;
+        qint64 written = 0;
+        while (written < n) {
+            const qint64 w = dst.write(buffer.data() + written, n - written);
+            if (w <= 0) {
+                dst.close();
+                QFile::remove(outputPath);
+                throw ExportError::failed("写入输出视频数据失败");
+            }
+            written += w;
+        }
+        copied += n;
+        if (callbacks.progress)
+            callbacks.progress(std::min(0.95, 0.95 * double(copied) / double(totalBytes)));
+    }
+    if (!dst.flush()) {
+        dst.close();
+        QFile::remove(outputPath);
+        throw ExportError::failed("刷新输出视频缓冲失败");
+    }
+    dst.close();
+    src.close();
+    if (callbacks.cancelled && callbacks.cancelled()) {
+        QFile::remove(outputPath);
+        throw ExportError(ExportError::Kind::cancelled);
+    }
+    if (callbacks.stage)
+        callbacks.stage(ExportStage::finishing);
+    optimizeForNetworkUse(outputPath);
+    if (callbacks.progress)
+        callbacks.progress(1.0);
+}
+
 void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double watchdogTimeout) {
     if (!job.plan || !job.composition)
         throw ExportError::failed("缺少成片时间线");
+    if (canFastCopy(job)) {
+        copyRawSource(job.sourcePath, job.outputPath, callbacks);
+        return;
+    }
+
     const double duration = renderDuration(job);
     const double offset = job.outputRange ? job.outputRange->start : 0;
     const double projectDuration = job.plan->primary.outputDuration();
@@ -270,66 +502,12 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         throw ExportError::failed(QString::fromUtf8(error.what()));
     }
     const qint64 totalFrames = schedule->count();
-
-    std::atomic_bool stalled = false;
-    std::optional<ExportActivityWatchdog> watchdog;
-    watchdog.emplace([&] { stalled = true; }, watchdogTimeout);
-    const auto activity = [&] { watchdog->recordProgress(); };
-    const auto checkStop = [&] {
-        if (stalled)
-            throw ExportError::failed("媒体处理已超过 120 秒没有进展，导出已停止。请重试导出。");
-        if (callbacks.cancelled && callbacks.cancelled())
-            throw ExportError(ExportError::Kind::cancelled);
-    };
-
-    std::unique_ptr<ExportCompositionVideoReader> screen, camera;
-    try {
-        screen = std::make_unique<ExportCompositionVideoReader>(job.sourcePath,
-                                                                job.composition->primaryVideo);
-    } catch (const std::exception &) {
-        throw ExportError(ExportError::Kind::cannotReadMediaTrack, ExportAssetRole::screenRecording,
-                          ExportMediaKind::video);
-    }
-    screen->onRead = activity;
-    if (job.composition->camera && job.cameraPath) {
-        try {
-            camera = std::make_unique<ExportCompositionVideoReader>(
-                *job.cameraPath, *job.composition->camera, true);
-        } catch (const std::exception &) {
-            throw ExportError(ExportError::Kind::cannotReadMediaTrack,
-                              ExportAssetRole::cameraRecording, ExportMediaKind::video);
-        }
-        camera->onRead = activity;
-    }
-    std::optional<ExportLoopingWallpaperVideoReader> wallpaperVideo;
-    if (job.wallpaperVideoPath) {
-        try {
-            wallpaperVideo.emplace(*job.wallpaperVideoPath);
-        } catch (const ExportError &) {
-            throw;
-        } catch (const std::exception &) {
-            throw ExportError(ExportError::Kind::cannotReadMediaTrack, ExportAssetRole::wallpaper,
-                              ExportMediaKind::video);
-        }
-    }
-    auto mixer = makeAudioMix(job);
-
     const int width = job.canvasSize.width(), height = job.canvasSize.height();
-    const auto codec = job.project.exportSettings.resolvedVideoCodec();
-    const auto quality = job.project.exportSettings.resolvedQuality();
-    ExportMediaWriter writer(
-        job.outputPath,
-        ExportVideoFormat{job.canvasSize, job.frameRate,
-                          exportDeliveryVideoBitrate(width, height, job.frameRate, codec, quality),
-                          codec},
-        mixer ? std::optional(ExportAudioFormat{}) : std::nullopt);
-    std::optional<AudioCursor> audio;
-    if (mixer)
-        audio.emplace(AudioCursor{*mixer, writer});
+    const QSize encodedSize((width + 1) & ~1, (height + 1) & ~1);
+    const size_t nv12Bytes = size_t(encodedSize.width()) * size_t(encodedSize.height()) * 3 / 2;
     const qint64 totalAudioFrames = std::llround(duration * ExportAudioFormat::sampleRate);
+    const int progressInterval = std::max(job.frameRate / 10, 1);
 
-    D3D11ImagePipeline gpu;
-    SharedFrameRenderer renderer(gpu);
     EditorCanvasPlaybackTrackCache trackCache(job.project);
     const auto tracks = trackCache.tracks(job.project, projectDuration);
     QHash<QString, CursorAssetMetrics> metricsByAssetId;
@@ -337,148 +515,435 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         metricsByAssetId.insert(it.key(), it->metrics);
     const auto styleCursor = job.cursorSources.constFind(job.project.cursorStyle.assetId);
 
-    // Time-invariant resources live for the whole job.
-    std::optional<GpuImage> wallpaperImage;
-    if (job.wallpaperImage)
-        wallpaperImage = gpu.upload(*job.wallpaperImage);
-    QHash<QString, GpuImage> stickers;
-    for (auto it = job.stickerImages.cbegin(); it != job.stickerImages.cend(); ++it)
-        stickers.insert(it.key(), gpu.upload(*it));
-    QHash<QString, std::shared_ptr<VideoReader>> overlayVideoReaders;
-    QHash<QString, QTransform> overlayVideoTransforms;
-    QString cursorAssetId;
-    std::optional<GpuImage> cursorImage;
-    struct PreparedBackground {
-        FrameBackgroundScene scene;
-        GpuImage image;
+    struct DecodedFramePacket {
+        qint64 index = 0;
+        qint64 start100ns = 0;
+        qint64 duration100ns = 0;
+        QImage screenImage;
+        std::optional<QImage> cameraImage;
+        std::optional<QImage> wallpaperFrame;
+        QHash<QString, QImage> videoOverlays;
+        FrameRenderPlan plan;
     };
-    std::optional<PreparedBackground> prepared;
+    struct EncodedFramePacket {
+        qint64 index = 0;
+        qint64 start100ns = 0;
+        qint64 duration100ns = 0;
+        std::vector<uchar> nv12;
+    };
+    struct PipelineState {
+        std::mutex mutex;
+        std::condition_variable decodeCv;
+        std::condition_variable gpuCv;
+        std::condition_variable encodeCv;
+        std::deque<DecodedFramePacket> decodedQueue;
+        std::deque<EncodedFramePacket> encodedQueue;
+        std::vector<std::vector<uchar>> nv12Pool;
+        bool decodeDone = false;
+        bool gpuDone = false;
+        std::atomic_bool abortFlag{false};
+        std::exception_ptr firstError;
+    } state;
 
-    const int progressInterval = std::max(job.frameRate / 10, 1);
-    for (qint64 index = 0; index < totalFrames; ++index) {
-        checkStop();
-        const auto timestamp = *schedule->frame(index);
-        const double outputTime = double(timestamp.value) / timestamp.timescale;
-        const double target = offset + outputTime;
-        if (!screen->covers(target))
-            throw ExportError::failed("成片时间没有对应的主录屏片段");
-        auto screenImage = screen->frame(target);
-        if (!screenImage)
-            throw ExportError::failed("没有读到可渲染的视频帧");
-        std::optional<QImage> cameraImage = camera ? camera->frame(target) : std::nullopt;
-        if (cameraImage && job.cameraContentCrop)
-            // 与编辑预览一致：带黑边的摄像头素材按内容区裁剪。
-            cameraImage = cameraImage->copy(
-                CameraLetterboxAnalysis::pixelCropRect(cameraImage->size(), *job.cameraContentCrop)
-                    .toAlignedRect());
-        if (job.project.camera.beauty.isEnabled()) {
-            if (cameraImage)
-                cameraImage = applyCameraBeauty(*cameraImage, job.project.camera.beauty);
-            else if (job.project.capture.source == CaptureSource::cameraOnly)
-                screenImage = applyCameraBeauty(*screenImage, job.project.camera.beauty);
+    constexpr size_t maxDecodedQueue = 4;
+    constexpr size_t maxEncodedQueue = 6;
+
+    std::atomic_bool stalled = false;
+    std::optional<ExportActivityWatchdog> watchdog;
+    watchdog.emplace(
+        [&] {
+            stalled = true;
+            state.abortFlag.store(true);
+            state.decodeCv.notify_all();
+            state.gpuCv.notify_all();
+            state.encodeCv.notify_all();
+        },
+        watchdogTimeout);
+    const auto activity = [&] { watchdog->recordProgress(); };
+    const auto checkStop = [&] {
+        if (stalled.load())
+            throw ExportError::failed("媒体处理已超过 120 秒没有进展，导出已停止。请重试导出。");
+        if (callbacks.cancelled && callbacks.cancelled())
+            throw ExportError(ExportError::Kind::cancelled);
+    };
+    const auto failWith = [&](std::exception_ptr ep) {
+        {
+            std::lock_guard lock(state.mutex);
+            if (!state.firstError)
+                state.firstError = ep;
+            state.abortFlag.store(true);
         }
+        state.decodeCv.notify_all();
+        state.gpuCv.notify_all();
+        state.encodeCv.notify_all();
+    };
 
-        FrameSceneRequest request;
-        request.time = target;
-        request.canvasSize = QSizeF(job.canvasSize);
-        request.sourceAspectRatio = double(screenImage->width()) / std::max(screenImage->height(), 1);
-        if (cameraImage)
-            request.cameraSourceSize = QSizeF(cameraImage->size());
-        request.pointerTrack = &job.plan->pointer;
-        if (styleCursor != job.cursorSources.cend())
-            request.cursorMetrics = styleCursor->metrics;
-        request.cursorMetricsByAssetId = metricsByAssetId;
-        request.zoomTrack = &tracks->zoom;
-        request.screenMotionTrack = &tracks->screenMotion;
-        request.cameraMotionTrack = &tracks->cameraMotion;
-        request.stickerTrack = &tracks->stickers;
-        const auto plan = evaluateFrameRenderPlan(
-            job.project, request, projectDuration, job.frameRate,
-            job.plan->camera ? &*job.plan->camera : nullptr);
-
-        gpu.beginFrame();
-        SharedFrameRenderResources resources;
-        resources.screen =
-            gpu.uploadFrame(screenImage->convertToFormat(QImage::Format_ARGB32_Premultiplied));
-        if (cameraImage)
-            resources.camera = gpu.uploadFrame(*cameraImage);
-        if (wallpaperVideo) {
-            if (const auto frame = wallpaperVideo->frame(target))
-                resources.wallpaper = gpu.uploadFrame(*frame);
-            activity();
-        } else {
-            resources.wallpaper = wallpaperImage;
-        }
-        if (plan.scene.cursor) {
-            if (plan.scene.cursor->assetId != cursorAssetId) {
-                cursorAssetId = plan.scene.cursor->assetId;
-                const auto source = job.cursorSources.constFind(cursorAssetId);
-                cursorImage = source != job.cursorSources.cend()
-                                  ? std::optional(gpu.upload(source->image))
-                                  : std::nullopt;
+    // Stage 1: Dedicated decode & frame-plan producer thread.
+    std::thread decodeThread([&] {
+#ifdef Q_OS_WIN
+        ThreadApartment apartment;
+#endif
+        try {
+            std::unique_ptr<ExportCompositionVideoReader> screen, camera;
+            try {
+                screen = std::make_unique<ExportCompositionVideoReader>(
+                    job.sourcePath, job.composition->primaryVideo);
+            } catch (const std::exception &) {
+                throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                  ExportAssetRole::screenRecording, ExportMediaKind::video);
             }
-            resources.cursor = cursorImage;
-        }
-        resources.stickers = stickers;
-        for (const auto &vo : plan.scene.videoOverlays) {
-            const QString resolved =
-                ProjectMediaExchange::resolvePackageMediaPath(job.packagePath, vo.sourcePath);
-            auto reader = overlayVideoReaders.value(resolved);
-            if (!reader) {
+            screen->onRead = activity;
+            if (job.composition->camera && job.cameraPath) {
                 try {
-                    reader = std::make_shared<VideoReader>(resolved);
-                    overlayVideoReaders.insert(resolved, reader);
-                    overlayVideoTransforms.insert(resolved, preferredTransform(resolved));
-                } catch (...) {
-                    continue;
+                    camera = std::make_unique<ExportCompositionVideoReader>(
+                        *job.cameraPath, *job.composition->camera, true);
+                } catch (const std::exception &) {
+                    throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                      ExportAssetRole::cameraRecording, ExportMediaKind::video);
+                }
+                camera->onRead = activity;
+            }
+            std::optional<ExportLoopingWallpaperVideoReader> wallpaperVideo;
+            if (job.wallpaperVideoPath) {
+                try {
+                    wallpaperVideo.emplace(*job.wallpaperVideoPath);
+                } catch (const ExportError &) {
+                    throw;
+                } catch (const std::exception &) {
+                    throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                      ExportAssetRole::wallpaper, ExportMediaKind::video);
                 }
             }
-            const double end = std::max(reader->duration() - 1e-4, 0.0);
-            if (const auto decoded = reader->frameAt(std::clamp(vo.sourceTime, 0.0, end))) {
-                const QImage img = orientedImage(decoded->image, overlayVideoTransforms.value(resolved));
-                resources.videoOverlays.insert(
-                    vo.id, gpu.uploadFrame(img.convertToFormat(QImage::Format_ARGB32_Premultiplied)));
+            QHash<QString, std::shared_ptr<VideoReader>> overlayVideoReaders;
+            QHash<QString, QTransform> overlayVideoTransforms;
+
+            for (qint64 index = 0; index < totalFrames; ++index) {
+                if (state.abortFlag.load())
+                    return;
+                checkStop();
+                const auto timestamp = *schedule->frame(index);
+                const double outputTime = double(timestamp.value) / timestamp.timescale;
+                const double target = offset + outputTime;
+                if (!screen->covers(target))
+                    throw ExportError::failed("成片时间没有对应的主录屏片段");
+                auto screenImage = screen->frame(target);
+                if (!screenImage)
+                    throw ExportError::failed("没有读到可渲染的视频帧");
+                std::optional<QImage> cameraImage = camera ? camera->frame(target) : std::nullopt;
+                if (cameraImage && job.cameraContentCrop)
+                    // 与编辑预览一致：带黑边的摄像头素材按内容区裁剪。
+                    cameraImage = cameraImage->copy(
+                        CameraLetterboxAnalysis::pixelCropRect(cameraImage->size(),
+                                                               *job.cameraContentCrop)
+                            .toAlignedRect());
+                if (job.project.camera.beauty.isEnabled()) {
+                    if (cameraImage)
+                        cameraImage = applyCameraBeauty(*cameraImage, job.project.camera.beauty);
+                    else if (job.project.capture.source == CaptureSource::cameraOnly)
+                        screenImage = applyCameraBeauty(*screenImage, job.project.camera.beauty);
+                }
+
+                FrameSceneRequest request;
+                request.time = target;
+                request.canvasSize = QSizeF(job.canvasSize);
+                request.sourceAspectRatio =
+                    double(screenImage->width()) / std::max(screenImage->height(), 1);
+                if (cameraImage)
+                    request.cameraSourceSize = QSizeF(cameraImage->size());
+                request.pointerTrack = &job.plan->pointer;
+                if (styleCursor != job.cursorSources.cend())
+                    request.cursorMetrics = styleCursor->metrics;
+                request.cursorMetricsByAssetId = metricsByAssetId;
+                request.zoomTrack = &tracks->zoom;
+                request.screenMotionTrack = &tracks->screenMotion;
+                request.cameraMotionTrack = &tracks->cameraMotion;
+                request.stickerTrack = &tracks->stickers;
+
+                DecodedFramePacket pkt;
+                pkt.index = index;
+                pkt.start100ns = hundredNanoseconds(outputTime);
+                const qint64 end100ns = hundredNanoseconds(
+                    double(timestamp.value + 90000 / job.frameRate) / timestamp.timescale);
+                pkt.duration100ns = std::max<qint64>(end100ns - pkt.start100ns, 1);
+                pkt.plan = evaluateFrameRenderPlan(
+                    job.project, request, projectDuration, job.frameRate,
+                    job.plan->camera ? &*job.plan->camera : nullptr);
+                pkt.screenImage = std::move(*screenImage);
+                pkt.cameraImage = std::move(cameraImage);
+
+                if (wallpaperVideo) {
+                    pkt.wallpaperFrame = wallpaperVideo->frame(target);
+                    activity();
+                }
+                for (const auto &vo : pkt.plan.scene.videoOverlays) {
+                    const QString resolved = ProjectMediaExchange::resolvePackageMediaPath(
+                        job.packagePath, vo.sourcePath);
+                    auto reader = overlayVideoReaders.value(resolved);
+                    if (!reader) {
+                        try {
+                            reader = std::make_shared<VideoReader>(resolved);
+                            overlayVideoReaders.insert(resolved, reader);
+                            overlayVideoTransforms.insert(resolved, preferredTransform(resolved));
+                        } catch (...) {
+                            continue;
+                        }
+                    }
+                    const double end = std::max(reader->duration() - 1e-4, 0.0);
+                    if (const auto decoded =
+                            reader->frameAt(std::clamp(vo.sourceTime, 0.0, end))) {
+                        pkt.videoOverlays.insert(
+                            vo.id,
+                            orientedImage(decoded->image, overlayVideoTransforms.value(resolved)));
+                    }
+                }
+
+                std::unique_lock lock(state.mutex);
+                while (state.decodedQueue.size() >= maxDecodedQueue && !state.abortFlag.load()) {
+                    state.decodeCv.wait_for(lock, std::chrono::milliseconds(50));
+                    if (!state.abortFlag.load() &&
+                        (stalled.load() || (callbacks.cancelled && callbacks.cancelled()))) {
+                        lock.unlock();
+                        checkStop();
+                    }
+                }
+                if (state.abortFlag.load())
+                    return;
+                state.decodedQueue.push_back(std::move(pkt));
+                lock.unlock();
+                state.gpuCv.notify_one();
             }
-        }
-        // The same transform/blur graph is not lowered again for every frame
-        // of a time-invariant background.
-        const auto &background = plan.scene.background;
-        if (background.source.kind != BackgroundSource::Kind::dynamicFlow &&
-            !background.source.isVideo()) {
-            if (!prepared || !(prepared->scene == background)) {
-                const auto lowered = renderer.backgroundImage(
-                    background, SharedFrameRenderer::canvasPixels(plan.scene.canvasSize),
-                    resources.wallpaper ? &*resources.wallpaper : nullptr, plan.scene.time);
-                prepared = PreparedBackground{background, gpu.persistentCopy(lowered)};
+            {
+                std::lock_guard lock(state.mutex);
+                state.decodeDone = true;
             }
-            resources.preparedBackground = prepared->image;
+            state.gpuCv.notify_all();
+        } catch (...) {
+            failWith(std::current_exception());
         }
-        QImage composed;
+    });
+
+    // Stage 3: Dedicated MF H.264/HEVC encoder & audio mix consumer thread.
+    std::thread encodeThread([&] {
+#ifdef Q_OS_WIN
+        ThreadApartment apartment;
+#endif
         try {
-            composed = gpu.readback(renderer.composite(plan, resources));
-        } catch (const std::exception &error) {
-            throw ExportError::failed(QString("无法合成输出帧：%1").arg(QString::fromUtf8(error.what())));
+            auto mixer = makeAudioMix(job);
+            const auto codec = job.project.exportSettings.resolvedVideoCodec();
+            const auto quality = job.project.exportSettings.resolvedQuality();
+            ExportMediaWriter writer(
+                job.outputPath,
+                ExportVideoFormat{job.canvasSize, job.frameRate,
+                                  exportDeliveryVideoBitrate(width, height, job.frameRate, codec,
+                                                             quality),
+                                  codec},
+                mixer ? std::optional(ExportAudioFormat{}) : std::nullopt);
+            std::optional<AudioCursor> audio;
+            if (mixer)
+                audio.emplace(AudioCursor{*mixer, writer});
+
+            for (;;) {
+                EncodedFramePacket pkt;
+                {
+                    std::unique_lock lock(state.mutex);
+                    while (state.encodedQueue.empty() && !state.gpuDone &&
+                           !state.abortFlag.load()) {
+                        state.encodeCv.wait_for(lock, std::chrono::milliseconds(50));
+                        if (!state.abortFlag.load() &&
+                            (stalled.load() || (callbacks.cancelled && callbacks.cancelled()))) {
+                            lock.unlock();
+                            checkStop();
+                        }
+                    }
+                    if (state.abortFlag.load())
+                        return;
+                    if (state.encodedQueue.empty() && state.gpuDone)
+                        break;
+                    pkt = std::move(state.encodedQueue.front());
+                    state.encodedQueue.pop_front();
+                }
+                state.gpuCv.notify_one();
+
+                checkStop();
+                writer.appendNv12(pkt.nv12.data(), pkt.start100ns, pkt.duration100ns);
+                {
+                    std::lock_guard lock(state.mutex);
+                    state.nv12Pool.push_back(std::move(pkt.nv12));
+                }
+                activity();
+                const qint64 end100ns = pkt.start100ns + pkt.duration100ns;
+                if (audio)
+                    audio->advance(std::min(totalAudioFrames,
+                                            std::llround(end100ns / 1e7 *
+                                                         ExportAudioFormat::sampleRate) +
+                                                ExportAudioFormat::sampleRate / 2),
+                                   activity);
+                const qint64 done = pkt.index + 1;
+                if (callbacks.progress && (done == totalFrames || done % progressInterval == 0))
+                    callbacks.progress(double(done) / double(totalFrames));
+            }
+            checkStop();
+            if (audio)
+                audio->advance(totalAudioFrames, activity);
+            if (callbacks.stage)
+                callbacks.stage(ExportStage::finishing);
+            writer.finish();
+        } catch (...) {
+            failWith(std::current_exception());
         }
-        const qint64 start = hundredNanoseconds(outputTime);
-        const qint64 end = hundredNanoseconds(double(timestamp.value + 90000 / job.frameRate) /
-                                              timestamp.timescale);
-        writer.appendVideo(composed, start, end - start);
-        activity();
-        if (audio)
-            audio->advance(std::min(totalAudioFrames,
-                                    std::llround(end / 1e7 * ExportAudioFormat::sampleRate) +
-                                        ExportAudioFormat::sampleRate / 2),
-                           activity);
-        const qint64 done = index + 1;
-        if (callbacks.progress && (done == totalFrames || done % progressInterval == 0))
-            callbacks.progress(double(done) / double(totalFrames));
+    });
+
+    // Always abort & join worker threads on any early exit or exception.
+    struct ScopeCleanup {
+        PipelineState &state;
+        std::thread &decodeThread;
+        std::thread &encodeThread;
+        ~ScopeCleanup() {
+            state.abortFlag.store(true);
+            state.decodeCv.notify_all();
+            state.gpuCv.notify_all();
+            state.encodeCv.notify_all();
+            if (decodeThread.joinable())
+                decodeThread.join();
+            if (encodeThread.joinable())
+                encodeThread.join();
+        }
+    } cleanup{state, decodeThread, encodeThread};
+
+    // Stage 2: GPU composite + HLSL NV12 conversion & readback on this worker thread.
+    try {
+        D3D11ImagePipeline gpu;
+        SharedFrameRenderer renderer(gpu);
+
+        std::optional<GpuImage> wallpaperImage;
+        if (job.wallpaperImage)
+            wallpaperImage = gpu.upload(*job.wallpaperImage);
+        QHash<QString, GpuImage> stickers;
+        for (auto it = job.stickerImages.cbegin(); it != job.stickerImages.cend(); ++it)
+            stickers.insert(it.key(), gpu.upload(*it));
+        QString cursorAssetId;
+        std::optional<GpuImage> cursorImage;
+        struct PreparedBackground {
+            FrameBackgroundScene scene;
+            GpuImage image;
+        };
+        std::optional<PreparedBackground> prepared;
+
+        for (;;) {
+            DecodedFramePacket pkt;
+            {
+                std::unique_lock lock(state.mutex);
+                while (state.decodedQueue.empty() && !state.decodeDone &&
+                       !state.abortFlag.load()) {
+                    state.gpuCv.wait_for(lock, std::chrono::milliseconds(50));
+                    if (!state.abortFlag.load() &&
+                        (stalled.load() || (callbacks.cancelled && callbacks.cancelled()))) {
+                        lock.unlock();
+                        checkStop();
+                    }
+                }
+                if (state.abortFlag.load())
+                    break;
+                if (state.decodedQueue.empty() && state.decodeDone)
+                    break;
+                pkt = std::move(state.decodedQueue.front());
+                state.decodedQueue.pop_front();
+            }
+            state.decodeCv.notify_one();
+
+            checkStop();
+            gpu.beginFrame();
+            SharedFrameRenderResources resources;
+            // Zero-copy direct BGRA/RGBA upload (no CPU convertToFormat).
+            resources.screen = gpu.uploadFrame(pkt.screenImage);
+            if (pkt.cameraImage)
+                resources.camera = gpu.uploadFrame(*pkt.cameraImage);
+            if (job.wallpaperVideoPath) {
+                if (pkt.wallpaperFrame)
+                    resources.wallpaper = gpu.uploadFrame(*pkt.wallpaperFrame);
+            } else {
+                resources.wallpaper = wallpaperImage;
+            }
+            if (pkt.plan.scene.cursor) {
+                if (pkt.plan.scene.cursor->assetId != cursorAssetId) {
+                    cursorAssetId = pkt.plan.scene.cursor->assetId;
+                    const auto source = job.cursorSources.constFind(cursorAssetId);
+                    cursorImage = source != job.cursorSources.cend()
+                                      ? std::optional(gpu.upload(source->image))
+                                      : std::nullopt;
+                }
+                resources.cursor = cursorImage;
+            }
+            resources.stickers = stickers;
+            for (auto it = pkt.videoOverlays.cbegin(); it != pkt.videoOverlays.cend(); ++it)
+                resources.videoOverlays.insert(it.key(), gpu.uploadFrame(it.value()));
+
+            const auto &background = pkt.plan.scene.background;
+            if (background.source.kind != BackgroundSource::Kind::dynamicFlow &&
+                !background.source.isVideo()) {
+                if (!prepared || !(prepared->scene == background)) {
+                    const auto lowered = renderer.backgroundImage(
+                        background, SharedFrameRenderer::canvasPixels(pkt.plan.scene.canvasSize),
+                        resources.wallpaper ? &*resources.wallpaper : nullptr, pkt.plan.scene.time);
+                    prepared = PreparedBackground{background, gpu.persistentCopy(lowered)};
+                }
+                resources.preparedBackground = prepared->image;
+            }
+
+            std::vector<uchar> nv12Buf;
+            {
+                std::lock_guard lock(state.mutex);
+                if (!state.nv12Pool.empty()) {
+                    nv12Buf = std::move(state.nv12Pool.back());
+                    state.nv12Pool.pop_back();
+                }
+            }
+            if (nv12Buf.size() != nv12Bytes)
+                nv12Buf.resize(nv12Bytes);
+
+            try {
+                const auto composed = renderer.composite(pkt.plan, resources);
+                gpu.readbackNv12(composed, encodedSize, nv12Buf.data());
+            } catch (const std::exception &error) {
+                throw ExportError::failed(
+                    QString("无法合成输出帧：%1").arg(QString::fromUtf8(error.what())));
+            }
+            activity();
+
+            {
+                std::unique_lock lock(state.mutex);
+                while (state.encodedQueue.size() >= maxEncodedQueue && !state.abortFlag.load()) {
+                    state.gpuCv.wait_for(lock, std::chrono::milliseconds(50));
+                    if (!state.abortFlag.load() &&
+                        (stalled.load() || (callbacks.cancelled && callbacks.cancelled()))) {
+                        lock.unlock();
+                        checkStop();
+                    }
+                }
+                if (state.abortFlag.load())
+                    break;
+                state.encodedQueue.push_back(
+                    {pkt.index, pkt.start100ns, pkt.duration100ns, std::move(nv12Buf)});
+            }
+            state.encodeCv.notify_one();
+        }
+        {
+            std::lock_guard lock(state.mutex);
+            state.gpuDone = true;
+        }
+        state.encodeCv.notify_all();
+    } catch (...) {
+        failWith(std::current_exception());
     }
+
+    // Join both threads cleanly before finalizing or rethrowing.
+    if (decodeThread.joinable())
+        decodeThread.join();
+    if (encodeThread.joinable())
+        encodeThread.join();
+    if (state.firstError)
+        std::rethrow_exception(state.firstError);
     checkStop();
-    if (audio)
-        audio->advance(totalAudioFrames, activity);
-    if (callbacks.stage)
-        callbacks.stage(ExportStage::finishing);
-    writer.finish();
     optimizeForNetworkUse(job.outputPath);
     watchdog.reset();
 }
