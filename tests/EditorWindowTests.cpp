@@ -29,6 +29,7 @@
 #include <QSignalSpy>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QtTest>
 #include <cmath>
 using namespace dogsc;
@@ -126,6 +127,10 @@ QString createTestProjectPackage(const QString &parentDir, const QString &title,
 class EditorWindowTests : public QObject {
     Q_OBJECT
   private slots:
+    void cleanup() {
+        // Ensure background waveform/media tasks finish before the next test slot starts.
+        QThreadPool::globalInstance()->waitForDone();
+    }
     void inspectorRoutingFollowsSelectionAndPreservesOpening() {
         using K = EditorSelection::Kind;
         QCOMPARE(EditorInspectorRouting::tabForSelection(std::nullopt), EditorInspectorTab::frame);

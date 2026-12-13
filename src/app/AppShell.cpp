@@ -16,8 +16,30 @@
 #include <QScreen>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <objbase.h>
+#endif
 namespace dogsc {
 namespace {
+#ifdef Q_OS_WIN
+void pinProcessMtaForWinRt() {
+    // Qt 6's QLocale::system().uiLanguages() uses C++/WinRT
+    // GlobalizationPreferences::Languages(), which only calls
+    // CoIncrementMTAUsage when RoGetActivationFactory returns
+    // CO_E_NOTINITIALIZED. If a background worker holds an MTA via
+    // CoInitializeEx(COINIT_MULTITHREADED) during the first query, WinRT
+    // caches the factory pointer without pinning the MTA; once that worker
+    // calls CoUninitialize(), COM tears down the MTA and invalidates the
+    // cached factory, causing a 0xc0000005 crash on later calls (notably
+    // under QT_QPA_PLATFORM=offscreen).
+    static const bool pinned = [] {
+        CO_MTA_USAGE_COOKIE cookie = nullptr;
+        return SUCCEEDED(CoIncrementMTAUsage(&cookie));
+    }();
+    (void)pinned;
+}
+#endif
 class AppIconProvider : public QQuickImageProvider {
   public:
     AppIconProvider() : QQuickImageProvider(QQuickImageProvider::Image) {}
@@ -75,6 +97,9 @@ AppShell::AppShell(QSettings *settings, QObject *parent) : QObject(parent) {
         settings = m_ownedSettings.get();
     }
     m_preferences = std::make_unique<AppPreferences>(settings);
+#ifdef Q_OS_WIN
+    pinProcessMtaForWinRt();
+#endif
     m_language = std::make_unique<AppLanguageSettings>(m_preferences.get(), QLocale::system().uiLanguages());
     QCoreApplication::installTranslator(m_language->localization());
     m_theme = std::make_unique<AppTheme>(m_preferences.get());

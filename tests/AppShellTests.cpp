@@ -14,6 +14,18 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <future>
+#include <thread>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>
+#endif
 using namespace dogsc;
 namespace {
 // Repeater delegates are visual children, so search the item tree.
@@ -37,6 +49,36 @@ class AppShellTests : public QObject {
     }
 
   private slots:
+    void systemLocaleSurvivesWorkerMtaTeardown() {
+#ifdef Q_OS_WIN
+        // Regression test: constructing AppShell on an offscreen main thread while a
+        // background worker owns the only COM MTA, then tearing down that worker's MTA,
+        // must not leave Qt's WinRT GlobalizationPreferences factory cache dangling.
+        std::promise<void> entered, release;
+        auto enteredFuture = entered.get_future();
+        auto releaseFuture = release.get_future();
+        std::thread worker([&] {
+            const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            entered.set_value();
+            releaseFuture.wait();
+            if (SUCCEEDED(hr))
+                CoUninitialize();
+        });
+        enteredFuture.wait();
+        {
+            auto store = settingsStore("mta-first");
+            AppShell first(store.get());
+            QVERIFY(!first.language()->language().isEmpty());
+        }
+        release.set_value();
+        worker.join();
+        {
+            auto store = settingsStore("mta-second");
+            AppShell second(store.get());
+            QVERIFY(!second.language()->language().isEmpty());
+        }
+#endif
+    }
     void stringsTablesParseLikeFoundation() {
         const auto table = parseStringsTable(QStringLiteral(
             "/* block */\n\"a\" = \"A\";\n// line\n\"say \\\"hi\\\"\" = \"x\\ny\\\\z\";\n"
