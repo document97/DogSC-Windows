@@ -35,6 +35,12 @@ class VideoReader {
     // The next frame in presentation order after the last returned one;
     // nothing at the end of the stream.
     std::optional<DecodedVideoFrame> nextFrame();
+    // Timestamp (100 ns) of the already-buffered next sample without CPU pixel readback.
+    std::optional<qint64> peekNextPresentationTime100ns() const;
+    // Advances past the next sample without performing a GPU->CPU pixel readback.
+    bool skipNextFrame();
+    // True when backed by a D3D11 DXVA hardware decoder device manager.
+    bool usesHardwareDecode() const;
 
   private:
     struct State;

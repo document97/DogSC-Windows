@@ -260,9 +260,8 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
     SharedFrameRenderResources upload(const PreviewRenderJob &job) {
         const auto &in = job.resources;
         SharedFrameRenderResources resources;
-        const QImage screen = in.screen.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        resources.screen = in.screenIsClear ? m_gpu->transparentFrame(screen.size())
-                                            : m_gpu->uploadFrame(screen);
+        resources.screen = in.screenIsClear ? m_gpu->transparentFrame(in.screen.size())
+                                            : m_gpu->uploadFrame(in.screen);
         if (in.camera) {
             QImage camera = *in.camera;
             if (in.cameraContentCrop)
@@ -292,9 +291,7 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
             it = used.contains(it.key()) ? std::next(it) : m_stickers.erase(it);
         for (auto it = in.videoOverlays.cbegin(); it != in.videoOverlays.cend(); ++it) {
             if (!it->isNull())
-                resources.videoOverlays.insert(
-                    it.key(),
-                    m_gpu->uploadFrame(it->convertToFormat(QImage::Format_ARGB32_Premultiplied)));
+                resources.videoOverlays.insert(it.key(), m_gpu->uploadFrame(*it));
         }
         // Keep the time-invariant background as one stable texture: the same
         // transform/blur graph is not lowered again on every tick.

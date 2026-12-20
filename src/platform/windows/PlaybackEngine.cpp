@@ -375,8 +375,8 @@ class VideoStream {
         double time = 0, tolerance = 0;
         Landed landed;
     };
-    static constexpr double horizon = 0.12;
-    static constexpr size_t queueLimit = 4;
+    static constexpr double horizon = 0.18;
+    static constexpr size_t queueLimit = 8;
 
     bool needsMore() const {
         return m_playing && !m_exhausted && m_frames.size() < queueLimit &&
@@ -471,6 +471,25 @@ class VideoStream {
                 }
             }
             switchReaderForSegment(m_segment);
+            const auto &segment = segments[m_segment];
+            // For high-FPS recordings (90/120/165 fps) played in 60 Hz preview, skip
+            // GPU->CPU pixel readback for intermediate frames already behind the clock.
+            for (int skipped = 0; skipped < 8; ++skipped) {
+                const auto peekPts = m_reader->peekNextPresentationTime100ns();
+                if (!peekPts)
+                    break;
+                const double peekFileTime = *peekPts / 1e7;
+                if (peekFileTime >= segment.sourceStart + segment.sourceDuration - 1e-6)
+                    break;
+                const double peekOutputTime =
+                    segment.outputStart +
+                    (peekFileTime - segment.sourceStart) / segment.sourceTimeScale;
+                const double now = m_clock();
+                if (peekOutputTime >= now - 0.02 || peekOutputTime < now - 0.5)
+                    break;
+                if (!m_reader->skipNextFrame())
+                    break;
+            }
             const auto next = m_reader->nextFrame();
             if (!next) {
                 if (++m_segment >= segments.size()) {
@@ -483,7 +502,6 @@ class VideoStream {
                     push(*frame, following.outputStart);
                 return;
             }
-            const auto &segment = segments[m_segment];
             const double fileTime = next->presentationTime100ns / 1e7;
             if (fileTime >= segment.sourceStart + segment.sourceDuration - 1e-6) {
                 // The insert ended; continue with the next one.
