@@ -83,10 +83,17 @@ class OutputFrameSchedule {
     qint64 count() const {
         return m_count;
     }
+    int timescale() const {
+        return m_timescale;
+    }
+    qint64 frameTicks() const {
+        return m_ticks;
+    }
     std::optional<FrameTimestamp> frame(qint64 index) const;
 
   private:
     qint64 m_count = 0, m_ticks = 0;
+    int m_timescale = 90000;
 };
 struct SyncAnchor {
     bool operator==(const SyncAnchor &) const = default;

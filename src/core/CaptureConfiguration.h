@@ -11,6 +11,13 @@ inline bool capturesDesktop(CaptureSource source) {
 enum class SystemAudioScope { all, selectedApplication, excludeApplication };
 enum class CaptureCodec { hevc, h264, proRes422 };
 enum class CaptureResolutionLimit { native, uhd, fullHD };
+inline constexpr int supportedFrameRates[] = {24, 30, 45, 60, 90, 120, 165};
+inline bool isSupportedFrameRate(int fps) {
+    for (int candidate : supportedFrameRates)
+        if (fps == candidate)
+            return true;
+    return false;
+}
 struct NormalizedRect {
     bool operator==(const NormalizedRect &) const = default;
     double x = 0, y = 0, width = 1, height = 1;

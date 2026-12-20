@@ -32,7 +32,7 @@ int fps(const QJsonObject &o, const QString &key, int fallback) {
     if (!present(o, key))
         return fallback;
     const int value = integer(o, key);
-    if (value != 30 && value != 60 && value != 90 && value != 120)
+    if (!isSupportedFrameRate(value))
         fail(key);
     return value;
 }

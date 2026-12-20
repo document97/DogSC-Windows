@@ -6,6 +6,9 @@
 #include <QRegularExpression>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <d3d11_4.h>
 #include <dxgi.h>
 #include <windows.graphics.capture.interop.h>
@@ -82,10 +85,58 @@ struct WindowsScreenRecorder::Run {
     QElapsedTimer maskRefreshTimer;
     QRect lastMaskSource;
     QVector<QRect> cachedMaskRects;
-    std::vector<com_ptr<ID3D11Texture2D>> ring = std::vector<com_ptr<ID3D11Texture2D>>(12);
-    size_t ringIndex = 0;
+    struct TexturePool {
+        std::mutex mutex;
+        std::vector<com_ptr<ID3D11Texture2D>> freeList;
+        UINT width = 0, height = 0;
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+        com_ptr<ID3D11Texture2D> acquire(ID3D11Device *dev, const D3D11_TEXTURE2D_DESC &srcDesc,
+                                         UINT w, UINT h) {
+            std::lock_guard lock(mutex);
+            if (width != w || height != h || format != srcDesc.Format) {
+                freeList.clear();
+                width = w;
+                height = h;
+                format = srcDesc.Format;
+            }
+            if (!freeList.empty()) {
+                auto tex = std::move(freeList.back());
+                freeList.pop_back();
+                return tex;
+            }
+            D3D11_TEXTURE2D_DESC copy = srcDesc;
+            copy.Width = w;
+            copy.Height = h;
+            copy.MipLevels = copy.ArraySize = 1;
+            copy.Usage = D3D11_USAGE_DEFAULT;
+            copy.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+            copy.CPUAccessFlags = copy.MiscFlags = 0;
+            com_ptr<ID3D11Texture2D> tex;
+            winrt::check_hresult(dev->CreateTexture2D(&copy, nullptr, tex.put()));
+            return tex;
+        }
+        void release(com_ptr<ID3D11Texture2D> tex) {
+            if (!tex) return;
+            D3D11_TEXTURE2D_DESC d{};
+            tex->GetDesc(&d);
+            std::lock_guard lock(mutex);
+            if (d.Width == width && d.Height == height && d.Format == format && freeList.size() < 24)
+                freeList.push_back(std::move(tex));
+        }
+    };
+    int targetFrameRate = 60;
+    bool hasNextTargetTime = false;
+    double nextTargetHostTime = 0;
+    std::shared_ptr<TexturePool> texturePool = std::make_shared<TexturePool>();
+    std::shared_ptr<D3D11CaptureFrame> lastFrame;
+    double lastFrameHostTime = 0;
+    std::chrono::steady_clock::time_point lastFrameSteady{};
     std::mutex receiveMutex;
+    std::mutex keepaliveMutex;
+    std::condition_variable keepaliveCv;
+    std::thread keepaliveThread;
     std::atomic<bool> stopping = false;
+    std::atomic<bool> paused = false;
     std::unique_ptr<CaptureOutput> output;
     std::unique_ptr<SystemAudioCapture> audio;
 
@@ -161,14 +212,69 @@ struct WindowsScreenRecorder::Run {
         }
     }
 
+    void startKeepalive() {
+        keepaliveThread = std::thread([this] {
+            for (;;) {
+                {
+                    std::unique_lock lock(keepaliveMutex);
+                    keepaliveCv.wait_for(lock, std::chrono::milliseconds(250),
+                                         [this] { return stopping.load(); });
+                    if (stopping.load()) return;
+                }
+                std::lock_guard lock(receiveMutex);
+                if (stopping.load() || paused.load() || !lastFrame || !output) continue;
+                const auto now = std::chrono::steady_clock::now();
+                const double sinceLast =
+                    std::chrono::duration<double>(now - lastFrameSteady).count();
+                if (sinceLast < 0.5) continue;
+                // Keep 10 ms margin behind live QPC so an arriving real WGC frame is never earlier.
+                const double keepTime = lastFrameHostTime + sinceLast - 0.01;
+                if (keepTime <= lastFrameHostTime) continue;
+                lastFrameHostTime = keepTime;
+                lastFrameSteady = now - std::chrono::milliseconds(10);
+                output->submitVideo({keepTime, true, lastFrame});
+            }
+        });
+    }
+
     void receive() {
         std::lock_guard lock(receiveMutex);
         if (stopping) return;
         try {
             auto frame = pool.TryGetNextFrame();
             if (!frame) return;
+            // Drain queued WGC frames so high-refresh displays never build up capture latency.
+            while (auto newer = pool.TryGetNextFrame()) {
+                frame.Close();
+                frame = std::move(newer);
+            }
             const auto content = frame.ContentSize();
             const double hostTime = double(frame.SystemRelativeTime().count()) / 1e7;
+            const bool needRecreate =
+                content.Width > 0 && content.Height > 0 &&
+                (content.Width != poolSize.Width || content.Height != poolSize.Height);
+            // Phase-locked target FPS pacer: avoids redundant GPU copy/encode when monitor Hz
+            // exceeds target FPS (e.g. 120/165 Hz monitor recording at 24/30/45/60/90 fps).
+            const double interval = 1.0 / double(std::max(targetFrameRate, 1));
+            const double tolerance = std::min(interval * 0.35, 0.004);
+            if (hasNextTargetTime) {
+                if (hostTime + tolerance < nextTargetHostTime) {
+                    frame.Close();
+                    if (needRecreate) {
+                        poolSize = content;
+                        pool.Recreate(runtimeDevice,
+                                      wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, poolSize);
+                    }
+                    return;
+                }
+                if (hostTime - nextTargetHostTime > interval * 1.5)
+                    nextTargetHostTime = hostTime + interval;
+                else
+                    nextTargetHostTime += interval;
+            } else {
+                hasNextTargetTime = true;
+                nextTargetHostTime = hostTime + interval;
+            }
             auto access = frame.Surface().as<
                 ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
             com_ptr<ID3D11Texture2D> surface;
@@ -182,35 +288,31 @@ struct WindowsScreenRecorder::Run {
             source.setWidth(source.width() & ~1);
             source.setHeight(source.height() & ~1);
             if (source.width() >= 2 && source.height() >= 2) {
-                auto &target = ring[ringIndex++ % ring.size()];
-                D3D11_TEXTURE2D_DESC current{};
-                if (target) target->GetDesc(&current);
-                if (!target || int(current.Width) != source.width() ||
-                    int(current.Height) != source.height()) {
-                    D3D11_TEXTURE2D_DESC copy = desc;
-                    copy.Width = UINT(source.width());
-                    copy.Height = UINT(source.height());
-                    copy.MipLevels = copy.ArraySize = 1;
-                    copy.Usage = D3D11_USAGE_DEFAULT;
-                    copy.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-                    copy.CPUAccessFlags = copy.MiscFlags = 0;
-                    target = nullptr;
-                    winrt::check_hresult(device->CreateTexture2D(&copy, nullptr, target.put()));
-                }
+                auto target = texturePool->acquire(device.get(), desc, UINT(source.width()),
+                                                   UINT(source.height()));
                 const D3D11_BOX box{UINT(source.left()), UINT(source.top()), 0,
                                     UINT(source.left() + source.width()),
                                     UINT(source.top() + source.height()), 1};
                 context->CopySubresourceRegion(target.get(), 0, 0, 0, 0, surface.get(), 0, &box);
                 applySurfaceMask(target.get(), source);
-                auto payload = std::make_shared<D3D11CaptureFrame>();
-                payload->texture = target;
-                output->submitVideo({hostTime, true, payload});
+                std::weak_ptr<TexturePool> weakPool = texturePool;
+                auto payload = std::shared_ptr<D3D11CaptureFrame>(
+                    new D3D11CaptureFrame{std::move(target)},
+                    [weakPool](D3D11CaptureFrame *f) {
+                        if (f) {
+                            if (auto p = weakPool.lock()) p->release(std::move(f->texture));
+                            delete f;
+                        }
+                    });
+                lastFrame = payload;
+                lastFrameHostTime = hostTime;
+                lastFrameSteady = std::chrono::steady_clock::now();
+                output->submitVideo({hostTime, true, std::move(payload)});
             }
             frame.Close();
-            if (content.Width > 0 && content.Height > 0 &&
-                (content.Width != poolSize.Width || content.Height != poolSize.Height)) {
+            if (needRecreate) {
                 poolSize = content;
-                pool.Recreate(runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+                pool.Recreate(runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4,
                               poolSize);
             }
         } catch (const winrt::hresult_error &) {
@@ -220,8 +322,25 @@ struct WindowsScreenRecorder::Run {
     void shutdownCapture() {
         {
             std::lock_guard lock(receiveMutex);
-            stopping = true;
+            if (!stopping) {
+                // Close out a static tail so video duration matches wall/audio stop time.
+                if (!paused.load() && lastFrame && output) {
+                    const double sinceLast =
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                      lastFrameSteady)
+                            .count();
+                    if (sinceLast >= 0.05)
+                        output->submitVideo({lastFrameHostTime + sinceLast, true, lastFrame});
+                }
+                stopping = true;
+                lastFrame.reset();
+            }
         }
+        {
+            std::lock_guard lock(keepaliveMutex);
+        }
+        keepaliveCv.notify_all();
+        if (keepaliveThread.joinable()) keepaliveThread.join();
         if (item && closedToken) item.Closed(closedToken);
         if (session) session.Close();
         if (pool) pool.Close();
@@ -370,9 +489,10 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
             std::move(sink), configuration.captureFrameRate, token,
             [terminal](const CaptureOutputTerminalEvent &event) { terminal(event.message); });
 
+        run->targetFrameRate = std::max(configuration.captureFrameRate, 1);
         run->poolSize = run->item.Size();
         run->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            run->runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, run->poolSize);
+            run->runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, run->poolSize);
         std::weak_ptr<Run> weak = run;
         run->pool.FrameArrived([weak](auto &&, auto &&) {
             if (auto strong = weak.lock()) strong->receive();
@@ -405,6 +525,7 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
             }
         }
         run->session.StartCapture();
+        run->startKeepalive();
         const double firstWall = run->output->waitForFirstFrame();
         {
             QMutexLocker lock(&m_mutex);
@@ -442,6 +563,11 @@ void WindowsScreenRecorder::setPaused(const QUuid &runId, bool paused) {
         QMutexLocker lock(&m_mutex);
         if (m_safety.activeRunId() != runId || !m_run) throw ScreenRecorderError(K::runNotActive);
         run = m_run;
+    }
+    {
+        std::lock_guard lock(run->receiveMutex);
+        run->paused.store(paused, std::memory_order_relaxed);
+        if (!paused) run->lastFrameSteady = std::chrono::steady_clock::now();
     }
     run->output->setPaused(paused);
 }

@@ -81,6 +81,49 @@ class CaptureSinkTests : public QObject {
             QFAIL(e.what());
         }
     }
+    // Sparse VFR frames over 5s must keep exact real-world PTS in both HEVC and H.264
+    // (no burst speedup followed by multi-second freeze before the next keyframe).
+    void sparseVfrCapturePreservesPresentationTimestampsForHevcAndH264() {
+        if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST"))
+            QSKIP("No hardware video encoder on headless CI; local capture verification required");
+        const auto device = makeDevice();
+        if (!device) QSKIP("no hardware D3D11 device");
+        const float red[4] = {1, 0, 0, 1}, green[4] = {0, 1, 0, 1}, blue[4] = {0, 0, 1, 1};
+        const auto fRed = solidFrame(device.get(), {640, 360}, red);
+        const auto fGreen = solidFrame(device.get(), {640, 360}, green);
+        const auto fBlue = solidFrame(device.get(), {640, 360}, blue);
+        for (const CaptureCodec codec : {CaptureCodec::hevc, CaptureCodec::h264}) {
+            QTemporaryDir dir;
+            const QString path = dir.filePath(codec == CaptureCodec::hevc ? "vfr-hevc.mp4" : "vfr-h264.mp4");
+            CaptureOutput output(
+                makeMediaFoundationCaptureSink({path, device, {640, 360}, 60, codec, std::nullopt}),
+                60, {}, {});
+            const double times[] = {0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0};
+            for (int i = 0; i < 11; ++i) {
+                output.submitVideo({100.0 + times[i], true, i < 4 ? fRed : (i < 8 ? fGreen : fBlue)});
+                output.drain();
+            }
+            const auto measurement = output.finish();
+            QVERIFY(measurement);
+            QCOMPARE(measurement->deliveredFrames, 11);
+            VideoReader reader(path);
+            QVERIFY2(reader.duration() >= 4.95 && reader.duration() <= 5.2,
+                     qPrintable(QString::number(reader.duration())));
+            const auto atRed = reader.frameAt(0.2);
+            const auto atGreen = reader.frameAt(2.2);
+            const auto atBlue = reader.frameAt(4.2);
+            QVERIFY(atRed && atGreen && atBlue);
+            const QColor cRed = atRed->image.pixelColor(320, 180);
+            const QColor cGreen = atGreen->image.pixelColor(320, 180);
+            const QColor cBlue = atBlue->image.pixelColor(320, 180);
+            QVERIFY2(cRed.red() > 200 && cRed.green() < 60 && cRed.blue() < 60,
+                     qPrintable(QStringLiteral("red@0.2s: %1").arg(cRed.name())));
+            QVERIFY2(cGreen.green() > 200 && cGreen.red() < 60 && cGreen.blue() < 60,
+                     qPrintable(QStringLiteral("green@2.2s: %1").arg(cGreen.name())));
+            QVERIFY2(cBlue.blue() > 200 && cBlue.red() < 60 && cBlue.green() < 60,
+                     qPrintable(QStringLiteral("blue@4.2s: %1").arg(cBlue.name())));
+        }
+    }
   private:
     void record(CaptureCodec codec) {
         const auto device = makeDevice();

@@ -3,7 +3,9 @@
 #include "core/Primitives.h"
 #include <QDebug>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <vector>
 #include <objbase.h>
 #include <codecapi.h>
@@ -12,6 +14,7 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <strmif.h>
 namespace dogsc {
 namespace {
 QString hresultText(HRESULT hr) {
@@ -71,9 +74,11 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         create(m_manager->ResetDevice(m_device.get(), m_resetToken), "device manager reset");
 
         winrt::com_ptr<IMFAttributes> attributes;
-        create(MFCreateAttributes(attributes.put(), 4), "writer attributes");
+        create(MFCreateAttributes(attributes.put(), 6), "writer attributes");
         attributes->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, m_manager.get());
         attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        attributes->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
+        attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
 
         const bool hevc = options.codec == CaptureCodec::hevc;
         auto output = videoType(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, m_size, m_fps);
@@ -91,29 +96,17 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             aac->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, UINT32(m_audio->channels));
             aac->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192000 / 8);
         }
-        if (hevc) {
-            // Media Foundation's fragmented MP4 sink rejects HEVC at BeginWriting
-            // (MF_E_INVALIDMEDIATYPE), even as passthrough with parameter sets, so
-            // HEVC goes through our own fragmented writer, like the original's
-            // movie fragments: stream 0 video, stream 1 audio.
-            m_mediaSink = makeFragmentedMp4MediaSink(options.path, output.get(), aac.get());
-            create(MFCreateSinkWriterFromMediaSink(m_mediaSink.get(), attributes.get(),
-                                                   m_writer.put()),
-                   "sink writer");
-            m_videoStream = 0;
-            m_audioStream = 1;
-        } else {
-            attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_FMPEG4);
-            const std::wstring path = options.path.toStdWString();
-            create(MFCreateSinkWriterFromURL(path.c_str(), nullptr, attributes.get(),
-                                             m_writer.put()),
-                   "sink writer");
-            create(m_writer->AddStream(output.get(), &m_videoStream), "video stream");
-            if (m_audio) create(m_writer->AddStream(aac.get(), &m_audioStream), "audio stream");
-        }
+        // Both HEVC and H.264 use our fragmented MP4 writer: MF's built-in FMPEG4
+        // sink rejects HEVC and drops VFR frame deltas at fragment boundaries (no tfdt).
+        m_mediaSink = makeFragmentedMp4MediaSink(options.path, output.get(), aac.get());
+        create(MFCreateSinkWriterFromMediaSink(m_mediaSink.get(), attributes.get(),
+                                               m_writer.put()),
+               "sink writer");
+        m_videoStream = 0;
+        m_audioStream = 1;
         auto input = videoType(MFVideoFormat_NV12, m_size, m_fps);
         winrt::com_ptr<IMFAttributes> encoding;
-        create(MFCreAttributes(encoding), "encoder attributes");
+        create(MFCreateAttributes(encoding.put(), 8), "encoder attributes");
         // One-second keyframes keep editor seeks short; B-frames stay off.
         encoding->SetUINT32(CODECAPI_AVEncCommonRateControlMode,
                             eAVEncCommonRateControlMode_PeakConstrainedVBR);
@@ -122,8 +115,21 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         encoding->SetUINT32(CODECAPI_AVEncMPVGOPSize, UINT32(m_fps));
         encoding->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
         encoding->SetUINT32(CODECAPI_AVEncCommonRealTime, TRUE);
-        create(m_writer->SetInputMediaType(m_videoStream, input.get(), encoding.get()),
-               "video input type");
+        encoding->SetUINT32(CODECAPI_AVLowLatencyMode, TRUE);
+        encoding->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, 35);
+        HRESULT inputHr = m_writer->SetInputMediaType(m_videoStream, input.get(), encoding.get());
+        if (FAILED(inputHr)) {
+            winrt::com_ptr<IMFAttributes> minimal;
+            if (SUCCEEDED(MFCreateAttributes(minimal.put(), 2))) {
+                minimal->SetUINT32(CODECAPI_AVEncMPVGOPSize, UINT32(m_fps));
+                minimal->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+                inputHr = m_writer->SetInputMediaType(m_videoStream, input.get(), minimal.get());
+            }
+        }
+        if (FAILED(inputHr))
+            inputHr = m_writer->SetInputMediaType(m_videoStream, input.get(), nullptr);
+        create(inputHr, "video input type");
+        m_writer->GetServiceForStream(m_videoStream, GUID_NULL, IID_PPV_ARGS(m_codecApi.put()));
 
         if (m_audio) {
             winrt::com_ptr<IMFMediaType> pcm;
@@ -145,10 +151,13 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         winrt::com_ptr<IMFAttributes> pool;
         create(MFCreateAttributes(pool.put(), 1), "sample pool attributes");
         pool->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET);
-        create(m_allocator->InitializeSampleAllocatorEx(4, 12, pool.get(), input.get()),
+        create(m_allocator->InitializeSampleAllocatorEx(8, 24, pool.get(), input.get()),
                "sample pool init");
     }
     ~MediaFoundationCaptureSink() override {
+        m_inputViews.clear();
+        m_outputViews.clear();
+        m_codecApi = nullptr;
         m_writer = nullptr;
         m_allocator = nullptr;
         m_manager = nullptr;
@@ -166,6 +175,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
     }
     bool start(double firstPresentationTime) override {
         m_firstPresentationTime = firstPresentationTime;
+        m_lastKeyframeTime = firstPresentationTime;
         return succeeded(m_writer->BeginWriting(), "编码器无法开始写入");
     }
     bool failed() const override {
@@ -181,8 +191,12 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         const auto *frame = static_cast<const D3D11CaptureFrame *>(sample.payload.get());
         if (!frame || !frame->texture) return false;
         winrt::com_ptr<IMFSample> encoded;
-        // An empty pool means the encoder is behind: drop, do not fail.
-        const HRESULT allocated = m_allocator->AllocateSample(encoded.put());
+        // Brief retry absorbs short GPU bursts at 120/165 fps before dropping.
+        HRESULT allocated = m_allocator->AllocateSample(encoded.put());
+        for (int attempt = 0; allocated == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 4; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            allocated = m_allocator->AllocateSample(encoded.put());
+        }
         if (allocated == MF_E_SAMPLEALLOCATOR_EMPTY) return false;
         if (!succeeded(allocated, "无法分配视频帧")) return false;
         winrt::com_ptr<IMFMediaBuffer> buffer;
@@ -194,6 +208,15 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             !succeeded(dxgi->GetSubresourceIndex(&subresource), "无法分配视频帧"))
             return false;
         if (!convert(frame->texture.get(), target.get(), subresource)) return false;
+        // Enforce ~1s real-time keyframes even on sparse VFR capture so fragments
+        // flush regularly and scrubbing/export never wait several seconds for an IDR.
+        if (m_codecApi && presentationTime - m_lastKeyframeTime >= 1.0) {
+            VARIANT force{};
+            force.vt = VT_UI4;
+            force.ulVal = 1;
+            if (SUCCEEDED(m_codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force)))
+                m_lastKeyframeTime = presentationTime;
+        }
         encoded->SetSampleTime(ticks(presentationTime - m_firstPresentationTime));
         encoded->SetSampleDuration(ticks(1.0 / m_fps));
         DWORD length = 0;
@@ -236,6 +259,9 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         m_finishing = true;
         const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         const bool ok = succeeded(m_writer->Finalize(), "编码器没有完成文件写入");
+        m_inputViews.clear();
+        m_outputViews.clear();
+        m_codecApi = nullptr;
         m_writer = nullptr;
         if (com) CoUninitialize();
         return ok;
@@ -257,6 +283,8 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         D3D11_TEXTURE2D_DESC in{};
         source->GetDesc(&in);
         if (!m_processor || m_processorInput != QSize(int(in.Width), int(in.Height))) {
+            m_inputViews.clear();
+            m_outputViews.clear();
             m_processor = nullptr;
             m_enumerator = nullptr;
             D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
@@ -301,39 +329,79 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             const RECT full{0, 0, LONG(m_size.width()), LONG(m_size.height())};
             m_videoContext->VideoProcessorSetOutputTargetRect(m_processor.get(), TRUE, &full);
         }
-        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDesc{};
-        inputDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-        winrt::com_ptr<ID3D11VideoProcessorInputView> inputView;
-        if (!succeeded(m_videoDevice->CreateVideoProcessorInputView(source, m_enumerator.get(),
-                                                                    &inputDesc, inputView.put()),
-                       "无法转换视频帧"))
-            return false;
-        D3D11_TEXTURE2D_DESC out{};
-        target->GetDesc(&out);
-        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputDesc{};
-        if (out.ArraySize > 1) {
-            outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2DARRAY;
-            outputDesc.Texture2DArray.FirstArraySlice = subresource;
-            outputDesc.Texture2DArray.ArraySize = 1;
-        } else {
-            outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        ID3D11VideoProcessorInputView *inputViewPtr = nullptr;
+        for (const auto &entry : m_inputViews) {
+            if (entry.texture.get() == source) {
+                inputViewPtr = entry.view.get();
+                break;
+            }
         }
-        winrt::com_ptr<ID3D11VideoProcessorOutputView> outputView;
-        if (!succeeded(m_videoDevice->CreateVideoProcessorOutputView(target, m_enumerator.get(),
-                                                                     &outputDesc, outputView.put()),
-                       "无法转换视频帧"))
-            return false;
+        winrt::com_ptr<ID3D11VideoProcessorInputView> transientInputView;
+        if (!inputViewPtr) {
+            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputDesc{};
+            inputDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+            winrt::com_ptr<ID3D11VideoProcessorInputView> created;
+            if (!succeeded(m_videoDevice->CreateVideoProcessorInputView(source, m_enumerator.get(),
+                                                                        &inputDesc, created.put()),
+                           "无法转换视频帧"))
+                return false;
+            inputViewPtr = created.get();
+            if (m_inputViews.size() < 48) {
+                winrt::com_ptr<ID3D11Texture2D> ref;
+                ref.copy_from(source);
+                m_inputViews.push_back({std::move(ref), std::move(created)});
+            } else {
+                transientInputView = std::move(created);
+            }
+        }
+        ID3D11VideoProcessorOutputView *outputViewPtr = nullptr;
+        for (const auto &entry : m_outputViews) {
+            if (entry.texture == target && entry.subresource == subresource) {
+                outputViewPtr = entry.view.get();
+                break;
+            }
+        }
+        winrt::com_ptr<ID3D11VideoProcessorOutputView> transientOutputView;
+        if (!outputViewPtr) {
+            D3D11_TEXTURE2D_DESC out{};
+            target->GetDesc(&out);
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outputDesc{};
+            if (out.ArraySize > 1) {
+                outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2DARRAY;
+                outputDesc.Texture2DArray.FirstArraySlice = subresource;
+                outputDesc.Texture2DArray.ArraySize = 1;
+            } else {
+                outputDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+            }
+            winrt::com_ptr<ID3D11VideoProcessorOutputView> created;
+            if (!succeeded(m_videoDevice->CreateVideoProcessorOutputView(
+                               target, m_enumerator.get(), &outputDesc, created.put()),
+                           "无法转换视频帧"))
+                return false;
+            outputViewPtr = created.get();
+            if (m_outputViews.size() < 48) {
+                m_outputViews.push_back({target, subresource, std::move(created)});
+            } else {
+                transientOutputView = std::move(created);
+            }
+        }
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
-        stream.pInputSurface = inputView.get();
-        return succeeded(m_videoContext->VideoProcessorBlt(m_processor.get(), outputView.get(), 0,
+        stream.pInputSurface = inputViewPtr;
+        return succeeded(m_videoContext->VideoProcessorBlt(m_processor.get(), outputViewPtr, 0,
                                                            1, &stream),
                          "无法转换视频帧");
     }
-    static HRESULT MFCreAttributes(winrt::com_ptr<IMFAttributes> &attributes) {
-        return MFCreateAttributes(attributes.put(), 6);
-    }
 
+    struct CachedInputView {
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        winrt::com_ptr<ID3D11VideoProcessorInputView> view;
+    };
+    struct CachedOutputView {
+        ID3D11Texture2D *texture = nullptr;
+        UINT subresource = 0;
+        winrt::com_ptr<ID3D11VideoProcessorOutputView> view;
+    };
     winrt::com_ptr<ID3D11Device> m_device;
     winrt::com_ptr<IMFMediaSink> m_mediaSink;
     winrt::com_ptr<ID3D11DeviceContext> m_context;
@@ -342,15 +410,18 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
     winrt::com_ptr<ID3D11VideoProcessorEnumerator> m_enumerator;
     winrt::com_ptr<ID3D11VideoProcessor> m_processor;
     QSize m_processorInput;
+    std::vector<CachedInputView> m_inputViews;
+    std::vector<CachedOutputView> m_outputViews;
     winrt::com_ptr<IMFDXGIDeviceManager> m_manager;
     UINT m_resetToken = 0;
     winrt::com_ptr<IMFSinkWriter> m_writer;
+    winrt::com_ptr<ICodecAPI> m_codecApi;
     winrt::com_ptr<IMFVideoSampleAllocatorEx> m_allocator;
     DWORD m_videoStream = 0, m_audioStream = 0;
     QSize m_size;
     int m_fps;
     std::optional<CaptureAudioFormat> m_audio;
-    double m_firstPresentationTime = 0;
+    double m_firstPresentationTime = 0, m_lastKeyframeTime = 0;
     bool m_started = false, m_comInitialized = false, m_failed = false;
     std::atomic<bool> m_finishing{false};
     std::optional<QString> m_error;

@@ -95,6 +95,15 @@ void CaptureSetupController::setCaptureCodec(CaptureCodec codec) {
     refreshReadiness();
 }
 
+void CaptureSetupController::setCaptureFrameRate(int fps) {
+    if (!isSupportedFrameRate(fps))
+        return;
+    auto updated = m_configuration;
+    updated.captureFrameRate = fps;
+    publish(updated);
+    refreshReadiness();
+}
+
 void CaptureSetupController::setSystemAudio(bool enabled, std::optional<SystemAudioScope> scope,
                                             std::optional<quint32> processId,
                                             std::optional<QString> appName) {
@@ -372,10 +381,11 @@ void CaptureSetupController::publish(CaptureConfiguration replacement) {
     emit changed();
 }
 
-// Projects from older builds may keep 90/120 FPS metadata for playback, but it
-// must never leak into the next live recording: this is the recording boundary.
+// Normalize unsupported capture frame rates to 60 fps while preserving all
+// supported capture rates (24, 30, 45, 60, 90, 120, 165 fps).
 CaptureConfiguration CaptureSetupController::product(CaptureConfiguration configuration) {
-    configuration.captureFrameRate = 60;
+    if (!isSupportedFrameRate(configuration.captureFrameRate))
+        configuration.captureFrameRate = 60;
     return configuration;
 }
 

@@ -271,33 +271,35 @@ Item {
                                         onSelected: id => exp.setResolution(id)
                                     }
                                 }
-                                Row {
-                                    width: parent.width; spacing: 8
-                                    Column {
-                                        width: (parent.width - 8) * 0.48; spacing: 4
-                                        Text { text: qsTr("帧率"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
-                                        EditorSegmentedControl {
-                                            currentId: String(exp.frameRate)
-                                            enabledControl: !exp.isExporting
-                                            options: [
-                                                { id: "30", title: "30 fps" },
-                                                { id: "60", title: "60 fps" }
-                                            ]
-                                            onSelected: id => exp.setFrameRate(Number(id))
-                                        }
+                                Column {
+                                    width: parent.width; spacing: 4
+                                    Text { text: qsTr("帧率"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
+                                    EditorSegmentedControl {
+                                        currentId: String(exp.frameRate)
+                                        enabledControl: !exp.isExporting
+                                        options: [
+                                            { id: "24", title: "24" },
+                                            { id: "30", title: "30" },
+                                            { id: "45", title: "45" },
+                                            { id: "60", title: "60" },
+                                            { id: "90", title: "90" },
+                                            { id: "120", title: "120" },
+                                            { id: "165", title: "165" }
+                                        ]
+                                        onSelected: id => exp.setFrameRate(Number(id))
                                     }
-                                    Column {
-                                        width: (parent.width - 8) * 0.52; spacing: 4
-                                        Text { text: qsTr("视频编码"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
-                                        EditorSegmentedControl {
-                                            currentId: exp.videoCodec
-                                            enabledControl: !exp.isExporting
-                                            options: [
-                                                { id: "h264", title: "H.264" },
-                                                { id: "hevc", title: "HEVC" }
-                                            ]
-                                            onSelected: id => exp.setVideoCodec(id)
-                                        }
+                                }
+                                Column {
+                                    width: parent.width; spacing: 4
+                                    Text { text: qsTr("视频编码"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
+                                    EditorSegmentedControl {
+                                        currentId: exp.videoCodec
+                                        enabledControl: !exp.isExporting
+                                        options: [
+                                            { id: "h264", title: "H.264" },
+                                            { id: "hevc", title: "HEVC" }
+                                        ]
+                                        onSelected: id => exp.setVideoCodec(id)
                                     }
                                 }
                                 Column {

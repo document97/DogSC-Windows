@@ -572,7 +572,7 @@ void EditorExportController::setResolution(const QString &resolutionId) {
 void EditorExportController::setFrameRate(int fps) {
     if (!m_store || isExporting())
         return;
-    if (fps != 30 && fps != 60)
+    if (!isSupportedFrameRate(fps))
         return;
     auto settings = m_store->project().exportSettings;
     settings.frameRate = fps;

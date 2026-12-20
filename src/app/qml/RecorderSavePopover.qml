@@ -8,6 +8,7 @@ Column {
     id: root
     signal dismissRequested()
     property bool expandedQuality: false
+    property bool expandedFrameRate: false
     readonly property var configuration: recorder.configuration
     readonly property bool showsSurfaceVisibility:
         recorder.mode !== "window" && recorder.selectedSource !== "window" && recorder.confirmedSource !== "window"
@@ -127,6 +128,59 @@ Column {
                 alternative: true
                 selected: root.configuration.resolutionLimit === modelData
                 onClicked: { recorder.setResolutionLimit(modelData); root.expandedQuality = false }
+            }
+        }
+    }
+    RecorderSaveActionRow {
+        objectName: "recorder.frame-rate"
+        width: parent.width
+        title: (root.configuration.captureFrameRate || 60) + " fps"
+        translatesTitle: false
+        glyph: "play"
+        showsChevron: false
+        Accessible.name: qsTr("录制帧率")
+        onClicked: root.expandedFrameRate = !root.expandedFrameRate
+        RecorderGlyph {
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: 9
+            height: 9
+            kind: "chevronDown"
+            color: theme.faint
+            rotation: root.expandedFrameRate ? 180 : 0
+            Behavior on rotation { enabled: !theme.reducesMotion; NumberAnimation { duration: 200 } }
+        }
+    }
+    Flow {
+        visible: root.expandedFrameRate
+        x: 12
+        width: parent.width - 24
+        spacing: 6
+        Repeater {
+            model: [24, 30, 45, 60, 90, 120, 165]
+            Rectangle {
+                required property int modelData
+                readonly property bool selected: (root.configuration.captureFrameRate || 60) === modelData
+                width: Math.floor((parent.width - 18) / 4)
+                height: 28
+                radius: 8
+                color: selected ? theme.selection : Qt.alpha(theme.chrome, fpsMa.containsMouse ? 0.12 : 0.06)
+                Text {
+                    anchors.centerIn: parent
+                    text: modelData + " fps"
+                    font.family: theme.fontFamily
+                    font.pointSize: 8.5
+                    font.weight: parent.selected ? Font.DemiBold : Font.Normal
+                    color: parent.selected ? theme.ink : theme.muted
+                }
+                MouseArea {
+                    id: fpsMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { recorder.setCaptureFrameRate(modelData); root.expandedFrameRate = false }
+                }
             }
         }
     }

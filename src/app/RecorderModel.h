@@ -277,6 +277,7 @@ class RecorderModel : public QObject {
     Q_INVOKABLE void setDefaultMicrophoneRecordingEnabled(bool);
     Q_INVOKABLE void setDefaultSystemAudioRecordingEnabled(bool, const QString &scope = {});
     Q_INVOKABLE void setCaptureCodec(const QString &);
+    Q_INVOKABLE void setCaptureFrameRate(int fps);
     Q_INVOKABLE void setResolutionLimit(const QString &);
     Q_INVOKABLE void setHidesDesktopFiles(bool enabled);
     Q_INVOKABLE void setHidesDock(bool enabled);

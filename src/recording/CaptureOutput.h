@@ -144,7 +144,7 @@ class CaptureOutput {
     const ScreenRecorderRunToken m_run;
     std::function<void(const CaptureOutputTerminalEvent &)> m_onTerminalFailure;
     WallClock m_wallClock;
-    PendingSampleGate m_videoIngress{8}, m_audioIngress{16};
+    PendingSampleGate m_videoIngress{16}, m_audioIngress{32};
 
     std::mutex m_queueMutex;
     std::condition_variable m_queueChanged;

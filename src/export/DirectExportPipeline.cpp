@@ -663,7 +663,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 pkt.index = index;
                 pkt.start100ns = hundredNanoseconds(outputTime);
                 const qint64 end100ns = hundredNanoseconds(
-                    double(timestamp.value + 90000 / job.frameRate) / timestamp.timescale);
+                    double(timestamp.value + schedule->frameTicks()) / timestamp.timescale);
                 pkt.duration100ns = std::max<qint64>(end100ns - pkt.start100ns, 1);
                 pkt.plan = evaluateFrameRenderPlan(
                     job.project, request, projectDuration, job.frameRate,

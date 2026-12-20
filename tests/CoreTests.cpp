@@ -1270,10 +1270,15 @@ class CoreTests : public QObject {
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
                                  CaptureConfiguration::decode({{"windowID", -1}}));
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
-                                 CaptureConfiguration::decode({{"captureFrameRate", 24}}));
+                                 CaptureConfiguration::decode({{"captureFrameRate", 15}}));
+        for (int rate : {24, 30, 45, 60, 90, 120, 165}) {
+            QCOMPARE(CaptureConfiguration::decode({{"captureFrameRate", rate}}).captureFrameRate,
+                     rate);
+            QCOMPARE(ExportSettings::decode({{"frameRate", rate}, {"resolution", "4K"}}).frameRate,
+                     rate);
+        }
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
                                  ExportSettings::decode({{"frameRate", 60}}));
-        QCOMPARE(ExportSettings::decode({{"frameRate", 120}, {"resolution", "4K"}}).frameRate, 120);
     }
     void frameGapDiagnosticsRetainConsecutiveStalls() {
         QVector<double> intervals{.02, .04, .06, .03, -1, std::numeric_limits<double>::quiet_NaN()};
@@ -1505,7 +1510,12 @@ class CoreTests : public QObject {
         QCOMPARE(partial.count(), qint64(61));
         OutputFrameSchedule empty(0, 30);
         QCOMPARE(empty.count(), qint64(0));
-        QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OutputFrameSchedule(1, 24));
+        for (int rate : {24, 30, 45, 60, 90, 120, 165}) {
+            OutputFrameSchedule s(1, rate);
+            QCOMPARE(s.count(), qint64(rate));
+            QCOMPARE(s.frame(rate - 1)->value + s.frameTicks(), qint64(s.timescale()));
+        }
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OutputFrameSchedule(1, 15));
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument, OutputFrameSchedule(-1, 30));
     }
     void auxiliaryClockAndPointerPreroll() {

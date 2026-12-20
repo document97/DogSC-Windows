@@ -96,14 +96,18 @@ struct Fixture {
 class RecorderControlTests : public QObject {
     Q_OBJECT
   private slots:
-    void configurationIsNormalizedToTheProductFrameRate() {
-        CaptureConfiguration legacy;
-        legacy.captureFrameRate = 120;
-        Fixture f(legacy);
-        QCOMPARE(f.controller->configuration().captureFrameRate, 60);
-        auto replacement = f.controller->configuration();
-        replacement.captureFrameRate = 90;
-        f.controller->replaceConfiguration(replacement);
+    void configurationPreservesSupportedFrameRatesAndNormalizesUnsupportedOnes() {
+        CaptureConfiguration supported;
+        supported.captureFrameRate = 120;
+        Fixture f(supported);
+        QCOMPARE(f.controller->configuration().captureFrameRate, 120);
+        for (int rate : {24, 30, 45, 60, 90, 120, 165}) {
+            f.controller->setCaptureFrameRate(rate);
+            QCOMPARE(f.controller->configuration().captureFrameRate, rate);
+        }
+        auto invalid = f.controller->configuration();
+        invalid.captureFrameRate = 50;
+        f.controller->replaceConfiguration(invalid);
         QCOMPARE(f.controller->configuration().captureFrameRate, 60);
     }
 

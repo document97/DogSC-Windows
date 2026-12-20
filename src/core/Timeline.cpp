@@ -132,8 +132,12 @@ QVector<PointerGroup> TimelineMap::mapPointerEvents(QVector<PointerEvent> events
 }
 OutputFrameSchedule::OutputFrameSchedule(double duration, int fps) {
     require(std::isfinite(duration) && duration >= 0, "invalidDuration");
-    require(fps == 30 || fps == 60 || fps == 90 || fps == 120, "unsupportedFrameRate");
-    m_ticks = 90000 / fps;
+    require(fps == 24 || fps == 30 || fps == 45 || fps == 60 || fps == 90 || fps == 120 ||
+                fps == 165,
+            "unsupportedFrameRate");
+    // 90000 divides cleanly by 24/30/45/60/90/120; 990000 (= lcm(90000, 165)) also divides by 165.
+    m_timescale = (90000 % fps == 0) ? 90000 : 990000;
+    m_ticks = m_timescale / fps;
     double scaled = duration * fps;
     require(std::isfinite(scaled), "durationTooLong");
     const double nearest = std::round(scaled);
@@ -152,7 +156,7 @@ OutputFrameSchedule::OutputFrameSchedule(double duration, int fps) {
 std::optional<FrameTimestamp> OutputFrameSchedule::frame(qint64 i) const {
     if (i < 0 || i >= m_count)
         return std::nullopt;
-    return FrameTimestamp{i, i * m_ticks, 90000};
+    return FrameTimestamp{i, i * m_ticks, m_timescale};
 }
 std::optional<double> inferAuxiliaryRate(double begin, double end, double placement,
                                          double duration) {

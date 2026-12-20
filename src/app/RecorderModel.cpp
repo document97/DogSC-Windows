@@ -446,6 +446,10 @@ void RecorderModel::initialize() {
             m_preferences->value(QStringLiteral("recording.hides-dock"), false).toBool();
         if (hidesFiles || hidesDock)
             m_setup.setSurfaceVisibility(hidesFiles, hidesDock);
+        const int savedFps =
+            m_preferences->value(QStringLiteral("recording.capture-frame-rate"), 60).toInt();
+        if (isSupportedFrameRate(savedFps))
+            m_setup.setCaptureFrameRate(savedFps);
     }
     if (!sourceNamed(m_mode))
         m_mode = QStringLiteral("display");
@@ -644,6 +648,7 @@ QVariantMap RecorderModel::configurationMap() const {
             {"selectedApplicationName", c.selectedApplicationName.value_or(QString())},
             {"hasSelectedApplication", c.selectedApplicationBundleIdentifier.has_value()},
             {"captureCodec", codecName(c.captureCodec)},
+            {"captureFrameRate", c.captureFrameRate},
             {"resolutionLimit", resolutionLimitName(c.captureResolutionLimit)},
             {"hidesDesktopFiles", c.hidesDesktopFiles},
             {"hidesDock", c.hidesDock},
@@ -1261,6 +1266,14 @@ void RecorderModel::setCaptureCodec(const QString &name) {
     m_setup.setCaptureCodec(name == QLatin1String("H.264") ? CaptureCodec::h264 : CaptureCodec::hevc);
 }
 
+void RecorderModel::setCaptureFrameRate(int fps) {
+    if (!isSupportedFrameRate(fps))
+        return;
+    if (m_preferences)
+        m_preferences->setValue(QStringLiteral("recording.capture-frame-rate"), fps);
+    m_setup.setCaptureFrameRate(fps);
+}
+
 void RecorderModel::setResolutionLimit(const QString &name) {
     for (auto limit : {CaptureResolutionLimit::native, CaptureResolutionLimit::uhd,
                        CaptureResolutionLimit::fullHD})
@@ -1372,6 +1385,7 @@ void RecorderModel::startRecording() {
 
     RecorderProject project;
     project.capture = plan->configuration;
+    project.exportSettings.frameRate = plan->configuration.captureFrameRate;
     const auto createdAt = QDateTime::currentDateTime();
     project.title = RecordingProjectNaming::title(plan->configuration, createdAt);
     if (const auto custom = m_titleDraft.trimmed(); !custom.isEmpty())
