@@ -45,8 +45,18 @@ void CameraPreviewController::setBeauty(const CameraBeautySettings &beauty) {
         rawCopy = m_rawFrame;
     }
     if (!rawCopy.isNull()) {
+        QVector<CameraBeautyFaceRegion> regions;
+        if (normalized.isEnabled()) {
+            if (!m_faceTracker)
+                m_faceTracker = std::make_unique<WindowsFaceRegionTracker>();
+            if (!m_beautyClock.isValid())
+                m_beautyClock.start();
+            const double nowSeconds = double(m_beautyClock.elapsed()) * 0.001;
+            m_faceTracker->submitFrame(rawCopy, nowSeconds);
+            regions = m_faceTracker->regionsAt(nowSeconds);
+        }
         const QImage processed =
-            normalized.isEnabled() ? applyCameraBeauty(rawCopy, normalized) : rawCopy;
+            normalized.isEnabled() ? applyCameraBeauty(rawCopy, normalized, regions) : rawCopy;
         {
             QMutexLocker lock(&m_frameMutex);
             m_frame = processed;
@@ -63,6 +73,8 @@ void CameraPreviewController::setState(const QString &state) {
         QMutexLocker lock(&m_frameMutex);
         m_rawFrame = {};
         m_frame = {};
+        if (m_faceTracker)
+            m_faceTracker->reset();
     }
     emit changed();
 }
@@ -72,6 +84,8 @@ void CameraPreviewController::stopReader() {
         QMutexLocker lock(&m_frameMutex);
         ++m_generation;
         m_pending = {};
+        if (m_faceTracker)
+            m_faceTracker->reset();
     }
     m_dependencies.stop();
 }
@@ -187,7 +201,18 @@ void CameraPreviewController::present(quint64) {
         beauty = m_beauty;
         source = m_pendingSource;
     }
-    const QImage processed = beauty.isEnabled() ? applyCameraBeauty(nextRaw, beauty) : nextRaw;
+    QVector<CameraBeautyFaceRegion> regions;
+    if (beauty.isEnabled()) {
+        if (!m_faceTracker)
+            m_faceTracker = std::make_unique<WindowsFaceRegionTracker>();
+        if (!m_beautyClock.isValid())
+            m_beautyClock.start();
+        const double nowSeconds = double(m_beautyClock.elapsed()) * 0.001;
+        m_faceTracker->submitFrame(nextRaw, nowSeconds);
+        regions = m_faceTracker->regionsAt(nowSeconds);
+    }
+    const QImage processed =
+        beauty.isEnabled() ? applyCameraBeauty(nextRaw, beauty, regions) : nextRaw;
     {
         QMutexLocker lock(&m_frameMutex);
         m_frame = processed;

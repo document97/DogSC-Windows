@@ -22,12 +22,13 @@ float linear(double srgb) {
     return float(srgb <= .04045 ? srgb / 12.92 : std::pow((srgb + .055) / 1.055, 2.4));
 }
 enum Mode { layerMode = 0, readbackMode = 2, blurX = 3, blurY = 4, repeatMode = 5,
-            presentMode = 7, nv12YMode = 8, nv12UVMode = 9 };
+            presentMode = 7, nv12YMode = 8, nv12UVMode = 9, beautyMode = 10 };
 struct alignas(16) Parameters {
     float canvas[4]{}, targetExtent[4]{}, rect[4]{}, source[4]{}, color[4]{}, row0[4]{}, row1[4]{},
         row2[4]{}, maskRect[4]{}, options[4]{}, maskA[4]{}, maskAInfo[4]{}, maskB[4]{},
         maskBInfo[4]{}, cut[4]{}, cutInfo[4]{}, canvasMaskRect[4]{}, flags[4]{}, grad0[4]{},
-        grad1[4]{}, gradColor0[4]{}, gradColor1[4]{}, clipRect[4]{}, extra[4]{};
+        grad1[4]{}, gradColor0[4]{}, gradColor1[4]{}, clipRect[4]{}, extra[4]{},
+        beautyFaces[4][4]{}, beautyOpacities[4]{};
 };
 static_assert(sizeof(Parameters) % 16 == 0);
 constexpr const char *program = R"HLSL(
@@ -35,6 +36,7 @@ cbuffer Settings : register(b0) {
     float4 canvas,targetExtent,rect,sourceRect,color,row0,row1,row2,maskRect,options;
     float4 maskA,maskAInfo,maskB,maskBInfo,cut,cutInfo,canvasMaskRect,flags;
     float4 grad0,grad1,gradColor0,gradColor1,clipRect,extra;
+    float4 beautyFace0,beautyFace1,beautyFace2,beautyFace3,beautyOpacities;
 };
 Texture2D<float4> picture : register(t0);
 Texture2D<float> coverage : register(t1);
@@ -71,9 +73,67 @@ float3 encode(float3 c) {
     c=saturate(c);
     return c<=.0031308?c*12.92:1.055*pow(c,1/2.4)-.055;
 }
+float3 decodeSRGB(float3 c) {
+    c=saturate(c);
+    return c<=.04045?c/12.92:pow((c+.055)/1.055,2.4);
+}
+float faceEllipseMask(float2 uv,float4 fr,float op) {
+    if(fr.z<=1e-3 || fr.w<=1e-3 || op<=1e-3) return 0;
+    float2 fd=(uv-fr.xy)/max(fr.zw,float2(1e-4,1e-4));
+    float wFace=1.0-smoothstep(0.68,1.18,length(fd));
+    float2 neckCenter=float2(fr.x,fr.y+fr.w*1.12);
+    float2 neckRadius=max(fr.zw*float2(0.64,0.68),float2(1e-4,1e-4));
+    float2 nd=(uv-neckCenter)/neckRadius;
+    float wNeck=(1.0-smoothstep(0.60,1.12,length(nd)))*0.88;
+    return max(wFace,wNeck)*saturate(op);
+}
 float4 ps(Vertex v):SV_Target {
     float2 p=v.position.xy;
     float mode=options.w;
+    if(mode==10) {
+        float2 uv=p/canvas.xy;
+        float4 srcVal=picture.SampleLevel(filtering,uv,0);
+        if(srcVal.a<=1e-7) return 0;
+        float regionMask=1.0;
+        int faceCount=(int)round(options.z);
+        if(faceCount>0) {
+            regionMask=0.0;
+            if(faceCount>0) regionMask=max(regionMask,faceEllipseMask(uv,beautyFace0,beautyOpacities.x));
+            if(faceCount>1) regionMask=max(regionMask,faceEllipseMask(uv,beautyFace1,beautyOpacities.y));
+            if(faceCount>2) regionMask=max(regionMask,faceEllipseMask(uv,beautyFace2,beautyOpacities.z));
+            if(faceCount>3) regionMask=max(regionMask,faceEllipseMask(uv,beautyFace3,beautyOpacities.w));
+            if(regionMask<=0.001) return srcVal;
+        }
+        float3 pSrc=encode(srcVal.rgb/srcVal.a);
+        float cb=0.5-0.168736*pSrc.r-0.331264*pSrc.g+0.5*pSrc.b;
+        float cr=0.5+0.5*pSrc.r-0.418688*pSrc.g-0.081312*pSrc.b;
+        float luma=0.299*pSrc.r+0.587*pSrc.g+0.114*pSrc.b;
+        float cbMask=smoothstep(0.22,0.30,cb)*(1.0-smoothstep(0.54,0.62,cb));
+        float crMask=smoothstep(0.47,0.525,cr)*(1.0-smoothstep(0.78,0.87,cr));
+        float darkProtect=smoothstep(0.055,0.19,luma);
+        float skinMask=saturate(regionMask*cbMask*crMask*darkProtect);
+        if(skinMask<=0.001) return srcVal;
+        float smoothing=options.x;
+        float whitening=options.y;
+        float3 pOut=pSrc;
+        if(smoothing>0.0) {
+            float4 blurVal=mixBase.SampleLevel(filtering,uv,0);
+            float3 pBlur=blurVal.a<=1e-7?pSrc:encode(blurVal.rgb/blurVal.a);
+            float delta=length(pSrc-pBlur);
+            float edge=smoothstep(0.055,0.165,delta);
+            float blend=clamp(smoothing*0.88,0.0,0.88)*(1.0-edge*0.92);
+            pOut=lerp(pSrc,pBlur,blend);
+        }
+        if(whitening>0.0) {
+            float lumaOut=0.299*pOut.r+0.587*pOut.g+0.114*pOut.b;
+            float shadowGuard=smoothstep(0.05,0.28,lumaOut);
+            float lift=whitening*0.175*shadowGuard;
+            float3 gain=float3(1.03,1.005,1.055);
+            pOut=pOut+lift*(float3(1.0,1.0,1.0)-pOut)*gain;
+        }
+        float3 finalSRGB=lerp(pSrc,saturate(pOut),skinMask);
+        return float4(decodeSRGB(finalSRGB)*srcVal.a,srcVal.a);
+    }
     if(mode==2 || mode==7) {
         float4 value=picture.SampleLevel(filtering,p/canvas.xy,0);
         if(value.a<=1e-7) return 0;
@@ -795,6 +855,41 @@ GpuImage D3D11ImagePipeline::resample(const GpuImage &source, QSize pixels,
     layer.image = source;
     layer.destination = source.area();
     draw(target, layer, Blend::replace);
+    return target;
+}
+GpuImage D3D11ImagePipeline::applyCameraBeauty(const GpuImage &source,
+                                               const CameraBeautySettings &rawSettings,
+                                               const QVector<CameraBeautyFaceRegion> &faceRegions) {
+    const auto settings = rawSettings.clamped();
+    if (!settings.isEnabled() || !source.isValid() || !source.premultiplied ||
+        source.size.width() < 2 || source.size.height() < 2)
+        return source;
+    const float smoothing = float(settings.smoothing);
+    const float whitening = float(settings.whitening);
+    GpuImage blurTex = source;
+    if (smoothing > 0.001f) {
+        const double minEdge = double(std::min(source.size.width(), source.size.height()));
+        const double blurSigma =
+            std::max(1.8, minEdge * 0.0085 * (0.45 + 0.55 * double(smoothing)));
+        blurTex = blur(source, blurSigma, true);
+    }
+    auto target = d->pooled(source.size, source.extent);
+    auto p = params(target);
+    const int faceCount = std::min(int(faceRegions.size()), kMaxCameraBeautyFaceRegions);
+    p.options[0] = smoothing;
+    p.options[1] = whitening;
+    p.options[2] = float(faceCount);
+    p.options[3] = float(beautyMode);
+    for (int i = 0; i < faceCount; ++i) {
+        const auto &fr = faceRegions[i];
+        p.beautyFaces[i][0] = fr.centerX;
+        p.beautyFaces[i][1] = fr.centerY;
+        p.beautyFaces[i][2] = fr.radiusX;
+        p.beautyFaces[i][3] = fr.radiusY;
+        p.beautyOpacities[i] = std::clamp(fr.opacity, 0.0f, 1.0f);
+    }
+    d->draw(target, p, source.view.Get(), nullptr, false, false,
+            {nullptr, nullptr, nullptr, nullptr, blurTex.view.Get()});
     return target;
 }
 GpuImage D3D11ImagePipeline::blur(const GpuImage &source, double sigma, bool clampEdges) {

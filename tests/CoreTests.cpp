@@ -2351,6 +2351,75 @@ class CoreTests : public QObject {
         QVERIFY(std::abs(reordered.subtitleCues.first().timing.startTime - 1.0) < 1e-6);
         QVERIFY(std::abs(reordered.subtitleCues.first().timing.duration - 2.0) < 1e-6);
     }
+
+    void naturalCameraBeautyRegionMaskAndContinuityContracts() {
+        // 1. Dark-feature protection (eyes/brows/lashes with luma < 0.055) and 0,0 identity.
+        QVERIFY(cameraBeautySkinWeight(10, 8, 7) < 0.001f);
+        QVERIFY(cameraBeautySkinWeight(205, 160, 134) > 0.85f);
+
+        QImage frame(96, 96, QImage::Format_ARGB32);
+        const QColor beigeWall(190, 148, 120);
+        const QColor darkEye(10, 8, 7);
+        frame.fill(beigeWall);
+        for (int y = 34; y < 39; ++y)
+            for (int x = 44; x < 52; ++x)
+                frame.setPixelColor(x, y, darkEye);
+
+        const QImage identity = applyCameraBeauty(frame, {0.0, 0.0});
+        QCOMPARE(identity, frame);
+
+        // 2. Soft face + neck region mask protects identical-color background 100%.
+        CameraBeautyFaceRegion face;
+        face.centerX = 0.5f;
+        face.centerY = 0.42f;
+        face.radiusX = 0.18f;
+        face.radiusY = 0.22f;
+        face.opacity = 1.0f;
+        const QVector<CameraBeautyFaceRegion> regions{face};
+        QVERIFY(cameraBeautyFaceMaskWeight(0.5f, 0.42f, regions) > 0.99f);
+        QVERIFY(cameraBeautyFaceMaskWeight(0.5f, 0.665f, regions) > 0.5f); // neck bridge
+        QCOMPARE(cameraBeautyFaceMaskWeight(0.05f, 0.05f, regions), 0.0f);
+
+        const QImage masked = applyCameraBeauty(frame, {0.55, 0.65}, regions);
+        // Background skin-colored wood wall stays pixel-identical outside the mask.
+        QCOMPARE(masked.pixelColor(4, 4), beigeWall);
+        QCOMPARE(masked.pixelColor(90, 10), beigeWall);
+        // Dark eye/brow pixels inside the face stay protected.
+        QCOMPARE(masked.pixelColor(48, 36), darkEye);
+        // Face cheek and neck bridge skin are lifted cleanly without clipping.
+        const QColor faceOut = masked.pixelColor(48, 48);
+        const QColor neckOut = masked.pixelColor(48, 64);
+        QVERIFY(faceOut.red() > beigeWall.red());
+        QVERIFY(faceOut.blue() > beigeWall.blue());
+        QVERIFY(neckOut.red() > beigeWall.red());
+        // Cool-rosy de-yellowing: blue channel lifts more than green relative to headroom.
+        const double bLift = double(faceOut.blue() - beigeWall.blue()) / double(255 - beigeWall.blue());
+        const double gLift = double(faceOut.green() - beigeWall.green()) / double(255 - beigeWall.green());
+        QVERIFY(bLift > gLift);
+
+        // 3. Temporal continuity: immediate first frame, EMA smoothing, occlusion grace, fade-out.
+        CameraBeautyRegionContinuity continuity;
+        const auto r0 = continuity.update(0.0, regions);
+        QCOMPARE(r0.size(), 1);
+        QVERIFY(std::abs(r0.first().opacity - 1.0f) < 1e-4f);
+
+        CameraBeautyFaceRegion jittered = face;
+        jittered.centerX = 0.56f;
+        const auto r1 = continuity.update(0.033, QVector<CameraBeautyFaceRegion>{jittered});
+        QCOMPARE(r1.size(), 1);
+        QVERIFY(r1.first().centerX > face.centerX && r1.first().centerX < jittered.centerX);
+
+        // Brief occlusion (0.35s < 0.45s grace): keeps full opacity.
+        const auto rGrace = continuity.update(0.38, QVector<CameraBeautyFaceRegion>{});
+        QCOMPARE(rGrace.size(), 1);
+        QVERIFY(rGrace.first().opacity > 0.9f);
+
+        // Prolonged loss (> 0.8s): fades smoothly and clears track.
+        QVector<CameraBeautyFaceRegion> rLoss = rGrace;
+        for (double t = 0.50; t <= 1.60; t += 0.05)
+            rLoss = continuity.update(t, QVector<CameraBeautyFaceRegion>{});
+        QVERIFY(rLoss.isEmpty());
+    }
 };
 QTEST_GUILESS_MAIN(CoreTests)
 #include "CoreTests.moc"

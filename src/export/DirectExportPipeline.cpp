@@ -9,6 +9,7 @@
 #include "platform/windows/MediaAnalyzer.h"
 #include "platform/windows/PlaybackEngine.h"
 #include "platform/windows/TimelinePreviewMedia.h"
+#include "platform/windows/WindowsFaceRegionTracker.h"
 #include "render/SharedFrameRenderer.h"
 #include "storage/ProjectMediaExchange.h"
 #include <QFile>
@@ -539,6 +540,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         std::optional<QImage> cameraImage;
         std::optional<QImage> wallpaperFrame;
         QHash<QString, QImage> videoOverlays;
+        QVector<CameraBeautyFaceRegion> cameraFaceRegions;
         FrameRenderPlan plan;
     };
     struct EncodedFramePacket {
@@ -639,6 +641,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             }
             QHash<QString, std::shared_ptr<VideoReader>> overlayVideoReaders;
             QHash<QString, QTransform> overlayVideoTransforms;
+            std::unique_ptr<WindowsFaceRegionTracker> faceTracker;
 
             for (qint64 index = 0; index < totalFrames; ++index) {
                 if (state.abortFlag.load())
@@ -659,11 +662,15 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                         CameraLetterboxAnalysis::pixelCropRect(cameraImage->size(),
                                                                *job.cameraContentCrop)
                             .toAlignedRect());
+                QVector<CameraBeautyFaceRegion> cameraFaceRegions;
                 if (job.project.camera.beauty.isEnabled()) {
+                    if (!faceTracker)
+                        faceTracker = std::make_unique<WindowsFaceRegionTracker>();
                     if (cameraImage)
-                        cameraImage = applyCameraBeauty(*cameraImage, job.project.camera.beauty);
+                        faceTracker->submitFrame(*cameraImage, target);
                     else if (job.project.capture.source == CaptureSource::cameraOnly)
-                        screenImage = applyCameraBeauty(*screenImage, job.project.camera.beauty);
+                        faceTracker->submitFrame(*screenImage, target);
+                    cameraFaceRegions = faceTracker->regionsAt(target);
                 }
 
                 FrameSceneRequest request;
@@ -693,6 +700,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                     job.plan->camera ? &*job.plan->camera : nullptr);
                 pkt.screenImage = std::move(*screenImage);
                 pkt.cameraImage = std::move(cameraImage);
+                pkt.cameraFaceRegions = std::move(cameraFaceRegions);
 
                 if (wallpaperVideo) {
                     pkt.wallpaperFrame = wallpaperVideo->frame(target);
@@ -908,6 +916,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             qint64 wallpaperKey = 0;
             bool hasWallpaper = false;
             QVector<QPair<QString, int>> animatedStickerFrames;
+            QVector<CameraBeautyFaceRegion> cameraFaceRegions;
             FrameScene normalizedScene;
             bool operator==(const StaticFrameKey &) const = default;
         };
@@ -989,6 +998,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 key.hasWallpaper = pkt.wallpaperFrame.has_value();
                 key.wallpaperKey = pkt.wallpaperFrame ? pkt.wallpaperFrame->cacheKey() : 0;
                 key.animatedStickerFrames = activeAnimatedFrames;
+                key.cameraFaceRegions = pkt.cameraFaceRegions;
                 key.normalizedScene = pkt.plan.scene;
                 key.normalizedScene.time = 0.0;
                 currentStaticKey = std::move(key);
@@ -1004,6 +1014,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 resources.screen = gpu.uploadFrame(pkt.screenImage);
                 if (pkt.cameraImage)
                     resources.camera = gpu.uploadFrame(*pkt.cameraImage);
+                resources.cameraFaceRegions = pkt.cameraFaceRegions;
                 if (job.wallpaperVideoPath) {
                     if (pkt.wallpaperFrame)
                         resources.wallpaper = gpu.uploadFrame(*pkt.wallpaperFrame);

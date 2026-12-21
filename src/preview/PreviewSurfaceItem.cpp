@@ -1,5 +1,6 @@
 #include "PreviewSurfaceItem.h"
 #include "core/CameraLetterbox.h"
+#include "platform/windows/WindowsFaceRegionTracker.h"
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QSGImageNode>
@@ -238,6 +239,7 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
     };
     std::optional<PreparedBackground> m_prepared;
     QVector<PreviewEffectPrewarmSignature> m_preparedEffects;
+    std::unique_ptr<WindowsFaceRegionTracker> m_faceTracker;
 
     void releaseGpu() {
         m_stickers.clear();
@@ -245,6 +247,8 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
         m_cursor.reset();
         m_prepared.reset();
         m_preparedEffects.clear();
+        if (m_faceTracker)
+            m_faceTracker->reset();
         m_renderer.reset();
         m_gpu.reset();
     }
@@ -262,6 +266,7 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
 
     SharedFrameRenderResources upload(const PreviewRenderJob &job) {
         const auto &in = job.resources;
+        const auto &sceneForBeauty = job.plan.scene;
         SharedFrameRenderResources resources;
         resources.screen = in.screenIsClear ? m_gpu->transparentFrame(in.screen.size())
                                             : m_gpu->uploadFrame(in.screen);
@@ -271,7 +276,19 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
                 camera = camera.copy(
                     CameraLetterboxAnalysis::pixelCropRect(camera.size(), *in.cameraContentCrop)
                         .toAlignedRect());
+            if (sceneForBeauty.camera && sceneForBeauty.camera->beauty.isEnabled()) {
+                if (!m_faceTracker)
+                    m_faceTracker = std::make_unique<WindowsFaceRegionTracker>();
+                m_faceTracker->submitFrame(camera, sceneForBeauty.time);
+                resources.cameraFaceRegions = m_faceTracker->regionsAt(sceneForBeauty.time);
+            }
             resources.camera = m_gpu->uploadFrame(camera);
+        } else if (sceneForBeauty.screen.beauty.isEnabled() && !in.screenIsClear &&
+                   !in.screen.isNull()) {
+            if (!m_faceTracker)
+                m_faceTracker = std::make_unique<WindowsFaceRegionTracker>();
+            m_faceTracker->submitFrame(in.screen, sceneForBeauty.time);
+            resources.cameraFaceRegions = m_faceTracker->regionsAt(sceneForBeauty.time);
         }
         if (in.wallpaper) {
             if (!m_wallpaper || m_wallpaper->key != qint64(in.wallpaperRevision))

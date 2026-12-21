@@ -170,6 +170,49 @@ class RenderTests : public QObject {
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
                                  gpu.gaussianBlur(raster, std::numeric_limits<double>::infinity()));
     }
+    void gpuCameraBeautyShaderIdentityMaskAndDarkProtectionContracts() {
+        D3D11ImagePipeline gpu;
+        gpu.beginFrame();
+        QImage frame(96, 96, QImage::Format_RGBA8888);
+        const QColor beigeWall(190, 148, 120);
+        const QColor darkEye(10, 8, 7);
+        frame.fill(beigeWall);
+        for (int y = 34; y < 39; ++y)
+            for (int x = 44; x < 52; ++x)
+                frame.setPixelColor(x, y, darkEye);
+
+        const auto src = gpu.uploadFrame(frame);
+        // (0, 0) must be a strict zero-pass identity.
+        const auto untouched = gpu.applyCameraBeauty(src, {0.0, 0.0});
+        QCOMPARE(untouched.texture.Get(), src.texture.Get());
+
+        CameraBeautyFaceRegion face;
+        face.centerX = 0.5f;
+        face.centerY = 0.42f;
+        face.radiusX = 0.18f;
+        face.radiusY = 0.22f;
+        face.opacity = 1.0f;
+
+        const auto beautified = gpu.applyCameraBeauty(src, {0.60, 0.70}, {face});
+        QVERIFY(beautified.isValid());
+        QVERIFY(beautified.texture.Get() != src.texture.Get());
+        const QImage out = gpu.readback(beautified);
+
+        // Background skin-colored wall outside face+neck region is 100% unchanged.
+        QCOMPARE(out.pixelColor(4, 4), beigeWall);
+        QCOMPARE(out.pixelColor(90, 10), beigeWall);
+        // Dark eye/brow pixels inside the face stay protected.
+        const QColor eyeOut = out.pixelColor(48, 36);
+        QVERIFY(std::abs(eyeOut.red() - darkEye.red()) <= 1);
+        QVERIFY(std::abs(eyeOut.green() - darkEye.green()) <= 1);
+        QVERIFY(std::abs(eyeOut.blue() - darkEye.blue()) <= 1);
+        // Face cheek and neck bridge skin are lifted cleanly.
+        const QColor faceOut = out.pixelColor(48, 48);
+        const QColor neckOut = out.pixelColor(48, 64);
+        QVERIFY(faceOut.red() > beigeWall.red());
+        QVERIFY(faceOut.blue() > beigeWall.blue());
+        QVERIFY(neckOut.red() > beigeWall.red());
+    }
 };
 QTEST_GUILESS_MAIN(RenderTests)
 #include "RenderTests.moc"

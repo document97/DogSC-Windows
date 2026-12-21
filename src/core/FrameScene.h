@@ -44,6 +44,7 @@ struct FrameScreenScene {
     QVector<FrameMosaicScene> mosaics;
     std::optional<FrameFocusScene> focusEffect;
     double opacity = 1;
+    CameraBeautySettings beauty;
     CompositionRect projectionRect() const {
         return decoration ? decoration->outerRect : finalRect;
     }
@@ -57,6 +58,7 @@ struct FrameCameraScene {
     std::optional<FrameShadow> shadow;
     double opacity = 1;
     bool isMirrored = false;
+    CameraBeautySettings beauty;
 };
 enum class FrameCursorAttachment { screen };
 struct FrameCursorScene {

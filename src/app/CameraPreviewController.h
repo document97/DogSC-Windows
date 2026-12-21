@@ -1,6 +1,8 @@
 #pragma once
 #include "core/CameraBeauty.h"
 #include "platform/windows/WindowsCameraPreview.h"
+#include "platform/windows/WindowsFaceRegionTracker.h"
+#include <QElapsedTimer>
 #include <QImage>
 #include <QMutex>
 #include <QObject>
@@ -76,6 +78,8 @@ class CameraPreviewController : public QObject {
     mutable QMutex m_frameMutex;
     QImage m_rawFrame, m_frame, m_pending;
     CameraBeautySettings m_beauty;
+    std::unique_ptr<WindowsFaceRegionTracker> m_faceTracker;
+    QElapsedTimer m_beautyClock;
     QSize m_pendingSource;
     quint64 m_generation = 0, m_pendingGeneration = 0;
     bool m_presentQueued = false;
