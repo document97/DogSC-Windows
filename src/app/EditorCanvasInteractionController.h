@@ -11,9 +11,11 @@
 #include <QImage>
 #include <QObject>
 #include <QPointer>
+#include <QRectF>
 #include <QSizeF>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QVector>
 #include <optional>
 
 namespace dogsc {
@@ -28,6 +30,25 @@ struct CanvasSnapResult {
     std::optional<double> guideY;
 };
 
+struct CanvasAlignmentGaps {
+    double beforeStart = 0.0;
+    double beforeEnd = 0.0;
+    double afterStart = 0.0;
+    double afterEnd = 0.0;
+};
+
+struct CanvasAlignmentAxis {
+    double position = 0.5;
+    std::optional<double> guide;
+    std::optional<CanvasAlignmentGaps> gaps;
+};
+
+struct CanvasOverlayAlignmentResult {
+    CompositionPoint point;
+    CanvasAlignmentAxis x;
+    CanvasAlignmentAxis y;
+};
+
 struct MosaicSnapResult {
     NormalizedOverlayRect rect;
     std::optional<double> guideX;
@@ -38,6 +59,9 @@ namespace CanvasDirectMath {
 double normalizedSnapThreshold(double axisTravel, double minLimit = 0.005, double maxLimit = 0.03);
 CanvasSnapResult snapNormalizedCenter(CompositionPoint proposed, QSizeF normalizedSize,
                                       QSizeF canvasSize);
+CanvasOverlayAlignmentResult alignOverlayCenter(CompositionPoint proposed, QSizeF normalizedSize,
+                                                const QVector<QRectF> &peers, QSizeF canvasSize,
+                                                bool enabled = true);
 MosaicSnapResult snapMosaicRect(NormalizedOverlayRect proposed, double thresholdX,
                                 double thresholdY);
 MosaicSnapResult snapMosaicResize(NormalizedOverlayRect proposed, const QString &corner,
@@ -62,6 +86,7 @@ class EditorCanvasInteractionController : public QObject {
     Q_PROPERTY(QVariantMap selectedQuickBar READ selectedQuickBar NOTIFY overlayChanged)
     Q_PROPERTY(double snapGuideX READ snapGuideX NOTIFY snapChanged)
     Q_PROPERTY(double snapGuideY READ snapGuideY NOTIFY snapChanged)
+    Q_PROPERTY(QVariantList spacingGuides READ spacingGuides NOTIFY snapChanged)
 
   public:
     explicit EditorCanvasInteractionController(EditorWindowController *owner,
@@ -112,6 +137,9 @@ class EditorCanvasInteractionController : public QObject {
     }
     double snapGuideY() const {
         return m_snapGuideY.value_or(-1.0);
+    }
+    QVariantList spacingGuides() const {
+        return m_spacingGuides;
     }
 
     // Screen & Camera direct drag/resize
@@ -198,7 +226,11 @@ class EditorCanvasInteractionController : public QObject {
     void errorOccurred(const QString &message);
 
   private:
-    void setSnapGuides(std::optional<double> gx, std::optional<double> gy);
+    void setSnapGuides(std::optional<double> gx, std::optional<double> gy,
+                       QVariantList spacing = {});
+    QVector<QRectF> collectAlignmentPeers(const QString &excludeKind,
+                                          const QString &excludeId) const;
+    QVariantList buildSpacingGuides(const CanvasOverlayAlignmentResult &aligned) const;
     void clearDragState();
     EditorCanvasEditScope activeScreenScope() const;
     EditorCanvasEditScope activeCameraScope() const;
@@ -248,6 +280,8 @@ class EditorCanvasInteractionController : public QObject {
 
     std::optional<double> m_snapGuideX;
     std::optional<double> m_snapGuideY;
+    QVariantList m_spacingGuides;
+    QVector<QRectF> m_alignmentPeers;
 
     // Active drag origins
     EditorCanvasEditScope m_activeScope;

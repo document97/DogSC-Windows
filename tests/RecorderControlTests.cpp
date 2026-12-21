@@ -1288,6 +1288,84 @@ class RecorderControlTests : public QObject {
         QCOMPARE(rtCfg.systemAudioProcessId, std::optional<quint32>(4242));
         QCOMPARE(rtCfg.systemAudioAppName, std::optional<QString>(QStringLiteral("Spotify")));
     }
+
+    void phase3BCountdownStorageEstimateAndExportPreferencesContract() {
+        // 1. Multi-FPS primary track storage estimation scales monotonically across all 7 Windows frame rates
+        //    (respecting the 12 Mbps 1080p floor at 24/30 fps, then strictly increasing from 30 through 165 fps).
+        QVector<qint64> estimates;
+        qint64 prevBytes = 0;
+        for (int fps : {24, 30, 45, 60, 90, 120, 165}) {
+            const qint64 bytes = CaptureReadiness::estimatedRecordingBytes(
+                QSize(1920, 1080), fps, CaptureCodec::hevc, 60.0);
+            QVERIFY(bytes > 0);
+            QVERIFY(bytes >= prevBytes);
+            estimates.push_back(bytes);
+            prevBytes = bytes;
+        }
+        for (int i = 2; i < estimates.size(); ++i)
+            QVERIFY(estimates[i] > estimates[i - 1]);
+
+        // 2. Preferences default OFF for countdown, ON for floating preview, and persist export defaults.
+        QTemporaryDir dir;
+        QSettings store(dir.filePath(QStringLiteral("p3b.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        QCOMPARE(prefs.recordingCountdownEnabled(), false);
+        QCOMPARE(prefs.floatingCameraPreviewEnabled(), true);
+        QCOMPARE(prefs.defaultHidesDesktopFiles(), false);
+        QCOMPARE(prefs.defaultHidesDock(), false);
+        prefs.setDefaultExportVideoCodec(ExportVideoCodec::hevc);
+        prefs.setDefaultExportQuality(ExportQuality::maximum);
+        QCOMPARE(prefs.defaultExportVideoCodec(), ExportVideoCodec::hevc);
+        QCOMPARE(prefs.defaultExportQuality(), ExportQuality::maximum);
+
+        // 3. Cancellable 3s countdown state machine in RecorderModel.
+        RecorderModel::Dependencies deps;
+        deps.cameras = [] { return QVector<CaptureInputDeviceInfo>{}; };
+        deps.microphones = [] { return QVector<CaptureInputDeviceInfo>{}; };
+        deps.setup.displays = [] { return QVector<CaptureDisplayInfo>{display(1, QStringLiteral("主屏"))}; };
+        deps.setup.windows = [] { return QVector<CaptureWindowInfo>{}; };
+        deps.setup.readiness = [](int rate, CaptureCodec codec, std::optional<quint32>) {
+            CaptureReadiness r;
+            r.availableDiskBytes = qint64(20) * 1024 * 1024 * 1024;
+            r.estimatedOneMinuteBytes =
+                CaptureReadiness::estimatedRecordingBytes(QSize(1920, 1080), rate, codec, 60.0);
+            r.targetFrameRate = rate;
+            r.captureCodec = codec;
+            return r;
+        };
+        deps.registersMarkerHotKey = false;
+        deps.deviceRefreshDelaysMs = {};
+        deps.countdownTickMs = 150;
+
+        RecorderModel model(&prefs, dir.filePath(QStringLiteral("work")), deps);
+        QCOMPARE(model.countdownEnabled(), false);
+        QCOMPARE(model.countingDown(), false);
+        QCOMPARE(model.countdownSeconds(), 0);
+        QVERIFY(model.storageEstimateText().contains(QStringLiteral("主轨估算")));
+
+        const qint64 est60 = model.estimatedOneMinuteBytes();
+        model.setCaptureFrameRate(120);
+        QVERIFY(model.estimatedOneMinuteBytes() > est60);
+
+        // Confirm display target so startAvailability() == ready.
+        model.selectCaptureSource(QStringLiteral("display"));
+        model.selector()->chooseDisplay(1);
+        QVERIFY(model.canStartRecording());
+
+        // Enable countdown, start recording, verify 3s countdown starts and can be cancelled mid-flight.
+        model.setCountdownEnabled(true);
+        QCOMPARE(prefs.recordingCountdownEnabled(), true);
+        model.startRecording();
+        QCOMPARE(model.countingDown(), true);
+        QCOMPARE(model.countdownSeconds(), 3);
+        QCOMPARE(model.phase(), QStringLiteral("setup"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(model.countdownSeconds(), 2, 1000);
+        model.cancelCountdown();
+        QCOMPARE(model.countingDown(), false);
+        QCOMPARE(model.countdownSeconds(), 0);
+        QCOMPARE(model.phase(), QStringLiteral("setup"));
+    }
 };
 
 QTEST_MAIN(RecorderControlTests)

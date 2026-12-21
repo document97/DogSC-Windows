@@ -35,6 +35,10 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(QString previewMode READ previewMode WRITE setPreviewMode NOTIFY changed)
     Q_PROPERTY(QString defaultExportCodec READ defaultExportCodec WRITE setDefaultExportCodec NOTIFY changed)
     Q_PROPERTY(QString defaultExportQuality READ defaultExportQuality WRITE setDefaultExportQuality NOTIFY changed)
+    Q_PROPERTY(bool recordingCountdownEnabled READ recordingCountdownEnabled WRITE setRecordingCountdownEnabled NOTIFY changed)
+    Q_PROPERTY(bool floatingCameraPreviewEnabled READ floatingCameraPreviewEnabled WRITE setFloatingCameraPreviewEnabled NOTIFY changed)
+    Q_PROPERTY(bool hidesDesktopFiles READ hidesDesktopFiles WRITE setHidesDesktopFiles NOTIFY changed)
+    Q_PROPERTY(bool hidesDock READ hidesDock WRITE setHidesDock NOTIFY changed)
     Q_PROPERTY(QString cameraShape READ cameraShape WRITE setCameraShape NOTIFY changed)
     Q_PROPERTY(bool recordsSystemAudio READ recordsSystemAudio WRITE setRecordsSystemAudio NOTIFY changed)
     Q_PROPERTY(bool recordsMicrophone READ recordsMicrophone WRITE setRecordsMicrophone NOTIFY changed)
@@ -119,6 +123,22 @@ class AppSettingsController : public QObject {
     void setDefaultExportCodec(const QString &);
     QString defaultExportQuality() const;
     void setDefaultExportQuality(const QString &);
+    bool recordingCountdownEnabled() const {
+        return m_preferences->recordingCountdownEnabled();
+    }
+    void setRecordingCountdownEnabled(bool);
+    bool floatingCameraPreviewEnabled() const {
+        return m_preferences->floatingCameraPreviewEnabled();
+    }
+    void setFloatingCameraPreviewEnabled(bool);
+    bool hidesDesktopFiles() const {
+        return m_preferences->defaultHidesDesktopFiles();
+    }
+    void setHidesDesktopFiles(bool);
+    bool hidesDock() const {
+        return m_preferences->defaultHidesDock();
+    }
+    void setHidesDock(bool);
     QString cameraShape() const;
     void setCameraShape(const QString &);
     bool recordsSystemAudio() const {

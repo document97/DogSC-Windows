@@ -260,6 +260,11 @@ class EditorTimelineController : public QObject {
 
     Q_INVOKABLE void selectPrimarySegment(const QString &id, bool shiftHeld = false,
                                           bool ctrlHeld = false);
+    static int computePrimaryReorderTargetIndex(const QVector<ResolvedSegment> &segments,
+                                                const QString &segmentId,
+                                                double translationSeconds);
+    Q_INVOKABLE int previewPrimaryReorderIndex(const QString &segmentId,
+                                               double translationSeconds) const;
     Q_INVOKABLE void selectZoom(const QString &id);
     Q_INVOKABLE void selectScreenMotion(const QString &id);
     Q_INVOKABLE void selectCameraMotion(const QString &id);

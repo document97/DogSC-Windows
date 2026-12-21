@@ -713,7 +713,11 @@ Item {
                 x: root.labelColWidth + 1
                 width: Math.max(parent.width - root.labelColWidth - 1, 100)
                 height: parent.height
-                contentWidth: root.docWidth
+                readonly property real trailingDropPadding: width > 260 ? Math.min(Math.max(width * 0.16, 120), 200) : 0
+                property bool primaryReorderActive: false
+                property string primaryReorderId: ""
+                property int primaryReorderTargetIndex: -1
+                contentWidth: root.docWidth + trailingDropPadding
                 contentHeight: Math.max(lanesColumn.implicitHeight, height)
                 boundsBehavior: Flickable.StopAtBounds
                 interactive: false
@@ -729,7 +733,7 @@ Item {
                         } else if (Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y) ||
                                    (event.modifiers & Qt.ShiftModifier)) {
                             const delta = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y
-                            const maxX = Math.max(root.docWidth - root.viewportW, 0)
+                            const maxX = Math.max(trackScroll.contentWidth - root.viewportW, 0)
                             trackScroll.contentX = Math.min(Math.max(trackScroll.contentX - delta * 0.5, 0), maxX)
                         } else if (event.angleDelta.y !== 0) {
                             const target = tl.wheelZoomTarget(event.angleDelta.y / 120.0)
@@ -740,8 +744,32 @@ Item {
 
                 Item {
                     id: docCanvas
-                    width: root.docWidth
+                    width: root.docWidth + trackScroll.trailingDropPadding
                     height: Math.max(lanesColumn.implicitHeight, trackScroll.height)
+
+                    // Trailing drop space divider & end-drop target cue.
+                    Rectangle {
+                        visible: trackScroll.trailingDropPadding > 1
+                        x: root.docWidth; y: 0; width: 1; height: parent.height
+                        color: Qt.alpha(theme.chrome, 0.08)
+                        z: 14
+                    }
+                    Rectangle {
+                        visible: trackScroll.trailingDropPadding > 1 && trackScroll.primaryReorderActive
+                        x: root.docWidth + 6; y: root.rulerH + 6
+                        width: Math.max(trackScroll.trailingDropPadding - 14, 60)
+                        height: Math.max(root.primaryH - 12, 24); radius: 8; z: 15
+                        readonly property bool isEndTarget: trackScroll.primaryReorderTargetIndex >= tl.primarySegments.length - 1
+                        color: isEndTarget ? Qt.alpha(theme.platinumAccent, 0.14) : Qt.alpha(theme.chrome, 0.04)
+                        border.width: isEndTarget ? 1.5 : 1
+                        border.color: isEndTarget ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.18)
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("移至末尾")
+                            font.family: theme.fontFamily; font.pointSize: 8.25; font.weight: Font.Medium
+                            color: parent.isEndTarget ? theme.platinumAccent : theme.secondaryText
+                        }
+                    }
 
                     Column {
                         id: lanesColumn
@@ -891,11 +919,53 @@ Item {
                                         }
                                     }
 
-                                    // Click to select, Alt+Click to split at pointer.
+                                    // Click to select, Alt+Click to split, drag horizontally to reorder using leading/trailing edge.
                                     MouseArea {
                                         anchors.fill: parent
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        property real pressDocX: 0
+                                        property bool draggingReorder: false
+                                        onPressed: mouse => {
+                                            if (mouse.button === Qt.LeftButton) {
+                                                pressDocX = mapToItem(docCanvas, mouse.x, 0).x
+                                                draggingReorder = false
+                                            }
+                                        }
+                                        onPositionChanged: mouse => {
+                                            if (!(mouse.buttons & Qt.LeftButton) || tl.primarySegments.length <= 1)
+                                                return
+                                            const curDocX = mapToItem(docCanvas, mouse.x, 0).x
+                                            const dx = curDocX - pressDocX
+                                            if (!draggingReorder && Math.abs(dx) >= 8) {
+                                                draggingReorder = true
+                                                trackScroll.primaryReorderActive = true
+                                                trackScroll.primaryReorderId = segItem.modelData.id
+                                            }
+                                            if (draggingReorder) {
+                                                const deltaSec = root.timeForDocX(pressDocX + dx) - root.timeForDocX(pressDocX)
+                                                trackScroll.primaryReorderTargetIndex =
+                                                    tl.previewPrimaryReorderIndex(segItem.modelData.id, deltaSec)
+                                            }
+                                        }
+                                        onReleased: mouse => {
+                                            if (draggingReorder) {
+                                                const targetIdx = trackScroll.primaryReorderTargetIndex
+                                                draggingReorder = false
+                                                trackScroll.primaryReorderActive = false
+                                                trackScroll.primaryReorderId = ""
+                                                trackScroll.primaryReorderTargetIndex = -1
+                                                if (targetIdx >= 0)
+                                                    tl.reorderPrimarySegment(segItem.modelData.id, targetIdx)
+                                            }
+                                        }
+                                        onCanceled: {
+                                            draggingReorder = false
+                                            trackScroll.primaryReorderActive = false
+                                            trackScroll.primaryReorderId = ""
+                                            trackScroll.primaryReorderTargetIndex = -1
+                                        }
                                         onClicked: mouse => {
+                                            if (draggingReorder) return
                                             if (mouse.button === Qt.RightButton) {
                                                 tl.selectPrimarySegment(segItem.modelData.id, false, false)
                                                 segMenu.popup()

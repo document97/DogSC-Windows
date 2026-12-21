@@ -35,6 +35,8 @@ class EditorAiAssistantController : public QObject {
     Q_PROPERTY(bool claudeAvailable READ claudeAvailable NOTIFY stateChanged)
     Q_PROPERTY(bool codexAvailable READ codexAvailable NOTIFY stateChanged)
     Q_PROPERTY(bool antigravityAvailable READ antigravityAvailable NOTIFY stateChanged)
+    Q_PROPERTY(QString cliUpdateState READ cliUpdateState NOTIFY cliUpdateChanged)
+    Q_PROPERTY(QString cliUpdateMessage READ cliUpdateMessage NOTIFY cliUpdateChanged)
     Q_PROPERTY(QString cliPath READ cliPath CONSTANT)
 
   public:
@@ -63,7 +65,16 @@ class EditorAiAssistantController : public QObject {
     bool claudeAvailable() const;
     bool codexAvailable() const;
     bool antigravityAvailable() const;
+    QString cliUpdateState() const {
+        return m_cliUpdateState;
+    }
+    QString cliUpdateMessage() const {
+        return m_cliUpdateMessage;
+    }
     QString cliPath() const;
+    using CliUpdateRunner = std::function<void(
+        const QString &provider, std::function<void(const QString &state, const QString &message)>)>;
+    CliUpdateRunner cliUpdateRunner;
     QVariantList messages() const {
         return m_messages;
     }
@@ -95,12 +106,15 @@ class EditorAiAssistantController : public QObject {
     Q_INVOKABLE void clearConversation();
     Q_INVOKABLE void undoLastAiEdit();
     Q_INVOKABLE void copyBridgeInfo();
+    Q_INVOKABLE void checkCliUpdate(const QString &providerId = QString());
+    Q_INVOKABLE void refreshCliAvailability();
 
   signals:
     void panelVisibleChanged();
     void messagesChanged();
     void stateChanged();
     void bridgeChanged();
+    void cliUpdateChanged();
 
   private:
     QString conversationFilePath() const;
@@ -138,6 +152,8 @@ class EditorAiAssistantController : public QObject {
     std::optional<quint64> m_lastAiEditRevision;
     QMetaObject::Connection m_storeHistoryConnection;
     QString m_transientStatus;
+    QString m_cliUpdateState = QStringLiteral("idle");
+    QString m_cliUpdateMessage;
     QVariantList m_messages;
 };
 

@@ -47,6 +47,14 @@ class AppPreferences : public QObject {
     void setDefaultExportVideoCodec(ExportVideoCodec);
     ExportQuality defaultExportQuality() const;
     void setDefaultExportQuality(ExportQuality);
+    bool recordingCountdownEnabled() const;
+    void setRecordingCountdownEnabled(bool);
+    bool floatingCameraPreviewEnabled() const;
+    void setFloatingCameraPreviewEnabled(bool);
+    bool defaultHidesDesktopFiles() const;
+    void setDefaultHidesDesktopFiles(bool);
+    bool defaultHidesDock() const;
+    void setDefaultHidesDock(bool);
     bool timelineHoverPreviewEnabled() const;
     RecordingCameraPreviewShape cameraPreviewShape() const;
     EditorPreviewResolutionMode previewResolutionMode() const;

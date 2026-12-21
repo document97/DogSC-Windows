@@ -145,12 +145,13 @@ void AppPreferences::setAgentBridgeEnabled(bool enabled) {
 }
 QString AppPreferences::aiProvider() const {
     const QString raw = value("ai.provider", "builtin").toString().trimmed();
-    if (raw == "claude" || raw == "codex" || raw == "customCli")
+    if (raw == "claude" || raw == "codex" || raw == "antigravity" || raw == "customCli")
         return raw;
     return QStringLiteral("builtin");
 }
 void AppPreferences::setAiProvider(const QString &provider) {
-    const QString p = (provider == "claude" || provider == "codex" || provider == "customCli")
+    const QString p = (provider == "claude" || provider == "codex" || provider == "antigravity" ||
+                       provider == "customCli")
                           ? provider
                           : QStringLiteral("builtin");
     setValue("ai.provider", p);
@@ -187,6 +188,30 @@ void AppPreferences::setDefaultExportQuality(ExportQuality quality) {
              quality == ExportQuality::compact   ? QStringLiteral("compact")
              : quality == ExportQuality::maximum ? QStringLiteral("maximum")
                                                  : QStringLiteral("high"));
+}
+bool AppPreferences::recordingCountdownEnabled() const {
+    return value("recorder.countdown.enabled", false).toBool();
+}
+void AppPreferences::setRecordingCountdownEnabled(bool enabled) {
+    setValue("recorder.countdown.enabled", enabled);
+}
+bool AppPreferences::floatingCameraPreviewEnabled() const {
+    return value("recorder.camera-preview.enabled", true).toBool();
+}
+void AppPreferences::setFloatingCameraPreviewEnabled(bool enabled) {
+    setValue("recorder.camera-preview.enabled", enabled);
+}
+bool AppPreferences::defaultHidesDesktopFiles() const {
+    return value("recording.hides-desktop-files", false).toBool();
+}
+void AppPreferences::setDefaultHidesDesktopFiles(bool enabled) {
+    setValue("recording.hides-desktop-files", enabled);
+}
+bool AppPreferences::defaultHidesDock() const {
+    return value("recording.hides-dock", false).toBool();
+}
+void AppPreferences::setDefaultHidesDock(bool enabled) {
+    setValue("recording.hides-dock", enabled);
 }
 bool AppPreferences::timelineHoverPreviewEnabled() const {
     return value("editor.timeline.hover-preview-enabled", false).toBool();

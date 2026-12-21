@@ -153,6 +153,18 @@ void AppSettingsController::setDefaultExportQuality(const QString &value) {
     else if (value == QLatin1String("high"))
         m_preferences->setDefaultExportQuality(ExportQuality::high);
 }
+void AppSettingsController::setRecordingCountdownEnabled(bool enabled) {
+    m_preferences->setRecordingCountdownEnabled(enabled);
+}
+void AppSettingsController::setFloatingCameraPreviewEnabled(bool enabled) {
+    m_preferences->setFloatingCameraPreviewEnabled(enabled);
+}
+void AppSettingsController::setHidesDesktopFiles(bool enabled) {
+    m_preferences->setDefaultHidesDesktopFiles(enabled);
+}
+void AppSettingsController::setHidesDock(bool enabled) {
+    m_preferences->setDefaultHidesDock(enabled);
+}
 QString AppSettingsController::cameraShape() const {
     switch (m_preferences->cameraPreviewShape()) {
     case RecordingCameraPreviewShape::roundedSquare: return QStringLiteral("roundedSquare");

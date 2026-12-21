@@ -2320,6 +2320,28 @@ class CoreTests : public QObject {
         QVERIFY(expectedFill.has_value());
         QCOMPARE(*scene.camera->contentFill, *expectedFill);
     }
+    void subtitleCuesStayGluedWhenPrimarySegmentsReorder() {
+        ProjectTimeline tl;
+        tl.sourceSequence.segments = QVector<Segment>{
+            {QStringLiteral("seg-1"), 0.0, 4.0, 1.0},
+            {QStringLiteral("seg-2"), 4.0, 6.0, 1.0},
+        };
+        SubtitleCue cue;
+        cue.id = QStringLiteral("cue-2");
+        cue.timing.startTime = 5.0;
+        cue.timing.duration = 2.0;
+        cue.text = QStringLiteral("第二段口播");
+        tl.subtitleCues.push_back(cue);
+
+        const ProjectTimeline reordered =
+            movePrimarySegment(tl, QStringLiteral("seg-2"), 0, 10.0);
+        QVERIFY(reordered.sourceSequence.segments.has_value());
+        QCOMPARE(reordered.sourceSequence.segments->at(0).id, QStringLiteral("seg-2"));
+        QCOMPARE(reordered.sourceSequence.segments->at(1).id, QStringLiteral("seg-1"));
+        QCOMPARE(reordered.subtitleCues.size(), 1);
+        QVERIFY(std::abs(reordered.subtitleCues.first().timing.startTime - 1.0) < 1e-6);
+        QVERIFY(std::abs(reordered.subtitleCues.first().timing.duration - 2.0) < 1e-6);
+    }
 };
 QTEST_GUILESS_MAIN(CoreTests)
 #include "CoreTests.moc"

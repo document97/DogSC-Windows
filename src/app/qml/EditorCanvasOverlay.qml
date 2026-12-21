@@ -920,6 +920,58 @@ Item {
         z: 51
     }
 
+    // Equal-spacing indicators between 3+ overlays (CanvasGapMarks)
+    Repeater {
+        model: ov.spacingGuides || []
+        delegate: Item {
+            required property var modelData
+            readonly property bool isHoriz: modelData.orientation === "horizontal"
+            readonly property real x0: isHoriz ? root.width * modelData.startNorm : root.width * modelData.axisNorm
+            readonly property real x1: isHoriz ? root.width * modelData.endNorm : root.width * modelData.axisNorm
+            readonly property real y0: isHoriz ? root.height * modelData.axisNorm : root.height * modelData.startNorm
+            readonly property real y1: isHoriz ? root.height * modelData.axisNorm : root.height * modelData.endNorm
+            z: 52
+
+            Rectangle {
+                x: Math.round(Math.min(x0, x1))
+                y: Math.round(Math.min(y0, y1))
+                width: isHoriz ? Math.max(1, Math.round(Math.abs(x1 - x0))) : 1.5
+                height: isHoriz ? 1.5 : Math.max(1, Math.round(Math.abs(y1 - y0)))
+                color: theme.platinumAccent
+            }
+            Rectangle {
+                x: Math.round(x0) - (isHoriz ? 0 : 3)
+                y: Math.round(y0) - (isHoriz ? 3 : 0)
+                width: isHoriz ? 1.5 : 7
+                height: isHoriz ? 7 : 1.5
+                color: theme.platinumAccent
+            }
+            Rectangle {
+                x: Math.round(x1) - (isHoriz ? 0 : 3)
+                y: Math.round(y1) - (isHoriz ? 3 : 0)
+                width: isHoriz ? 1.5 : 7
+                height: isHoriz ? 7 : 1.5
+                color: theme.platinumAccent
+            }
+            Rectangle {
+                x: Math.round((x0 + x1) * 0.5 - width * 0.5)
+                y: Math.round((y0 + y1) * 0.5 - height * 0.5) - (isHoriz ? 11 : 0)
+                height: 16; radius: 8
+                width: gapText.implicitWidth + 10
+                color: Qt.rgba(0.11, 0.12, 0.13, 0.90)
+                border.width: 1; border.color: Qt.alpha(theme.platinumAccent, 0.65)
+                Text {
+                    id: gapText
+                    anchors.centerIn: parent
+                    text: modelData.label || ""
+                    font.family: theme.fontFamily
+                    font.pointSize: 7.5
+                    color: "#FFFFFF"
+                }
+            }
+        }
+    }
+
     // Live drag readout pill (EditorCanvasDragFeedback.swift)
     Rectangle {
         id: dragHud

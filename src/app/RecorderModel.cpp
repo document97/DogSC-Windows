@@ -440,16 +440,26 @@ void RecorderModel::initialize() {
                        m_preferences->value(QStringLiteral("recording.camera-beauty.whitening"), 0.0).toDouble()}
                        .clamped();
         m_cameraPreview.setBeauty(m_beauty);
-        const bool hidesFiles =
-            m_preferences->value(QStringLiteral("recording.hides-desktop-files"), false).toBool();
-        const bool hidesDock =
-            m_preferences->value(QStringLiteral("recording.hides-dock"), false).toBool();
+        const bool hidesFiles = m_preferences->defaultHidesDesktopFiles();
+        const bool hidesDock = m_preferences->defaultHidesDock();
         if (hidesFiles || hidesDock)
             m_setup.setSurfaceVisibility(hidesFiles, hidesDock);
         const int savedFps =
             m_preferences->value(QStringLiteral("recording.capture-frame-rate"), 60).toInt();
         if (isSupportedFrameRate(savedFps))
             m_setup.setCaptureFrameRate(savedFps);
+        connect(m_preferences, &AppPreferences::changed, this, [this](const QString &key) {
+            if (key == QLatin1String("recorder.countdown.enabled") ||
+                key == QLatin1String("recorder.camera-preview.enabled")) {
+                emit changed();
+            } else if (m_phase == Phase::setup &&
+                       (key == QLatin1String("recording.hides-desktop-files") ||
+                        key == QLatin1String("recording.hides-dock"))) {
+                m_setup.setSurfaceVisibility(m_preferences->defaultHidesDesktopFiles(),
+                                             m_preferences->defaultHidesDock());
+                emit changed();
+            }
+        });
     }
     if (!sourceNamed(m_mode))
         m_mode = QStringLiteral("display");
@@ -467,6 +477,24 @@ void RecorderModel::initialize() {
     });
     m_clock.setInterval(500);
     connect(&m_clock, &QTimer::timeout, this, &RecorderModel::elapsedChanged);
+    m_countdownTimer.setInterval(std::max(1, m_dependencies.countdownTickMs));
+    connect(&m_countdownTimer, &QTimer::timeout, this, [this] {
+        if (m_phase != Phase::setup || m_countdownSeconds <= 0) {
+            m_countdownTimer.stop();
+            m_countdownSeconds = 0;
+            emit changed();
+            return;
+        }
+        --m_countdownSeconds;
+        if (m_countdownSeconds <= 0) {
+            m_countdownTimer.stop();
+            m_countdownSeconds = 0;
+            emit changed();
+            beginCaptureNow();
+            return;
+        }
+        emit changed();
+    });
     m_qualityTimer.setInterval(1000);
     connect(&m_qualityTimer, &QTimer::timeout, this, &RecorderModel::sampleQuality);
     // Fast meter updates stay outside `changed` so the island is not rebuilt
@@ -1281,9 +1309,46 @@ void RecorderModel::setResolutionLimit(const QString &name) {
             return m_setup.setResolutionLimit(limit);
 }
 
+bool RecorderModel::countdownEnabled() const {
+    return m_preferences && m_preferences->recordingCountdownEnabled();
+}
+
+void RecorderModel::setCountdownEnabled(bool enabled) {
+    if (m_preferences)
+        m_preferences->setRecordingCountdownEnabled(enabled);
+    if (!enabled && countingDown())
+        cancelCountdown();
+    else
+        emit changed();
+}
+
+bool RecorderModel::floatingCameraPreviewEnabled() const {
+    return !m_preferences || m_preferences->floatingCameraPreviewEnabled();
+}
+
+void RecorderModel::setFloatingCameraPreviewEnabled(bool enabled) {
+    if (m_preferences)
+        m_preferences->setFloatingCameraPreviewEnabled(enabled);
+    emit changed();
+}
+
+QString RecorderModel::storageEstimateText() const {
+    const auto &r = m_setup.readiness();
+    auto formatBytes = [](qint64 bytes) -> QString {
+        const double mb = double(std::max<qint64>(0, bytes)) / (1024.0 * 1024.0);
+        if (mb >= 1024.0)
+            return QString::number(mb / 1024.0, 'f', 1) + QStringLiteral(" GB");
+        return QString::number(std::max(1, int(std::round(mb)))) + QStringLiteral(" MB");
+    };
+    const QString perMin = formatBytes(r.estimatedOneMinuteBytes) + QStringLiteral("/分钟");
+    if (r.availableDiskBytes && *r.availableDiskBytes > 0)
+        return QStringLiteral("主轨估算 %1 · 可用 %2").arg(perMin, formatBytes(*r.availableDiskBytes));
+    return QStringLiteral("主轨估算 %1").arg(perMin);
+}
+
 void RecorderModel::setHidesDesktopFiles(bool enabled) {
     if (m_preferences)
-        m_preferences->setValue(QStringLiteral("recording.hides-desktop-files"), enabled);
+        m_preferences->setDefaultHidesDesktopFiles(enabled);
     m_setup.setSurfaceVisibility(enabled, std::nullopt);
     if ((m_phase == Phase::recording || m_phase == Phase::preparing) && m_runId) {
         const auto &c = m_setup.configuration();
@@ -1293,7 +1358,7 @@ void RecorderModel::setHidesDesktopFiles(bool enabled) {
 
 void RecorderModel::setHidesDock(bool enabled) {
     if (m_preferences)
-        m_preferences->setValue(QStringLiteral("recording.hides-dock"), enabled);
+        m_preferences->setDefaultHidesDock(enabled);
     m_setup.setSurfaceVisibility(std::nullopt, enabled);
     if ((m_phase == Phase::recording || m_phase == Phase::preparing) && m_runId) {
         const auto &c = m_setup.configuration();
@@ -1325,7 +1390,43 @@ void RecorderModel::resumeLiveInputsForSetup() {
         startMicrophoneMeter(*c.microphoneDeviceId);
 }
 
+void RecorderModel::cancelCountdown() {
+    if (m_countdownSeconds <= 0 && !m_countdownTimer.isActive())
+        return;
+    m_countdownTimer.stop();
+    m_countdownSeconds = 0;
+    if (m_phase == Phase::setup && !m_cameraStudioOpen)
+        m_setup.recordingStartDidNotProceed();
+    emit changed();
+}
+
 void RecorderModel::startRecording() {
+    if (m_phase != Phase::setup || countingDown())
+        return;
+    if (countdownEnabled()) {
+        switch (startAvailability()) {
+        case RecorderStartAvailability::needsCaptureTarget:
+            return setErrorMessage(m_cameraStudioOpen ? QStringLiteral("未发现可用摄像头设备。")
+                                                      : QStringLiteral("请先选择显示器、窗口、区域或设备。"));
+        case RecorderStartAvailability::preparingCamera:
+            return setErrorMessage(
+                QStringLiteral("摄像头正在建立实时画面并确认分辨率与帧率，请稍候再开始录制。"));
+        case RecorderStartAvailability::ready:
+            break;
+        }
+        m_setup.refreshReadiness();
+        if (const auto message = m_setup.readiness().insufficientDiskMessage())
+            return setErrorMessage(*message);
+        setErrorMessage({});
+        m_countdownSeconds = 3;
+        m_countdownTimer.start(std::max(1, m_dependencies.countdownTickMs));
+        emit changed();
+        return;
+    }
+    beginCaptureNow();
+}
+
+void RecorderModel::beginCaptureNow() {
     if (m_phase != Phase::setup)
         return;
     struct DidNotProceed {
@@ -1386,6 +1487,10 @@ void RecorderModel::startRecording() {
     RecorderProject project;
     project.capture = plan->configuration;
     project.exportSettings.frameRate = plan->configuration.captureFrameRate;
+    if (m_preferences) {
+        project.exportSettings.videoCodec = m_preferences->defaultExportVideoCodec();
+        project.exportSettings.quality = m_preferences->defaultExportQuality();
+    }
     const auto createdAt = QDateTime::currentDateTime();
     project.title = RecordingProjectNaming::title(plan->configuration, createdAt);
     if (const auto custom = m_titleDraft.trimmed(); !custom.isEmpty())
@@ -1445,7 +1550,8 @@ void RecorderModel::startRecording() {
 
 void RecorderModel::updateCameraPreview() {
     const auto &c = m_setup.configuration();
-    const bool wanted = c.recordsCamera && c.cameraDeviceId && !c.cameraDeviceId->isEmpty();
+    const bool wanted = floatingCameraPreviewEnabled() && c.recordsCamera && c.cameraDeviceId &&
+                        !c.cameraDeviceId->isEmpty();
     switch (m_phase) {
     case Phase::setup:
         m_cameraPreview.endRecording();

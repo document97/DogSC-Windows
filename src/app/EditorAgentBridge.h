@@ -56,6 +56,7 @@ class EditorAgentBridge : public QObject {
 
     QJsonObject projectSummaryJson() const;
     QJsonObject timelineSnapshotJson() const;
+    QJsonObject analyzePauseGroupsJson(double minPauseDuration = 0.6) const;
     QJsonObject executeActions(const QJsonArray &actions,
                                const QString &undoLabel = QStringLiteral("AI 编辑"));
 

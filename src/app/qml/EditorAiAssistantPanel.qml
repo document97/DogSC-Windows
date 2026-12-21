@@ -145,44 +145,62 @@ Rectangle {
 
         Rectangle { width: parent.width; height: 1; color: theme.hairline }
 
-        // 2b. AI Provider switcher (Built-in SSE / Claude Code CLI / Codex CLI / Custom CLI)
+        // 2b. AI Provider switcher (Built-in SSE / Claude Code CLI / Codex CLI / Antigravity / Custom CLI)
         Item {
             width: parent.width
-            height: 34
-            Row {
+            height: ai.cliUpdateMessage.length > 0 ? 54 : 34
+            Column {
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.leftMargin: 10; anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
-                Repeater {
-                    model: [
-                        { id: "builtin", label: qsTr("内置/API") },
-                        { id: "claude", label: "Claude" },
-                        { id: "codex", label: "Codex" },
-                        { id: "customCli", label: qsTr("自定CLI") }
-                    ]
-                    delegate: Rectangle {
-                        required property var modelData
-                        readonly property bool active: ai.provider === modelData.id
-                        height: 22
-                        width: Math.floor((parent.width - 12) / 4)
-                        radius: 6
-                        color: active ? Qt.alpha(theme.platinumAccent, 0.22) : Qt.alpha(theme.chrome, 0.05)
-                        border.width: 1
-                        border.color: active ? Qt.alpha(theme.platinumAccent, 0.55) : Qt.alpha(theme.chrome, 0.08)
-                        Text {
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            font.family: theme.fontFamily
-                            font.pointSize: 7.75
-                            font.weight: active ? Font.DemiBold : Font.Normal
-                            color: active ? theme.platinumAccent : theme.secondaryText
-                        }
-                        MouseArea {
-                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                            onClicked: ai.provider = modelData.id
+                Row {
+                    width: parent.width
+                    spacing: 4
+                    Repeater {
+                        model: [
+                            { id: "builtin", label: qsTr("内置/API") },
+                            { id: "claude", label: "Claude" },
+                            { id: "codex", label: "Codex" },
+                            { id: "antigravity", label: "Agy" },
+                            { id: "customCli", label: qsTr("自定") }
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool active: ai.provider === modelData.id
+                            height: 22
+                            width: Math.floor((parent.width - 16) / 5)
+                            radius: 6
+                            color: active ? Qt.alpha(theme.platinumAccent, 0.22) : Qt.alpha(theme.chrome, 0.05)
+                            border.width: 1
+                            border.color: active ? Qt.alpha(theme.platinumAccent, 0.55) : Qt.alpha(theme.chrome, 0.08)
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.family: theme.fontFamily
+                                font.pointSize: 7.5
+                                font.weight: active ? Font.DemiBold : Font.Normal
+                                color: active ? theme.platinumAccent : theme.secondaryText
+                            }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    ai.provider = modelData.id
+                                    if (modelData.id === "claude" || modelData.id === "codex" || modelData.id === "antigravity")
+                                        ai.checkCliUpdate(modelData.id)
+                                }
+                            }
                         }
                     }
+                }
+                Text {
+                    visible: ai.cliUpdateMessage.length > 0
+                    width: parent.width
+                    text: ai.cliUpdateMessage
+                    font.family: theme.fontFamily
+                    font.pointSize: 7.5
+                    color: ai.cliUpdateState === "failed" ? theme.recording : theme.secondaryText
+                    elide: Text.ElideRight
                 }
             }
         }
