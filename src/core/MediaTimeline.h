@@ -42,6 +42,7 @@ struct TimelineMediaSlice {
     QString id, segmentId;
     double outputStart = 0, sourceStart = 0, duration = 0, sourceTimeScale = 1;
     QString sourcePathOverride;
+    bool isFreezeFrame = false;
     bool operator==(const TimelineMediaSlice &) const = default;
     double outputEnd() const {
         return outputStart + duration;
@@ -56,7 +57,8 @@ class TimelineMediaPlan {
     explicit TimelineMediaPlan(const TimelineMap &primary);
     TimelineMediaPlan(const TimelineMap &map, const MediaTimelinePlacement &auxiliary,
                       const QVector<SyncAnchor> &anchors = {},
-                      std::optional<MediaTimeRange> available = std::nullopt);
+                      std::optional<MediaTimeRange> available = std::nullopt,
+                      bool includeFreezeFrames = false);
     double outputDuration() const {
         return m_duration;
     }

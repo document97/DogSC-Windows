@@ -19,13 +19,19 @@ class ScreenMotionTrack {
         return m_clips;
     }
     std::optional<ScreenMotionClip> activeClip(double time) const;
+    std::optional<ScreenMotionClip> adjacentPrevious(const ScreenMotionClip &clip) const;
     ScreenMotionSample
     sampleLayout(double time, const ScreenMotionState &base, const MotionStyle &motion = {},
-                 std::optional<ScreenAnchorViewport> viewport = std::nullopt) const;
-    ScreenMotionState sample(double time, const ScreenMotionState &base,
-                             const MotionStyle &motion = {},
-                             std::optional<ScreenAnchorViewport> viewport = std::nullopt) const {
-        return sampleLayout(time, base, motion, viewport).state;
+                 std::optional<ScreenAnchorViewport> viewport = std::nullopt,
+                 std::optional<CompositionPoint> automaticFocus = std::nullopt,
+                 std::optional<CompositionPoint> inheritedAutomaticFocus = std::nullopt) const;
+    ScreenMotionState
+    sample(double time, const ScreenMotionState &base, const MotionStyle &motion = {},
+           std::optional<ScreenAnchorViewport> viewport = std::nullopt,
+           std::optional<CompositionPoint> automaticFocus = std::nullopt,
+           std::optional<CompositionPoint> inheritedAutomaticFocus = std::nullopt) const {
+        return sampleLayout(time, base, motion, viewport, automaticFocus, inheritedAutomaticFocus)
+            .state;
     }
 
   private:
@@ -35,10 +41,13 @@ class ScreenMotionTrack {
     bool touchesNext(qsizetype index) const;
     std::optional<ScreenMotionSample>
     returnFalloff(qsizetype index, const ScreenMotionState &base, double time,
-                  const MotionStyle &motion, std::optional<ScreenAnchorViewport> viewport) const;
-    ScreenMotionSample scanningSample(double time, const ScreenMotionState &base,
-                                      const MotionStyle &motion,
-                                      std::optional<ScreenAnchorViewport> viewport) const;
+                  const MotionStyle &motion, std::optional<ScreenAnchorViewport> viewport,
+                  std::optional<CompositionPoint> automaticFocus = std::nullopt) const;
+    ScreenMotionSample
+    scanningSample(double time, const ScreenMotionState &base, const MotionStyle &motion,
+                   std::optional<ScreenAnchorViewport> viewport,
+                   std::optional<CompositionPoint> automaticFocus = std::nullopt,
+                   std::optional<CompositionPoint> inheritedAutomaticFocus = std::nullopt) const;
 };
 
 // RecorderCore/ScreenMotionCreationStyle.swift: reusable appearance and
@@ -47,6 +56,9 @@ struct ScreenMotionCreationStyle {
     bool operator==(const ScreenMotionCreationStyle &) const = default;
     ScreenMotionState target;
     std::optional<FocusEffect> focusEffect;
+    ZoomOrigin origin = ZoomOrigin::manual;
+    bool dynamicTilt = false;
+    MotionPaceMode paceMode = MotionPaceMode::hold;
     ZoomEasingPreset easing = ZoomEasingPreset::cubic;
     ZoomBezierCurve customCurve{.65, 0, .35, 1};
     double leadInDuration = .7;

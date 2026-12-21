@@ -127,6 +127,10 @@ ZoomClip ZoomClip::decode(const QJsonObject &o) {
     clip.scale = number(o, "scale", 1.6);
     clip.focus = point(o, "focus", {.5, .5});
     clip.origin = enumeration(o, "origin", {"automatic", "manual"}, ZoomOrigin::manual);
+    const QString paceStr = string(o, "paceMode");
+    clip.paceMode = (paceStr == QStringLiteral("缓缓推进") || paceStr == QLatin1String("slowPush"))
+                        ? MotionPaceMode::slowPush
+                        : MotionPaceMode::hold;
     clip.easing = enumeration(o, "easing", easings, ZoomEasingPreset::cubic);
     if (present(o, "customCurve"))
         clip.customCurve = decodeCurve(object(o, "customCurve"));
@@ -157,6 +161,8 @@ QJsonObject ZoomClip::encode() const {
                        {"exitDuration", exitDuration},
                        {"enterProgressOffset", enterProgressOffset},
                        {"exitProgressOffset", exitProgressOffset}};
+    if (paceMode == MotionPaceMode::slowPush)
+        result["paceMode"] = QStringLiteral("缓缓推进");
     if (focusEffect)
         result["focusEffect"] = focusEffect->encode();
     json::encodeOptional(result, "preferredEnterDuration", preferredEnterDuration);
@@ -239,7 +245,8 @@ QVector<ZoomClip> resolveZoomTransitions(const QVector<ZoomClip> &animations, do
                 clip.exitProgressOffset = 0;
             clip.exitDuration = std::min(exit, std::max(duration - clip.endTime, 0.0));
         }
-        clip.enterDuration = std::min(enter, clip.duration());
+        clip.enterDuration =
+            clip.paceMode == MotionPaceMode::slowPush ? clip.duration() : std::min(enter, clip.duration());
         result.push_back(clip);
     }
     return result;
@@ -311,16 +318,20 @@ ZoomSample ZoomTrack::sample(double time, const MotionStyle &motion,
     const auto &clip = m_animations[*index];
     const auto focus = targetFocus(clip, automaticFocus);
     const auto previous = adjacentPrevious(clip);
-    const double requested = previous && clip.enterDuration <= .001
-                                 ? motion.defaultZoomTransitionDuration
-                                 : clip.enterDuration,
+    const bool isSlowPush = clip.paceMode == MotionPaceMode::slowPush;
+    const double requested = isSlowPush ? clip.duration()
+                                        : (previous && clip.enterDuration <= .001
+                                               ? motion.defaultZoomTransitionDuration
+                                               : clip.enterDuration),
                  enter = std::min(requested, clip.duration());
     double progress;
-    if (enter > .001 && time < clip.startTime + enter) {
-        const double local = (time - clip.startTime) / enter,
-                     offset = reanchor ? 0 : clip.enterProgressOffset;
-        progress =
-            zoomEasedProgress(offset + (1 - offset) * local, clip.easing, clip.customCurve, motion);
+    if (enter > .001 && (isSlowPush ? time <= clip.endTime : time < clip.startTime + enter)) {
+        const double local = std::clamp((time - clip.startTime) / enter, 0.0, 1.0),
+                     offset = reanchor ? 0 : clip.enterProgressOffset,
+                     linear = offset + (1 - offset) * local;
+        progress = isSlowPush
+                       ? ZoomBezierCurve(.28, .08, .72, .92).value(linear)
+                       : zoomEasedProgress(linear, clip.easing, clip.customCurve, motion);
     } else if (time <= clip.endTime)
         progress = 1;
     else if (clip.exitDuration > .001) {

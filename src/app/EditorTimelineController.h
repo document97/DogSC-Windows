@@ -145,6 +145,7 @@ class EditorTimelineController : public QObject {
     Q_PROPERTY(bool canReattachSelectedAudio READ canReattachSelectedAudio NOTIFY selectionOrTimeChanged)
 
     Q_PROPERTY(bool canSplit READ canSplit NOTIFY selectionOrTimeChanged)
+    Q_PROPERTY(bool canFreeze READ canFreeze NOTIFY selectionOrTimeChanged)
     Q_PROPERTY(bool canDelete READ canDelete NOTIFY selectionOrTimeChanged)
     Q_PROPERTY(bool canCopySelectedClip READ canCopySelectedClip NOTIFY selectionOrTimeChanged)
     Q_PROPERTY(bool hasCopiedClip READ hasCopiedClip NOTIFY clipboardChanged)
@@ -222,6 +223,7 @@ class EditorTimelineController : public QObject {
     bool canReattachSelectedAudio() const;
 
     bool canSplit() const;
+    bool canFreeze() const;
     bool canDelete() const;
     bool canCopySelectedClip() const;
     bool hasCopiedClip() const;
@@ -302,6 +304,11 @@ class EditorTimelineController : public QObject {
                                             double opacity, bool aboveCamera);
 
     Q_INVOKABLE void splitAtPlayhead();
+    Q_INVOKABLE void freezeAtPlayhead(double durationSeconds = 2.0);
+    Q_INVOKABLE void freezePrimarySegmentAtPlayhead(const QString &segmentId,
+                                                    double durationSeconds = 2.0);
+    Q_INVOKABLE void freezeVideoOverlayAtPlayhead(const QString &clipId,
+                                                  double durationSeconds = 2.0);
     Q_INVOKABLE void rippleTrimBeforePlayhead();
     Q_INVOKABLE void rippleTrimAfterPlayhead();
     Q_INVOKABLE bool deleteSelection();

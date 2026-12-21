@@ -419,23 +419,27 @@ ProjectTimeline trimPrimarySegment(const ProjectTimeline &timeline, const QStrin
     if (std::abs(time - boundary) <= epsilon)
         return timeline;
     if ((left && time < boundary - epsilon) || (!left && time > boundary + epsilon)) {
-        double neighbor = left ? 0 : duration;
-        for (qsizetype i = 0; i < segments.size(); ++i)
-            if (i != index) {
-                const auto &s = segments[i];
-                if (left && s.sourceStart + s.sourceDuration <= resolved.sourceStart + epsilon)
-                    neighbor = std::max(neighbor, s.sourceStart + s.sourceDuration);
-                if (!left && s.sourceStart >= resolved.sourceEnd() - epsilon)
-                    neighbor = std::min(neighbor, s.sourceStart);
-            }
         const double amount = std::abs(time - boundary),
                      sourceAmount = amount * resolved.playbackRate;
-        const double available =
-            std::max(left ? resolved.sourceStart - neighbor : neighbor - resolved.sourceEnd(), 0.0);
-        require(sourceAmount <= available + epsilon, "恢复裁剪不能覆盖其他保留的素材。");
-        if (left)
-            segments[index].sourceStart -= sourceAmount;
-        segments[index].sourceDuration += sourceAmount;
+        if (resolved.isFreezeFrame) {
+            segments[index].sourceDuration += sourceAmount;
+        } else {
+            double neighbor = left ? 0 : duration;
+            for (qsizetype i = 0; i < segments.size(); ++i)
+                if (i != index && !segments[i].isFreezeFrame) {
+                    const auto &s = segments[i];
+                    if (left && s.sourceStart + s.sourceDuration <= resolved.sourceStart + epsilon)
+                        neighbor = std::max(neighbor, s.sourceStart + s.sourceDuration);
+                    if (!left && s.sourceStart >= resolved.sourceEnd() - epsilon)
+                        neighbor = std::min(neighbor, s.sourceStart);
+                }
+            const double available = std::max(
+                left ? resolved.sourceStart - neighbor : neighbor - resolved.sourceEnd(), 0.0);
+            require(sourceAmount <= available + epsilon, "恢复裁剪不能覆盖其他保留的素材。");
+            if (left)
+                segments[index].sourceStart -= sourceAmount;
+            segments[index].sourceDuration += sourceAmount;
+        }
         auto result = insertOutput(timeline, boundary, amount);
         result.sourceSequence.segments = segments;
         validateTimeline(result, duration);
@@ -446,7 +450,8 @@ ProjectTimeline trimPrimarySegment(const ProjectTimeline &timeline, const QStrin
     Deletion deletion;
     if (left) {
         const double sourceAmount = (time - resolved.outputStart) * resolved.playbackRate;
-        segments[index].sourceStart += sourceAmount;
+        if (!resolved.isFreezeFrame)
+            segments[index].sourceStart += sourceAmount;
         segments[index].sourceDuration -= sourceAmount;
         deletion = {resolved.outputStart, time};
     } else {
@@ -572,6 +577,178 @@ ProjectTimeline mergeAdjacentPrimarySegments(const ProjectTimeline &timeline,
     result.segmentSceneStyles.remove(next);
     result.segmentTransitions.remove(next);
     validateTimeline(result, duration);
+    return result;
+}
+ProjectTimeline freezePrimarySegment(const ProjectTimeline &timeline, const QString &segmentId,
+                                     double outputTime, double freezeDuration,
+                                     const QString &freezeId, const QString &rightId,
+                                     double duration) {
+    validateTimeline(timeline, duration);
+    TimelineMap map(duration, timeline.sourceSequence.segments);
+    const auto index = indexOf(map, segmentId);
+    const auto resolved = map.segments()[index];
+    constexpr double boundaryTol = 0.002;
+    require(std::isfinite(outputTime) && std::isfinite(freezeDuration) && freezeDuration > 0.01,
+            "定格时长无效。");
+    require(outputTime >= resolved.outputStart - boundaryTol &&
+                outputTime <= resolved.outputEnd() + boundaryTol,
+            "定格点必须位于目标主片段范围内。");
+    requireNewId(map, freezeId);
+
+    double resolvedTime = std::clamp(outputTime, resolved.outputStart, resolved.outputEnd());
+    const bool atStart = resolvedTime <= resolved.outputStart + boundaryTol;
+    const bool atEnd = !atStart && resolvedTime >= resolved.outputEnd() - boundaryTol;
+    if (atStart)
+        resolvedTime = resolved.outputStart;
+    else if (atEnd)
+        resolvedTime = resolved.outputEnd();
+
+    const double frozenSource =
+        resolved.isFreezeFrame
+            ? resolved.sourceStart
+            : std::clamp(resolved.sourceStart +
+                             (resolvedTime - resolved.outputStart) * resolved.playbackRate,
+                         0.0, duration);
+
+    Segment hold = resolved;
+    hold.id = freezeId;
+    hold.sourceStart = frozenSource;
+    hold.sourceDuration = freezeDuration;
+    hold.playbackRate = 1.0;
+    hold.isFreezeFrame = true;
+
+    auto segments = authored(map);
+    auto result = insertOutput(timeline, resolvedTime, freezeDuration);
+    if (atStart) {
+        segments.insert(index, hold);
+    } else if (atEnd) {
+        segments.insert(index + 1, hold);
+    } else {
+        requireNewId(map, rightId);
+        require(rightId != freezeId, "定格片段与右侧片段 ID 不能重复。");
+        const double leftSourceDur =
+            (resolvedTime - resolved.outputStart) * resolved.playbackRate;
+        const double rightSourceDur = std::max(segments[index].sourceDuration - leftSourceDur, epsilon);
+        Segment right = segments[index];
+        right.id = rightId;
+        if (!resolved.isFreezeFrame)
+            right.sourceStart += leftSourceDur;
+        right.sourceDuration = rightSourceDur;
+        segments[index].sourceDuration = std::max(leftSourceDur, epsilon);
+        segments.insert(index + 1, hold);
+        segments.insert(index + 2, right);
+        copyAudio(result, resolved.id, rightId);
+        if (timeline.segmentSceneStyles.contains(resolved.id))
+            result.segmentSceneStyles.insert(rightId, timeline.segmentSceneStyles.value(resolved.id));
+    }
+    if (timeline.segmentSceneStyles.contains(resolved.id))
+        result.segmentSceneStyles.insert(freezeId, timeline.segmentSceneStyles.value(resolved.id));
+    result.sourceSequence.segments = segments;
+    validateTimeline(result, duration);
+    return result;
+}
+ProjectTimeline freezeVideoOverlay(const ProjectTimeline &timeline, const QString &clipId,
+                                   double outputTime, double freezeDuration,
+                                   const QString &freezeId, const QString &rightId) {
+    constexpr double boundaryTol = 0.002;
+    require(std::isfinite(outputTime) && std::isfinite(freezeDuration) && freezeDuration > 0.01,
+            "定格时长无效。");
+    qsizetype idx = -1;
+    for (qsizetype i = 0; i < timeline.videoClips.size(); ++i) {
+        if (timeline.videoClips[i].id == clipId) {
+            idx = i;
+            break;
+        }
+    }
+    require(idx >= 0, "未找到目标画中画视频片段。");
+    const auto video = timeline.videoClips[idx];
+    require(outputTime >= video.timing.startTime - boundaryTol &&
+                outputTime <= video.timing.endTime() + boundaryTol,
+            "定格点必须位于画中画视频片段范围内。");
+
+    double clampedTime = std::clamp(outputTime, video.timing.startTime, video.timing.endTime());
+    const bool atStart = clampedTime <= video.timing.startTime + boundaryTol;
+    const bool atEnd = !atStart && clampedTime >= video.timing.endTime() - boundaryTol;
+    if (atStart)
+        clampedTime = video.timing.startTime;
+    else if (atEnd)
+        clampedTime = video.timing.endTime();
+
+    const double frozenSource =
+        video.isFreezeFrame
+            ? video.sourceStart
+            : std::max(video.sourceStart +
+                           (clampedTime - video.timing.startTime) * video.playbackRate,
+                       0.0);
+
+    auto result = timeline;
+    result.videoClips.removeAt(idx);
+    if (!atStart) {
+        auto left = video;
+        left.timing.duration = clampedTime - video.timing.startTime;
+        result.videoClips.push_back(left);
+    }
+    if (!atEnd) {
+        auto right = video;
+        right.id = rightId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper()
+                                     : rightId;
+        right.timing.startTime = clampedTime;
+        right.timing.duration = video.timing.endTime() - clampedTime;
+        if (!video.isFreezeFrame)
+            right.sourceStart = frozenSource;
+        result.videoClips.push_back(right);
+    }
+    const qint64 layer = video.layerIndex;
+    for (auto &c : result.videoClips)
+        if (c.layerIndex == layer && c.timing.startTime >= clampedTime - 1e-9)
+            c.timing.startTime += freezeDuration;
+    for (auto &c : result.animationClips)
+        if (c.layerIndex == layer && c.timing.startTime >= clampedTime - 1e-9)
+            c.timing.startTime += freezeDuration;
+    for (auto &c : result.stickerClips)
+        if (c.layerIndex == layer && c.timing.startTime >= clampedTime - 1e-9)
+            c.timing.startTime += freezeDuration;
+
+    auto hold = video;
+    hold.id = freezeId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper()
+                                 : freezeId;
+    hold.timing = OverlayTiming{clampedTime, freezeDuration};
+    hold.sourceStart = frozenSource;
+    hold.playbackRate = 1.0;
+    hold.isFreezeFrame = true;
+    hold.isMuted = true;
+    hold.volume = 0.0;
+    hold.videoAudio.reset();
+    result.videoClips.push_back(hold);
+    return result;
+}
+ProjectTimeline resizeVideoOverlayFreeze(const ProjectTimeline &timeline, const QString &clipId,
+                                         double newDuration) {
+    require(std::isfinite(newDuration) && newDuration > 0.01, "定格时长无效。");
+    qsizetype idx = -1;
+    for (qsizetype i = 0; i < timeline.videoClips.size(); ++i) {
+        if (timeline.videoClips[i].id == clipId && timeline.videoClips[i].isFreezeFrame) {
+            idx = i;
+            break;
+        }
+    }
+    require(idx >= 0, "未找到目标画中画定格片段。");
+    const auto hold = timeline.videoClips[idx];
+    const double delta = newDuration - hold.timing.duration;
+    const double oldEnd = hold.timing.endTime();
+    const qint64 layer = hold.layerIndex;
+    auto result = timeline;
+    for (qsizetype i = 0; i < result.videoClips.size(); ++i)
+        if (i != idx && result.videoClips[i].layerIndex == layer &&
+            result.videoClips[i].timing.startTime >= oldEnd - 1e-9)
+            result.videoClips[i].timing.startTime += delta;
+    for (auto &c : result.animationClips)
+        if (c.layerIndex == layer && c.timing.startTime >= oldEnd - 1e-9)
+            c.timing.startTime += delta;
+    for (auto &c : result.stickerClips)
+        if (c.layerIndex == layer && c.timing.startTime >= oldEnd - 1e-9)
+            c.timing.startTime += delta;
+    result.videoClips[idx].timing.duration = newDuration;
     return result;
 }
 } // namespace dogsc

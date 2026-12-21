@@ -22,6 +22,9 @@ struct Segment {
     QString mediaPath;
     QString mediaName;
     double mediaFileDuration = 0;
+    // True when this primary-track segment holds a single frozen frame at sourceStart
+    // for sourceDuration / playbackRate output seconds.
+    bool isFreezeFrame = false;
     QString resolvedSourceId() const {
         return sourceId.isEmpty() ? QString::fromLatin1(kPrimaryRecordingSourceId) : sourceId;
     }

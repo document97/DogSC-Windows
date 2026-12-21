@@ -1241,6 +1241,9 @@ QVariantMap EditorInspectorController::zoomMap() const {
                 {QStringLiteral("origin"),
                  z.origin == ZoomOrigin::automatic ? QStringLiteral("automatic")
                                                    : QStringLiteral("manual")},
+                {QStringLiteral("paceMode"),
+                 z.paceMode == MotionPaceMode::slowPush ? QStringLiteral("slowPush")
+                                                        : QStringLiteral("hold")},
                 {QStringLiteral("scale"), z.scale},
                 {QStringLiteral("focusX"), z.focus.x},
                 {QStringLiteral("focusY"), z.focus.y},
@@ -1300,6 +1303,13 @@ QVariantMap EditorInspectorController::screenMotionMap() const {
             return QVariantMap{
                 {QStringLiteral("exists"), true},
                 {QStringLiteral("id"), c.id},
+                {QStringLiteral("origin"),
+                 c.origin == ZoomOrigin::automatic ? QStringLiteral("automatic")
+                                                   : QStringLiteral("manual")},
+                {QStringLiteral("dynamicTilt"), c.dynamicTilt},
+                {QStringLiteral("paceMode"),
+                 c.paceMode == MotionPaceMode::slowPush ? QStringLiteral("slowPush")
+                                                        : QStringLiteral("hold")},
                 {QStringLiteral("x"), c.target.position.x},
                 {QStringLiteral("y"), c.target.position.y},
                 {QStringLiteral("scale"), c.target.scale},
@@ -3133,6 +3143,82 @@ void EditorInspectorController::addScreenMotionAtPlayhead() {
     const double dur = std::max(outputDuration(), 0.2);
     const double endT = std::min(t + 1.8, dur);
     m_timeline->createMotionRange(QStringLiteral("screen"), t, std::max(endT, t + 0.16));
+}
+
+void EditorInspectorController::setZoomPaceMode(const QString &mode) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::zoom)
+        return;
+    const auto id = sel->id;
+    const auto pace = (mode == QLatin1String("slowPush") || mode == QStringLiteral("缓缓推进"))
+                          ? MotionPaceMode::slowPush
+                          : MotionPaceMode::hold;
+    mutateTimelineSelection(
+        [id, pace](ProjectTimeline &tl) {
+            for (auto &z : tl.zoomClips) {
+                if (z.id == id) {
+                    z.paceMode = pace;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("切换缩放推进模式"));
+}
+
+void EditorInspectorController::setScreenMotionOrigin(const QString &origin) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::screenMotion)
+        return;
+    const auto id = sel->id;
+    const auto nextOrigin = origin == QLatin1String("automatic") ? ZoomOrigin::automatic
+                                                                 : ZoomOrigin::manual;
+    mutateTimelineSelection(
+        [id, nextOrigin](ProjectTimeline &tl) {
+            for (auto &c : tl.screenMotionClips) {
+                if (c.id == id) {
+                    c.origin = nextOrigin;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("切换 3D 跟随模式"));
+}
+
+void EditorInspectorController::setScreenMotionDynamicTilt(bool enabled) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::screenMotion)
+        return;
+    const auto id = sel->id;
+    mutateTimelineSelection(
+        [id, enabled](ProjectTimeline &tl) {
+            for (auto &c : tl.screenMotionClips) {
+                if (c.id == id) {
+                    c.dynamicTilt = enabled;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("切换 3D 动态视差"));
+}
+
+void EditorInspectorController::setScreenMotionPaceMode(const QString &mode) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::screenMotion)
+        return;
+    const auto id = sel->id;
+    const auto pace = (mode == QLatin1String("slowPush") || mode == QStringLiteral("缓缓推进"))
+                          ? MotionPaceMode::slowPush
+                          : MotionPaceMode::hold;
+    mutateTimelineSelection(
+        [id, pace](ProjectTimeline &tl) {
+            for (auto &c : tl.screenMotionClips) {
+                if (c.id == id) {
+                    c.paceMode = pace;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("切换 3D 推进模式"));
 }
 
 void EditorInspectorController::setScreenMotionPosition(double x, double y, bool live) {

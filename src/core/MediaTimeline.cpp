@@ -13,12 +13,13 @@ bool anchorOrder(const SyncAnchor &a, const SyncAnchor &b) {
 std::optional<TimelineMediaPlan> auxiliaryPlan(const TimelineMap &map,
                                                const std::optional<MediaReference> &ref,
                                                const std::optional<MediaTimeRange> &range,
-                                               double duration) {
+                                               double duration,
+                                               bool includeFreezeFrames = false) {
     if (!ref || !range)
         return std::nullopt;
     return TimelineMediaPlan(map,
                              MediaTimelinePlacement(*ref, range->start, range->duration, duration),
-                             ref->syncAnchors, range);
+                             ref->syncAnchors, range, includeFreezeFrames);
 }
 } // namespace
 void MediaReference::normalize() {
@@ -96,17 +97,31 @@ std::optional<double> TimelineMediaSlice::sourceTime(double time) const {
 }
 TimelineMediaPlan::TimelineMediaPlan(const TimelineMap &map) : m_duration(map.duration()) {
     for (const auto &s : map.segments())
-        m_slices.push_back(
-            {s.id, s.id, s.outputStart, s.sourceStart, s.outputDuration(), s.playbackRate});
+        m_slices.push_back({s.id, s.id, s.outputStart, s.sourceStart, s.outputDuration(),
+                            s.isFreezeFrame ? 0.0 : s.playbackRate, {}, s.isFreezeFrame});
 }
 TimelineMediaPlan::TimelineMediaPlan(const TimelineMap &map, const MediaTimelinePlacement &p,
                                      const QVector<SyncAnchor> &anchors,
-                                     std::optional<MediaTimeRange> available)
+                                     std::optional<MediaTimeRange> available,
+                                     bool includeFreezeFrames)
     : m_duration(map.duration()) {
     const MediaSyncAnchorCurve curve(anchors);
     const double availableStart = available ? available->start : 0,
                  availableEnd = available ? available->end() : std::numeric_limits<double>::max();
     for (const auto &segment : map.segments()) {
+        if (segment.isFreezeFrame) {
+            if (includeFreezeFrames && segment.sourceStart >= p.timelineStart - 1e-6 &&
+                segment.sourceStart <= p.timelineEnd() + 1e-6) {
+                const double clamped = std::clamp(segment.sourceStart, p.timelineStart,
+                                                  std::max(p.timelineEnd() - 1e-6, p.timelineStart));
+                const double baseSrc = p.sourceTime(clamped).value_or(p.sourceStart);
+                const double corrected =
+                    std::clamp(baseSrc + curve.offset(clamped), availableStart, availableEnd);
+                m_slices.push_back({segment.id, segment.id, segment.outputStart, corrected,
+                                    segment.outputDuration(), 0.0, {}, true});
+            }
+            continue;
+        }
         const double retainedStart = std::max(segment.sourceStart, p.timelineStart),
                      retainedEnd = std::min(segment.sourceEnd(), p.timelineEnd());
         if (anchors.isEmpty()) {
@@ -224,8 +239,8 @@ ProjectTimelineMediaPlan::ProjectTimelineMediaPlan(std::optional<QVector<Segment
                                                    primaryRange.duration));
     }
     camera = auxiliaryPlan(timeline, media ? media->camera : std::nullopt, cameraRange,
-                           primaryRange.duration);
+                           primaryRange.duration, true);
     microphone = auxiliaryPlan(timeline, media ? media->microphone : std::nullopt, microphoneRange,
-                               primaryRange.duration);
+                               primaryRange.duration, false);
 }
 } // namespace dogsc

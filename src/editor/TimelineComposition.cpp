@@ -21,7 +21,7 @@ TimelineCompositionTrack insert(const TimelineMediaPlan &plan, MediaTimeRange av
     QVector<TimelineCompositionSegment> segments;
     for (const auto &slice : plan.slices()) {
         double sourceStart = sourceTimeOffset + slice.sourceStart;
-        double sourceDuration = slice.duration * slice.sourceTimeScale;
+        double sourceDuration = slice.isFreezeFrame ? 0.0 : slice.duration * slice.sourceTimeScale;
         double sourceEnd = sourceStart + sourceDuration;
         if (!std::isfinite(slice.outputStart) || !std::isfinite(sourceStart) ||
             !std::isfinite(slice.duration) || slice.outputStart < 0 || slice.duration <= 0)
@@ -32,16 +32,17 @@ TimelineCompositionTrack insert(const TimelineMediaPlan &plan, MediaTimeRange av
                 throw TimelineCompositionError(K::sliceOutsideSource, role, slice.segmentId);
             if (sourceStart < available.start) {
                 sourceStart = available.start;
-                sourceDuration = std::max(sourceEnd - sourceStart, epsilon);
+                sourceDuration = slice.isFreezeFrame ? 0.0 : std::max(sourceEnd - sourceStart, epsilon);
             }
             if (sourceEnd > available.end() && sourceEnd <= available.end() + clampTolerance) {
                 sourceEnd = available.end();
-                sourceDuration = std::max(sourceEnd - sourceStart, epsilon);
+                sourceDuration = slice.isFreezeFrame ? 0.0 : std::max(sourceEnd - sourceStart, epsilon);
             }
         }
         segments.push_back({slice.segmentId, slice.outputStart, slice.duration,
                             slice.sourcePathOverride.isEmpty() ? sourceStart : slice.sourceStart,
-                            sourceDuration, slice.sourceTimeScale, slice.sourcePathOverride});
+                            sourceDuration, slice.sourceTimeScale, slice.sourcePathOverride,
+                            slice.isFreezeFrame});
     }
     return TimelineCompositionTrack(plan, sourceTimeOffset, std::move(segments));
 }
@@ -75,6 +76,8 @@ TimelineCompositionError::TimelineCompositionError(Kind kind, const QString &rol
 
 std::optional<double> TimelineCompositionTrack::sourceTime(double outputTime) const {
     if (const auto seg = segmentAt(outputTime)) {
+        if (seg->isFreezeFrame)
+            return seg->sourceStart;
         return seg->sourceStart +
                std::max(outputTime - seg->outputStart, 0.0) * seg->sourceTimeScale;
     }

@@ -81,15 +81,34 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: Math.min(ov.cameraTarget.cornerRadius || 0, Math.min(width, height) * 0.5)
-            color: (ov.cameraTarget.selected || canvasPointerMa.hoveredKind === "camera")
-                ? Qt.alpha(theme.trackCameraMotionFill, canvasPointerMa.activeKind === "camera" ? 0.06 : 0.025)
-                : "transparent"
-            border.width: ov.cameraTarget.selected ? 1.75 : (canvasPointerMa.hoveredKind === "camera" ? 1 : 0)
-            border.color: Qt.alpha(theme.trackCameraMotionFill, ov.cameraTarget.selected ? 0.92 : 0.48)
+            color: ov.cameraFramingMode
+                ? Qt.alpha("#F59E0B", 0.08)
+                : ((ov.cameraTarget.selected || canvasPointerMa.hoveredKind === "camera")
+                    ? Qt.alpha(theme.trackCameraMotionFill, canvasPointerMa.activeKind === "camera" ? 0.06 : 0.025)
+                    : "transparent")
+            border.width: ov.cameraFramingMode ? 2.5 : (ov.cameraTarget.selected ? 1.75 : (canvasPointerMa.hoveredKind === "camera" ? 1 : 0))
+            border.color: ov.cameraFramingMode ? "#F59E0B" : Qt.alpha(theme.trackCameraMotionFill, ov.cameraTarget.selected ? 0.92 : 0.48)
+        }
+
+        Rectangle {
+            visible: ov.cameraFramingMode
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.top
+            anchors.bottomMargin: 8
+            height: 22; radius: 11
+            width: framingHintText.implicitWidth + 16
+            color: Qt.alpha("#18181B", 0.88)
+            border.width: 1; border.color: Qt.alpha("#F59E0B", 0.7)
+            Text {
+                id: framingHintText
+                anchors.centerIn: parent
+                text: qsTr("取景模式 · 拖拽平移 / 滚轮缩放")
+                font.family: theme.fontFamily; font.pointSize: 8; color: "#FDE68A"
+            }
         }
 
         Repeater {
-            model: ov.cameraTarget.selected ? ["topLeft", "topRight", "bottomRight", "bottomLeft"] : []
+            model: (ov.cameraTarget.selected && !ov.cameraFramingMode) ? ["topLeft", "topRight", "bottomRight", "bottomLeft"] : []
             delegate: Rectangle {
                 required property string modelData
                 readonly property bool isRight: modelData === "topRight" || modelData === "bottomRight"
@@ -99,6 +118,37 @@ Item {
                 y: (isBottom ? camItem.height : 0) - 6
                 color: theme.trackCameraMotionFill
                 border.width: 2; border.color: "#FFFFFF"
+            }
+        }
+    }
+
+    // 3b. 3D Screen Anchor & Zoom Focus Puck visual
+    Item {
+        id: focusPuckItem
+        visible: !!ov.focusPuckTarget.visible
+        x: (ov.focusPuckTarget.x || 0) - 14
+        y: (ov.focusPuckTarget.y || 0) - 14
+        width: 28; height: 28
+        z: 50
+        Rectangle {
+            anchors.fill: parent; radius: 14
+            color: Qt.alpha(ov.focusPuckTarget.kind === "screenMotion" ? theme.trackScreenMotionStroke : theme.trackZoomStroke, 0.24)
+            border.width: 2
+            border.color: ov.focusPuckTarget.kind === "screenMotion" ? theme.trackScreenMotionStroke : theme.trackZoomStroke
+        }
+        Rectangle {
+            anchors.centerIn: parent; width: 6; height: 6; radius: 3; color: "#FFFFFF"
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.bottom; anchors.topMargin: 4
+            height: 18; radius: 9
+            width: puckLabel.implicitWidth + 12
+            color: Qt.alpha("#18181B", 0.85)
+            Text {
+                id: puckLabel; anchors.centerIn: parent
+                text: ov.focusPuckTarget.label || ""
+                font.family: theme.fontFamily; font.pointSize: 7.5; color: "#FFFFFF"
             }
         }
     }
@@ -314,6 +364,10 @@ Item {
         }
 
         function hitTest(px, py) {
+            // 00. 3D Screen Anchor / Zoom Focus Puck (highest priority when visible)
+            const puck = ov.focusPuckTarget
+            if (puck && puck.visible && Math.hypot(px - (puck.x || 0), py - (puck.y || 0)) <= 18)
+                return { kind: "focusPuck", id: puck.clipId || "", mode: "move", handle: "", item: puck }
             // 0a. Selected AnimationClip: rotation knob & corner handles first
             const anims = ov.animationTargets || []
             for (let i = anims.length - 1; i >= 0; --i) {
@@ -390,18 +444,23 @@ Item {
                 if (bestSticker)
                     return { kind: "sticker", id: bestSticker.id, mode: "move", handle: "", item: bestSticker }
             }
-            // 3. Camera corner handles & body
+            // 3. Camera corner handles & body (or mask live framing pan)
             const cam = ov.cameraTarget
             if (cam && cam.visible) {
                 const cx0 = cam.x || 0, cy0 = cam.y || 0
                 const cw = Math.max(cam.width || 0, 8), ch = Math.max(cam.height || 0, 8)
-                if (cam.selected) {
-                    const hc = hitCornerRect(px, py, cx0, cy0, cw, ch)
-                    if (hc !== "")
-                        return { kind: "camera", id: "camera", mode: "resize", handle: hc, item: cam }
+                if (ov.cameraFramingMode) {
+                    if (px >= cx0 && px <= cx0 + cw && py >= cy0 && py <= cy0 + ch)
+                        return { kind: "cameraFraming", id: "camera", mode: "move", handle: "", item: cam }
+                } else {
+                    if (cam.selected) {
+                        const hc = hitCornerRect(px, py, cx0, cy0, cw, ch)
+                        if (hc !== "")
+                            return { kind: "camera", id: "camera", mode: "resize", handle: hc, item: cam }
+                    }
+                    if (px >= cx0 && px <= cx0 + cw && py >= cy0 && py <= cy0 + ch)
+                        return { kind: "camera", id: "camera", mode: "move", handle: "", item: cam }
                 }
-                if (px >= cx0 && px <= cx0 + cw && py >= cy0 && py <= cy0 + ch)
-                    return { kind: "camera", id: "camera", mode: "move", handle: "", item: cam }
             }
             // 4. Mosaic corner handles & bodies
             const mosaics = ov.mosaicTargets || []
@@ -465,6 +524,10 @@ Item {
                 else if (activeMode === "resize") ov.endStickerResize(commit)
                 else if (dragged) ov.endStickerDrag(commit)
                 else if (commit) ov.selectSticker(activeId)
+            } else if (activeKind === "focusPuck") {
+                if (dragged) ov.endFocusPuckDrag(commit)
+            } else if (activeKind === "cameraFraming") {
+                if (dragged) ov.endCameraFramingPan(commit)
             } else if (activeKind === "camera") {
                 if (activeMode === "resize") ov.endCameraResize(commit)
                 else if (dragged) ov.endCameraDrag(commit)
@@ -482,6 +545,8 @@ Item {
 
         onPressed: mouse => {
             const hit = hitTest(mouse.x, mouse.y)
+            if (ov.cameraFramingMode && (!hit || hit.kind !== "cameraFraming"))
+                ov.exitCameraFramingMode()
             if (!hit) {
                 mouse.accepted = false
                 return
@@ -567,6 +632,12 @@ Item {
                         if (!dragged && Math.hypot(dx, dy) >= 2) { dragged = true; ov.beginStickerDrag(activeId) }
                         if (dragged) ov.updateStickerDrag(dx, dy)
                     }
+                } else if (activeKind === "focusPuck") {
+                    if (!dragged && Math.hypot(dx, dy) >= 2) { dragged = true; ov.beginFocusPuckDrag() }
+                    if (dragged) ov.updateFocusPuckDrag(dx, dy)
+                } else if (activeKind === "cameraFraming") {
+                    if (!dragged && Math.hypot(dx, dy) >= 2) { dragged = true; ov.beginCameraFramingPan() }
+                    if (dragged) ov.updateCameraFramingPan(dx, dy)
                 } else if (activeKind === "camera") {
                     if (activeMode === "resize") {
                         ov.updateCameraResize(Math.hypot(mouse.x - cx, mouse.y - cy) / baseR)
@@ -591,6 +662,37 @@ Item {
             hoveredKind = hit ? hit.kind : ""
             hoveredId = hit ? hit.id : ""
             hoveredHandle = hit ? hit.handle : ""
+        }
+
+        onDoubleClicked: mouse => {
+            const cam = ov.cameraTarget
+            if (cam && cam.visible) {
+                const cx0 = cam.x || 0, cy0 = cam.y || 0
+                const cw = Math.max(cam.width || 0, 8), ch = Math.max(cam.height || 0, 8)
+                if (mouse.x >= cx0 && mouse.x <= cx0 + cw && mouse.y >= cy0 && mouse.y <= cy0 + ch) {
+                    finishActive(false)
+                    if (ov.cameraFramingMode) ov.exitCameraFramingMode()
+                    else ov.enterCameraFramingMode()
+                    mouse.accepted = true
+                    return
+                }
+            }
+        }
+
+        onWheel: wheel => {
+            if (ov.cameraFramingMode) {
+                const cam = ov.cameraTarget
+                if (cam && cam.visible) {
+                    const cx0 = cam.x || 0, cy0 = cam.y || 0
+                    const cw = Math.max(cam.width || 0, 8), ch = Math.max(cam.height || 0, 8)
+                    if (wheel.x >= cx0 && wheel.x <= cx0 + cw && wheel.y >= cy0 && wheel.y <= cy0 + ch) {
+                        ov.adjustCameraFramingScale(wheel.angleDelta.y / 120.0)
+                        wheel.accepted = true
+                        return
+                    }
+                }
+            }
+            wheel.accepted = false
         }
 
         onReleased: finishActive(true)

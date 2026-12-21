@@ -39,5 +39,7 @@ CompositionSceneEvaluation evaluateComposition(
     double styleScale = 1, std::optional<CompositionPoint> automaticFocus = std::nullopt,
     std::optional<CompositionPoint> inheritedFocus = std::nullopt,
     bool reanchorAutomaticEntry = false, const ZoomTrack *zoomTrack = nullptr,
-    const ScreenMotionTrack *screenTrack = nullptr, const CameraMotionTrack *cameraTrack = nullptr);
+    const ScreenMotionTrack *screenTrack = nullptr, const CameraMotionTrack *cameraTrack = nullptr,
+    std::optional<CompositionPoint> screenAutomaticFocus = std::nullopt,
+    std::optional<CompositionPoint> screenInheritedFocus = std::nullopt);
 } // namespace dogsc

@@ -2146,6 +2146,180 @@ class CoreTests : public QObject {
         const FrameScene before = evaluateFrameScene(decoded, req);
         QVERIFY(before.animations.isEmpty());
     }
+
+    void freezeFramePrimaryAndOverlayContracts() {
+        // 1. Default JSON omits isFreezeFrame for backwards compatibility.
+        VideoClip defaultVc;
+        defaultVc.sourcePath = QStringLiteral("media/pip.mp4");
+        QVERIFY(!defaultVc.encode().contains(QStringLiteral("isFreezeFrame")));
+
+        // 2. Primary segment freeze frame: splits at playhead and holds source time without drift.
+        RecorderProject project;
+        const ProjectTimeline mat = materializedTimeline(project.timeline, 10.0);
+        QVERIFY(mat.sourceSequence.segments.has_value() && !mat.sourceSequence.segments->isEmpty());
+        const QString segId = mat.sourceSequence.segments->first().id;
+        const QString freezeId = QStringLiteral("00000000-0000-4000-8000-000000000210");
+        const QString rightId = QStringLiteral("00000000-0000-4000-8000-000000000211");
+        const ProjectTimeline fr =
+            freezePrimarySegment(mat, segId, 4.0, 2.0, freezeId, rightId, 10.0);
+        QVERIFY(fr.sourceSequence.segments.has_value());
+        QCOMPARE(fr.sourceSequence.segments->size(), 3);
+        const auto &freezeSeg = (*fr.sourceSequence.segments)[1];
+        QVERIFY(freezeSeg.isFreezeFrame);
+        QCOMPARE(freezeSeg.id, freezeId);
+
+        const TimelineMap map(10.0, fr.sourceSequence.segments);
+        QVERIFY(std::abs(map.duration() - 12.0) < 1e-6);
+        QVERIFY(std::abs(map.sourceTime(4.0).value_or(-1.0) - 4.0) < 1e-6);
+        QVERIFY(std::abs(map.sourceTime(5.0).value_or(-1.0) - 4.0) < 1e-6);
+        QVERIFY(std::abs(map.sourceTime(5.9).value_or(-1.0) - 4.0) < 1e-6);
+        QVERIFY(std::abs(map.sourceTime(7.0).value_or(-1.0) - 5.0) < 1e-6);
+
+        // MediaTimeline: primary & camera include freeze slice; audio excludes freeze slice.
+        const TimelineMediaPlan primaryPlan(map);
+        QCOMPARE(primaryPlan.slices().size(), 3);
+        QVERIFY(primaryPlan.slices()[1].isFreezeFrame);
+        QCOMPARE(primaryPlan.slices()[1].sourceTimeScale, 0.0);
+
+        MediaReference auxRef;
+        auxRef.relativePath = QStringLiteral("media/cam.mp4");
+        const MediaTimelinePlacement auxPlace(auxRef, 0.0, 10.0, 10.0);
+        const TimelineMediaPlan camPlan(map, auxPlace, {}, std::nullopt, true);
+        QCOMPARE(camPlan.slices().size(), 3);
+        QVERIFY(camPlan.slices()[1].isFreezeFrame);
+
+        const TimelineMediaPlan audPlan(map, auxPlace, {}, std::nullopt, false);
+        QCOMPARE(audPlan.slices().size(), 2);
+
+        // 3. Overlay video freeze frame + resize + FrameScene constant source hold + JSON round-trip.
+        project.timeline = fr;
+        VideoClip vc;
+        vc.id = QStringLiteral("00000000-0000-4000-8000-000000000201");
+        vc.sourcePath = QStringLiteral("media/overlay.mp4");
+        vc.timing = OverlayTiming{1.0, 5.0};
+        vc.sourceStart = 0.0;
+        project.timeline.videoClips.push_back(vc);
+
+        const QString ovFreezeId = QStringLiteral("00000000-0000-4000-8000-000000000212");
+        const QString ovRightId = QStringLiteral("00000000-0000-4000-8000-000000000213");
+        const ProjectTimeline ovFr =
+            freezeVideoOverlay(project.timeline, vc.id, 3.0, 1.5, ovFreezeId, ovRightId);
+        QCOMPARE(ovFr.videoClips.size(), 3);
+        const ProjectTimeline resizedTl = resizeVideoOverlayFreeze(ovFr, ovFreezeId, 2.5);
+
+        project.timeline = resizedTl;
+        validateProject(project);
+        const RecorderProject decoded = RecorderProject::decode(project.encode());
+        QVERIFY(decoded.timeline.sourceSequence.segments.has_value());
+        QCOMPARE(decoded.timeline.sourceSequence.segments->size(), 3);
+        QVERIFY((*decoded.timeline.sourceSequence.segments)[1].isFreezeFrame);
+        QCOMPARE(decoded.timeline.videoClips.size(), 3);
+
+        const VideoClip *frozenVc = nullptr;
+        for (const auto &c : decoded.timeline.videoClips) {
+            if (c.id == ovFreezeId) {
+                frozenVc = &c;
+                break;
+            }
+        }
+        QVERIFY(frozenVc != nullptr);
+        QVERIFY(frozenVc->isFreezeFrame);
+        QVERIFY(std::abs(frozenVc->timing.duration - 2.5) < 1e-6);
+
+        FrameSceneRequest req;
+        req.outputDuration = 12.0;
+        req.canvasSize = {1280, 720};
+        req.time = 3.2;
+        const FrameScene s1 = evaluateFrameScene(decoded, req);
+        req.time = 5.2;
+        const FrameScene s2 = evaluateFrameScene(decoded, req);
+        QCOMPARE(s1.videoOverlays.size(), 1);
+        QCOMPARE(s2.videoOverlays.size(), 1);
+        QVERIFY(std::abs(s1.videoOverlays.first().sourceTime - frozenVc->sourceStart) < 1e-6);
+        QVERIFY(std::abs(s2.videoOverlays.first().sourceTime - frozenVc->sourceStart) < 1e-6);
+    }
+
+    void slowPushInAnd3DAutoFollowContracts() {
+        // 1. Default JSON omits paceMode / origin / dynamicTilt.
+        ZoomClip defaultZoom;
+        QVERIFY(!defaultZoom.encode().contains(QStringLiteral("paceMode")));
+        ScreenMotionClip defaultSm;
+        const QJsonObject smDefaultJson = defaultSm.encode();
+        QVERIFY(!smDefaultJson.contains(QStringLiteral("paceMode")));
+        QVERIFY(!smDefaultJson.contains(QStringLiteral("origin")));
+        QVERIFY(!smDefaultJson.contains(QStringLiteral("dynamicTilt")));
+
+        // 2. ZoomClip slowPush monotonically pushes in across the clip.
+        ZoomClip zc;
+        zc.startTime = 0.0;
+        zc.endTime = 4.0;
+        zc.scale = 2.0;
+        zc.focus = {0.5, 0.5};
+        zc.paceMode = MotionPaceMode::slowPush;
+        const ZoomClip decodedZoom = ZoomClip::decode(zc.encode());
+        QCOMPARE(decodedZoom.paceMode, MotionPaceMode::slowPush);
+
+        ZoomTrack zTrack({decodedZoom}, 6.0);
+        const double zEarly = zTrack.sample(0.6).scale;
+        const double zMid = zTrack.sample(2.0).scale;
+        const double zLate = zTrack.sample(3.4).scale;
+        QVERIFY(zEarly > 1.0);
+        QVERIFY(zMid > zEarly);
+        QVERIFY(zLate > zMid);
+        QVERIFY(zLate <= 2.01);
+
+        // 3. ScreenMotionClip automatic follow + dynamicTilt + slowPush JSON & evaluation.
+        ScreenMotionClip sm;
+        sm.timing = TransitionTiming{0.0, 4.0, 0.4, 0.4};
+        sm.origin = ZoomOrigin::automatic;
+        sm.dynamicTilt = true;
+        sm.paceMode = MotionPaceMode::slowPush;
+        sm.target.scale = 1.8;
+        sm.target.rotationX = 4.0;
+        sm.target.rotationY = 5.0;
+        const ScreenMotionClip decodedSm = ScreenMotionClip::decode(sm.encode());
+        QCOMPARE(decodedSm.origin, ZoomOrigin::automatic);
+        QVERIFY(decodedSm.dynamicTilt);
+        QCOMPARE(decodedSm.paceMode, MotionPaceMode::slowPush);
+
+        ScreenMotionTrack smTrack({decodedSm});
+        const ScreenMotionState base;
+        const CompositionPoint autoFocus{0.82, 0.22};
+        const auto lEarly =
+            smTrack.sampleLayout(0.6, base, {}, std::nullopt, autoFocus).state;
+        const auto lLate =
+            smTrack.sampleLayout(3.4, base, {}, std::nullopt, autoFocus).state;
+        QVERIFY(lLate.scale > lEarly.scale);
+        QVERIFY(std::abs(lLate.rotationY - 5.0) > 0.1 || std::abs(lLate.rotationX - 4.0) > 0.1);
+    }
+
+    void cameraMaskLiveFramingContracts() {
+        RecorderProject project;
+        project.camera.isHidden = false;
+        project.camera.isMirrored = true;
+        project.camera.contentPosition = {0.25, 0.75};
+        project.camera.contentScale = 1.75;
+
+        validateProject(project);
+        const RecorderProject decoded = RecorderProject::decode(project.encode());
+        QVERIFY(std::abs(decoded.camera.contentPosition.x - 0.25) < 1e-6);
+        QVERIFY(std::abs(decoded.camera.contentPosition.y - 0.75) < 1e-6);
+        QVERIFY(std::abs(decoded.camera.contentScale - 1.75) < 1e-6);
+
+        FrameSceneRequest req;
+        req.time = 1.0;
+        req.outputDuration = 5.0;
+        req.canvasSize = {1280, 720};
+        req.cameraSourceSize = QSizeF{1920, 1080};
+        const FrameScene scene = evaluateFrameScene(decoded, req);
+        QVERIFY(scene.camera.has_value());
+        QVERIFY(scene.camera->contentFill.has_value());
+        // Mirrored camera flips x: 1.0 - 0.25 = 0.75
+        const auto expectedFill =
+            cameraContentFill(1920, 1080, scene.camera->rect, {0.75, 0.75}, 1.75);
+        QVERIFY(expectedFill.has_value());
+        QCOMPARE(*scene.camera->contentFill, *expectedFill);
+    }
 };
 QTEST_GUILESS_MAIN(CoreTests)
 #include "CoreTests.moc"
