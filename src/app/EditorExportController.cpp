@@ -795,4 +795,15 @@ void EditorExportController::revealExportedFile() {
         m_revealPath(path);
 }
 
+void EditorExportController::openExportFolder() {
+    QString dir = outputDirectory();
+    if (dir.isEmpty() && m_preferences)
+        dir = m_preferences->exportDirectory();
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    if (m_revealPath)
+        m_revealPath(dir);
+}
+
 } // namespace dogsc

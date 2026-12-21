@@ -249,12 +249,6 @@ Window {
         onAccepted: editor.exportSourceMediaToUrl(selectedFolder)
     }
 
-    FileDialog {
-        id: replaceCameraDialog
-        title: qsTr("选择替换用摄像头文件")
-        nameFilters: [qsTr("视频文件 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi)")]
-        onAccepted: editor.replaceCameraFromUrl(selectedFile)
-    }
 
     FileDialog {
         id: importVideoDialog
@@ -320,7 +314,9 @@ Window {
                             const out = [
                                 { id: "importVideo", title: "导入视频新建项目…", icon: "film" },
                                 { id: "open", title: "打开项目…", icon: "folder" },
-                                { id: "reveal", title: "在资源管理器中显示项目包", icon: "expand", enabled: editor.open }
+                                { id: "reveal", title: "在资源管理器中显示项目包", icon: "expand", enabled: editor.open },
+                                { id: "openProjectsFolder", title: "打开项目文件夹", icon: "folder" },
+                                { id: "openExportFolder", title: "打开导出文件夹", icon: "folder" }
                             ]
                             const rec = editor.recentProjects || []
                             if (rec.length > 0) {
@@ -330,7 +326,6 @@ Window {
                             }
                             out.push({ separator: true })
                             out.push({ id: "exportSource", title: "导出项目源文件…", enabled: editor.canExportSourceMedia })
-                            out.push({ id: "replaceCamera", title: "替换当前项目摄像头…", enabled: editor.canReplaceCamera })
                             out.push({ separator: true })
                             out.push({ id: "replayTour", title: "重播编辑器引导", enabled: editor.open })
                             return out
@@ -339,9 +334,10 @@ Window {
                             if (id === "importVideo") importVideoDialog.open()
                             else if (id === "open") openProjectDialog.open()
                             else if (id === "reveal") editor.revealProject()
+                            else if (id === "openProjectsFolder") editor.openProjectsFolder()
+                            else if (id === "openExportFolder") editor.openExportFolder()
                             else if (id.indexOf("recent:") === 0) editor.openProject(id.slice(7))
                             else if (id === "exportSource") exportSourceDialog.open()
-                            else if (id === "replaceCamera") replaceCameraDialog.open()
                             else if (id === "replayTour" && editor.tour) { editor.tour.setHostReady(true); editor.tour.replay() }
                         }
                     }

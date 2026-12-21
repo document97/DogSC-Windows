@@ -37,6 +37,17 @@ Rectangle {
         onAccepted: lib.importMediaFileUrl(selectedFile)
     }
 
+    FileDialog {
+        id: reconnectMediaDialog
+        property string targetAssetId: ""
+        title: qsTr("重新定位缺失的媒体文件")
+        nameFilters: [
+            qsTr("所有支持的媒体 (*.mp4 *.mov *.m4v *.mkv *.webm *.avi *.mp3 *.wav *.m4a *.aac *.flac *.png *.jpg *.jpeg *.webp *.bmp)"),
+            qsTr("所有文件 (*)")
+        ]
+        onAccepted: if (targetAssetId.length > 0) lib.reconnectMediaAssetUrl(targetAssetId, selectedFile)
+    }
+
     Column {
         anchors.fill: parent
         spacing: 0
@@ -85,11 +96,38 @@ Rectangle {
             }
         }
 
+        // Lightweight status banner (duplicate locate / reconnect feedback).
+        Rectangle {
+            visible: lib.statusMessage.length > 0
+            width: parent.width - 20
+            x: 10
+            height: visible ? statusRow.implicitHeight + 10 : 0
+            radius: 7
+            color: Qt.alpha(theme.platinumAccent, 0.12)
+            border.width: 1; border.color: Qt.alpha(theme.platinumAccent, 0.28)
+            Row {
+                id: statusRow
+                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
+                Text {
+                    width: parent.width - 22
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: lib.statusMessage
+                    font.family: theme.fontFamily; font.pointSize: 7.75; color: theme.primaryText
+                    wrapMode: Text.WordWrap
+                }
+                AppLineIcon {
+                    width: 11; height: 11; anchors.verticalCenter: parent.verticalCenter
+                    kind: "close"; color: theme.secondaryText
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: lib.clearStatusMessage() }
+                }
+            }
+        }
+
         // Scrollable asset cards.
         Flickable {
             id: listScroll
             width: parent.width
-            height: Math.max(parent.height - 44 - 42 - 52, 80)
+            height: Math.max(parent.height - 44 - 42 - 52 - (lib.statusMessage.length > 0 ? 34 : 0), 80)
             contentWidth: width
             contentHeight: cardsCol.implicitHeight + 16
             clip: true
@@ -164,12 +202,19 @@ Rectangle {
                             }
 
                             Row {
-                                width: parent.width; spacing: 6
+                                width: parent.width; spacing: 5
+                                readonly property real btnSpace: recCard.modelData.isPrimary ? (parent.width - 5) : (parent.width - 34)
                                 Rectangle {
-                                    height: 24; width: recCard.modelData.isPrimary ? parent.width : parent.width - 30; radius: 6
+                                    height: 24; width: Math.floor(parent.btnSpace * 0.56); radius: 6
                                     color: Qt.alpha(theme.platinumAccent, addRecMa.containsMouse ? 0.22 : 0.12)
-                                    Text { anchors.centerIn: parent; text: qsTr("+ 加入主时间线"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.platinumAccent }
+                                    Text { anchors.centerIn: parent; text: qsTr("+ 主轨"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.platinumAccent }
                                     MouseArea { id: addRecMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.insertRecordingToTimeline(recCard.modelData.id) }
+                                }
+                                Rectangle {
+                                    height: 24; width: Math.floor(parent.btnSpace * 0.44); radius: 6
+                                    color: Qt.alpha("#8B5CF6", pipRecMa.containsMouse ? 0.24 : 0.14)
+                                    Text { anchors.centerIn: parent; text: qsTr("+ 画中画"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: "#8B5CF6" }
+                                    MouseArea { id: pipRecMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.insertRecordingToOverlayTrack(recCard.modelData.id) }
                                 }
                                 Rectangle {
                                     visible: !recCard.modelData.isPrimary
@@ -203,8 +248,11 @@ Rectangle {
                         width: cardsCol.width
                         height: assetInner.implicitHeight + 16
                         radius: 10
-                        color: theme.cardFill
-                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.08)
+                        color: assetCard.modelData.highlighted ? Qt.alpha(theme.platinumAccent, 0.10) : theme.cardFill
+                        border.width: assetCard.modelData.highlighted ? 1.5 : 1
+                        border.color: assetCard.modelData.missing ? Qt.alpha("#F59E0B", 0.72)
+                                    : assetCard.modelData.highlighted ? theme.platinumAccent
+                                    : Qt.alpha(theme.chrome, 0.08)
 
                         Column {
                             id: assetInner
@@ -219,18 +267,32 @@ Rectangle {
                                     width: 13; height: 13
                                     kind: assetCard.modelData.kind === "audio" ? "waveform"
                                         : assetCard.modelData.kind === "image" ? "photoAdd" : "film"
-                                    color: assetCard.modelData.kind === "audio" ? "#10B981"
+                                    color: assetCard.modelData.missing ? "#F59E0B"
+                                         : assetCard.modelData.kind === "audio" ? "#10B981"
                                          : assetCard.modelData.kind === "image" ? theme.trackOverlayStroke : "#8B5CF6"
                                 }
                                 Text {
-                                    width: parent.width - 58
+                                    width: parent.width - (assetCard.modelData.missing ? 74 : 58)
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: assetCard.modelData.name || ""
                                     elide: Text.ElideRight
                                     font.family: theme.fontFamily; font.pointSize: 8.75; font.weight: Font.Medium
                                     color: theme.primaryText
                                 }
+                                Rectangle {
+                                    visible: !!assetCard.modelData.missing
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 17; width: missLbl.implicitWidth + 8; radius: 4
+                                    color: Qt.alpha("#F59E0B", 0.18)
+                                    Text {
+                                        id: missLbl; anchors.centerIn: parent
+                                        text: qsTr("缺失")
+                                        font.family: theme.fontFamily; font.pointSize: 7.25; font.weight: Font.Medium
+                                        color: theme.amberInk
+                                    }
+                                }
                                 Text {
+                                    visible: !assetCard.modelData.missing
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: assetCard.modelData.durationText || ""
                                     font.family: "Consolas"; font.pointSize: 7.75; color: theme.tertiaryText
@@ -240,28 +302,41 @@ Rectangle {
                             Row {
                                 width: parent.width; spacing: 5
                                 Rectangle {
-                                    visible: assetCard.modelData.kind === "video"
+                                    visible: !!assetCard.modelData.missing
+                                    height: 24; width: parent.width - 30; radius: 6
+                                    color: Qt.alpha("#F59E0B", reconMa.containsMouse ? 0.26 : 0.16)
+                                    Text { anchors.centerIn: parent; text: qsTr("重新定位文件…"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.amberInk }
+                                    MouseArea {
+                                        id: reconMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            reconnectMediaDialog.targetAssetId = assetCard.modelData.id
+                                            reconnectMediaDialog.open()
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    visible: !assetCard.modelData.missing && assetCard.modelData.kind === "video"
                                     height: 24; width: Math.floor((parent.width - 34) / 2); radius: 6
                                     color: Qt.alpha("#8B5CF6", pipMa.containsMouse ? 0.24 : 0.14)
                                     Text { anchors.centerIn: parent; text: qsTr("画中画"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: "#8B5CF6" }
                                     MouseArea { id: pipMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "overlay") }
                                 }
                                 Rectangle {
-                                    visible: assetCard.modelData.kind === "video"
+                                    visible: !assetCard.modelData.missing && assetCard.modelData.kind === "video"
                                     height: 24; width: Math.floor((parent.width - 34) / 2); radius: 6
                                     color: Qt.alpha(theme.platinumAccent, mainMa.containsMouse ? 0.22 : 0.12)
                                     Text { anchors.centerIn: parent; text: qsTr("加入主轨"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.platinumAccent }
                                     MouseArea { id: mainMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "primary") }
                                 }
                                 Rectangle {
-                                    visible: assetCard.modelData.kind === "audio"
+                                    visible: !assetCard.modelData.missing && assetCard.modelData.kind === "audio"
                                     height: 24; width: parent.width - 30; radius: 6
                                     color: Qt.alpha("#10B981", audAddMa.containsMouse ? 0.24 : 0.14)
                                     Text { anchors.centerIn: parent; text: qsTr("+ 加入音频轨"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: "#10B981" }
                                     MouseArea { id: audAddMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: lib.addMediaAssetToTimeline(assetCard.modelData.id, "audio") }
                                 }
                                 Rectangle {
-                                    visible: assetCard.modelData.kind === "image"
+                                    visible: !assetCard.modelData.missing && assetCard.modelData.kind === "image"
                                     height: 24; width: parent.width - 30; radius: 6
                                     color: Qt.alpha(theme.trackOverlayStroke, imgAddMa.containsMouse ? 0.24 : 0.14)
                                     Text { anchors.centerIn: parent; text: qsTr("+ 加入贴图"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium; color: theme.trackOverlayStroke }

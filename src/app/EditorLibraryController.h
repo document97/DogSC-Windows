@@ -23,6 +23,8 @@ class EditorLibraryController : public QObject {
     Q_PROPERTY(QVariantList mediaAssets READ mediaAssets NOTIFY libraryChanged)
     Q_PROPERTY(int recordingSourceCount READ recordingSourceCount NOTIFY libraryChanged)
     Q_PROPERTY(int mediaAssetCount READ mediaAssetCount NOTIFY libraryChanged)
+    Q_PROPERTY(QString highlightedAssetId READ highlightedAssetId NOTIFY libraryChanged)
+    Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY libraryChanged)
 
   public:
     using VideoDurationProber = std::function<std::optional<double>(const QString &)>;
@@ -47,13 +49,23 @@ class EditorLibraryController : public QObject {
     QVariantList mediaAssets() const;
     int recordingSourceCount() const;
     int mediaAssetCount() const;
+    QString highlightedAssetId() const {
+        return m_highlightedAssetId;
+    }
+    QString statusMessage() const {
+        return m_statusMessage;
+    }
 
     Q_INVOKABLE void togglePanel();
+    Q_INVOKABLE void clearStatusMessage();
     Q_INVOKABLE void importRecordingProjectUrl(const QUrl &url);
     Q_INVOKABLE void importRecordingProject(const QString &projectPath);
     Q_INVOKABLE void importMediaFileUrl(const QUrl &url);
     Q_INVOKABLE void importMediaFile(const QString &filePath);
+    Q_INVOKABLE void reconnectMediaAssetUrl(const QString &assetId, const QUrl &url);
+    Q_INVOKABLE void reconnectMediaAsset(const QString &assetId, const QString &newFilePath);
     Q_INVOKABLE void insertRecordingToTimeline(const QString &sourceId);
+    Q_INVOKABLE void insertRecordingToOverlayTrack(const QString &sourceId);
     Q_INVOKABLE void removeRecordingSource(const QString &sourceId);
     Q_INVOKABLE void addMediaAssetToTimeline(const QString &assetId,
                                              const QString &targetMode = QStringLiteral("overlay"));
@@ -71,6 +83,8 @@ class EditorLibraryController : public QObject {
     QPointer<EditorPlaybackController> m_playback;
     QPointer<EditorTimelineController> m_timeline;
     QString m_packagePath;
+    QString m_highlightedAssetId;
+    QString m_statusMessage;
     bool m_panelVisible = false;
     bool m_isImporting = false;
     VideoDurationProber m_videoProber;

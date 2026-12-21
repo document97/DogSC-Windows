@@ -1284,6 +1284,15 @@ class CoreTests : public QObject {
         }
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
                                  ExportSettings::decode({{"frameRate", 60}}));
+        // Phase 4: windowCaptureCompactHevc JSON backwards compatibility & round-trip.
+        QCOMPARE(CaptureConfiguration::decode({}).windowCaptureCompactHevc, false);
+        CaptureConfiguration compactCfg;
+        compactCfg.source = CaptureSource::window;
+        compactCfg.captureCodec = CaptureCodec::hevc;
+        compactCfg.windowCaptureCompactHevc = true;
+        const auto encodedCompact = compactCfg.encode();
+        QCOMPARE(encodedCompact.value(QStringLiteral("windowCaptureCompactHevc")).toBool(), true);
+        QCOMPARE(CaptureConfiguration::decode(encodedCompact).windowCaptureCompactHevc, true);
     }
     void frameGapDiagnosticsRetainConsecutiveStalls() {
         QVector<double> intervals{.02, .04, .06, .03, -1, std::numeric_limits<double>::quiet_NaN()};

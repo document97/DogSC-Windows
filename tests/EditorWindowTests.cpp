@@ -1943,6 +1943,104 @@ class EditorWindowTests : public QObject {
         QCOMPARE(ai->cliUpdateState(), QStringLiteral("upToDate"));
         QCOMPARE(ai->cliUpdateMessage(), QStringLiteral("codex 已就绪：v1.2.3"));
     }
+
+    void phase4FoldersLibraryReconnectDedupAndRecordingOverlayContracts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("Phase4Pkg"), false);
+        QSettings settings(dir.filePath(QStringLiteral("p4.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        const QString customExportDir = dir.filePath(QStringLiteral("exports"));
+        QDir().mkpath(customExportDir);
+        prefs.setExportDirectory(customExportDir);
+
+        QStringList revealed;
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        deps.revealPath = [&](const QString &p) { revealed.push_back(p); };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        // 1. One-click open project folder & export folder resolution.
+        QCOMPARE(QFileInfo(editor.resolvedProjectsFolderPath()).absoluteFilePath(),
+                 QFileInfo(pkg).absolutePath());
+        QCOMPARE(QFileInfo(editor.resolvedExportFolderPath()).absoluteFilePath(),
+                 QFileInfo(customExportDir).absoluteFilePath());
+        editor.openProjectsFolder();
+        editor.openExportFolder();
+        QCOMPARE(revealed.size(), 2);
+
+        // 2. Library duplicate import dedup & locate + missing asset reconnect + recording-to-overlay.
+        auto *lib = editor.library();
+        QVERIFY(lib);
+        lib->setProbers(
+            [](const QString &) -> std::optional<double> { return 4.0; },
+            [](const QString &path) -> ProjectMediaExchange::ProbedLibraryMedia {
+                ProjectMediaExchange::ProbedLibraryMedia p;
+                p.hasVideo = !path.endsWith(QLatin1String(".png"));
+                p.duration = 4.0;
+                p.width = 1280;
+                p.height = 720;
+                return p;
+            });
+
+        const QString clipSrc = dir.filePath(QStringLiteral("broll.mp4"));
+        {
+            QFile f(clipSrc);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(512, 'V'));
+        }
+        lib->importMediaFile(clipSrc);
+        QCOMPARE(lib->mediaAssetCount(), 1);
+        const QString assetId = lib->mediaAssets().first().toMap().value(QStringLiteral("id")).toString();
+        const QString oldRel = lib->mediaAssets().first().toMap().value(QStringLiteral("relativePath")).toString();
+        const QString oldAbs = lib->mediaAssets().first().toMap().value(QStringLiteral("resolvedPath")).toString();
+        QCOMPARE(lib->mediaAssets().first().toMap().value(QStringLiteral("missing")).toBool(), false);
+
+        // Re-importing the exact same file locates instead of duplicating.
+        lib->importMediaFile(clipSrc);
+        QCOMPARE(lib->mediaAssetCount(), 1);
+        QCOMPARE(lib->highlightedAssetId(), assetId);
+        QVERIFY(lib->statusMessage().contains(QStringLiteral("已在媒体库中")));
+
+        // Add asset as PiP VideoClip, then remove the file on disk to trigger missing state.
+        lib->addMediaAssetToTimeline(assetId, QStringLiteral("overlay"));
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.first().sourcePath, oldRel);
+        QVERIFY(QFile::remove(oldAbs));
+        QCOMPARE(lib->mediaAssets().first().toMap().value(QStringLiteral("missing")).toBool(), true);
+
+        // Reconnect with replacement file updates both asset and timeline VideoClip references.
+        const QString replacement = dir.filePath(QStringLiteral("broll_fixed.mp4"));
+        {
+            QFile f(replacement);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(1024, 'R'));
+        }
+        lib->reconnectMediaAsset(assetId, replacement);
+        QCOMPARE(lib->mediaAssets().first().toMap().value(QStringLiteral("missing")).toBool(), false);
+        const QString newRel = lib->mediaAssets().first().toMap().value(QStringLiteral("relativePath")).toString();
+        QVERIFY(newRel != oldRel);
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.first().sourcePath, newRel);
+
+        // Insert primary recording directly to PiP overlay track.
+        const int beforeOverlayCount = editor.editorStore()->project().timeline.videoClips.size();
+        lib->insertRecordingToOverlayTrack(QString::fromLatin1(kPrimaryRecordingSourceId));
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.size(), beforeOverlayCount + 1);
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

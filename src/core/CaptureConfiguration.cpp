@@ -123,6 +123,7 @@ CaptureConfiguration CaptureConfiguration::decode(const QJsonObject &o) {
     result.captureCodec = enumeration(o, "captureCodec", codecs, CaptureCodec::h264);
     result.captureResolutionLimit =
         enumeration(o, "captureResolutionLimit", limits, result.captureResolutionLimit);
+    result.windowCaptureCompactHevc = boolean(o, "windowCaptureCompactHevc", false);
     result.hidesDesktopFiles = boolean(o, "hidesDesktopFiles", false);
     result.hidesDock = boolean(o, "hidesDock", false);
     result.recordsSystemAudio = boolean(o, "recordsSystemAudio", true);
@@ -155,6 +156,8 @@ QJsonObject CaptureConfiguration::encode() const {
                        {"systemAudioScope", label(systemAudioScope, audioScopes)},
                        {"recordsMicrophone", recordsMicrophone},
                        {"recordsCamera", recordsCamera}};
+    if (windowCaptureCompactHevc)
+        result["windowCaptureCompactHevc"] = true;
     optional(result, "displayID", displayId);
     optional(result, "displayName", displayName);
     optional(result, "windowID", windowId);

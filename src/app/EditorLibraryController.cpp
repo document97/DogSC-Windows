@@ -114,12 +114,21 @@ void EditorLibraryController::unbind() {
     m_playback = nullptr;
     m_timeline = nullptr;
     m_packagePath.clear();
+    m_highlightedAssetId.clear();
+    m_statusMessage.clear();
     m_isImporting = false;
     emit libraryChanged();
     emit stateChanged();
 }
 
 void EditorLibraryController::refresh() {
+    emit libraryChanged();
+}
+
+void EditorLibraryController::clearStatusMessage() {
+    if (m_statusMessage.isEmpty())
+        return;
+    m_statusMessage.clear();
     emit libraryChanged();
 }
 
@@ -205,12 +214,19 @@ QVariantList EditorLibraryController::mediaAssets() const {
         const QString res = (a.width > 0 && a.height > 0)
                                 ? QStringLiteral("%1×%2").arg(a.width).arg(a.height)
                                 : QString{};
+        const QString resolved = m_packagePath.isEmpty()
+                                     ? a.relativePath
+                                     : ProjectMediaExchange::resolvePackageMediaPath(m_packagePath, a.relativePath);
+        const bool missing = resolved.isEmpty() || !QFileInfo::exists(resolved);
         result.push_back(QVariantMap{
             {QStringLiteral("id"), a.id},
             {QStringLiteral("name"), a.name},
             {QStringLiteral("kind"), kindKeyFor(a.kind)},
             {QStringLiteral("kindLabel"), kindLabelFor(a.kind)},
             {QStringLiteral("relativePath"), a.relativePath},
+            {QStringLiteral("resolvedPath"), resolved},
+            {QStringLiteral("missing"), missing},
+            {QStringLiteral("highlighted"), !m_highlightedAssetId.isEmpty() && a.id == m_highlightedAssetId},
             {QStringLiteral("duration"), a.duration},
             {QStringLiteral("durationText"), formatShortDuration(a.duration)},
             {QStringLiteral("resolutionText"), res},
@@ -257,6 +273,32 @@ void EditorLibraryController::importMediaFileUrl(const QUrl &url) {
 void EditorLibraryController::importMediaFile(const QString &filePath) {
     if (!m_store || m_packagePath.isEmpty() || filePath.isEmpty())
         return;
+    const QFileInfo srcInfo(filePath);
+    const QString srcCanon = srcInfo.canonicalFilePath();
+    const QString srcFileName = srcInfo.fileName();
+    const QString srcBaseName = srcInfo.completeBaseName();
+    const qint64 srcSize = srcInfo.exists() ? srcInfo.size() : -1;
+
+    for (const auto &existing : m_store->project().timeline.mediaAssets) {
+        const QString existingPath =
+            ProjectMediaExchange::resolvePackageMediaPath(m_packagePath, existing.relativePath);
+        const QFileInfo existingInfo(existingPath);
+        if (!existingInfo.exists())
+            continue;
+        const bool sameCanonical = !srcCanon.isEmpty() && existingInfo.canonicalFilePath() == srcCanon;
+        const bool sameNameAndSize =
+            srcSize > 0 && existingInfo.size() == srcSize &&
+            (existing.name.compare(srcBaseName, Qt::CaseInsensitive) == 0 ||
+             existing.name.compare(srcFileName, Qt::CaseInsensitive) == 0 ||
+             existingInfo.fileName().compare(srcFileName, Qt::CaseInsensitive) == 0);
+        if (sameCanonical || sameNameAndSize) {
+            m_highlightedAssetId = existing.id;
+            m_statusMessage = QStringLiteral("素材「%1」已在媒体库中，已为你定位").arg(existing.name);
+            emit libraryChanged();
+            return;
+        }
+    }
+
     m_isImporting = true;
     emit stateChanged();
     try {
@@ -265,6 +307,77 @@ void EditorLibraryController::importMediaFile(const QString &filePath) {
         auto tl = m_store->project().timeline;
         tl.mediaAssets.push_back(asset);
         m_store->replaceTimeline(tl, QStringLiteral("导入媒体到媒体库"));
+        m_highlightedAssetId = asset.id;
+        m_statusMessage.clear();
+        emit libraryChanged();
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+    m_isImporting = false;
+    emit stateChanged();
+}
+
+void EditorLibraryController::reconnectMediaAssetUrl(const QString &assetId, const QUrl &url) {
+    const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
+    if (!path.isEmpty())
+        reconnectMediaAsset(assetId, path);
+}
+
+void EditorLibraryController::reconnectMediaAsset(const QString &assetId,
+                                                  const QString &newFilePath) {
+    if (!m_store || m_packagePath.isEmpty() || assetId.isEmpty() || newFilePath.isEmpty())
+        return;
+    if (!QFileInfo::exists(newFilePath)) {
+        emit errorOccurred(QStringLiteral("所选文件不存在，无法重新连接。"));
+        return;
+    }
+    m_isImporting = true;
+    emit stateChanged();
+    try {
+        auto tl = m_store->project().timeline;
+        ProjectMediaAsset *target = nullptr;
+        for (auto &a : tl.mediaAssets) {
+            if (a.id == assetId) {
+                target = &a;
+                break;
+            }
+        }
+        if (!target) {
+            m_isImporting = false;
+            emit stateChanged();
+            return;
+        }
+        const ProjectMediaAsset imported = ProjectMediaExchange::importMediaAssetIntoPackage(
+            m_packagePath, newFilePath, m_mediaProber);
+        const QString oldRelPath = target->relativePath;
+        target->relativePath = imported.relativePath;
+        if (imported.duration > 0.0)
+            target->duration = imported.duration;
+        if (imported.width > 0 && imported.height > 0) {
+            target->width = imported.width;
+            target->height = imported.height;
+        }
+        for (auto &vc : tl.videoClips) {
+            if (vc.sourcePath == oldRelPath)
+                vc.sourcePath = imported.relativePath;
+        }
+        for (auto &ac : tl.audioClips) {
+            if (ac.sourcePath == oldRelPath)
+                ac.sourcePath = imported.relativePath;
+        }
+        for (auto &sc : tl.stickerClips) {
+            if (sc.relativePath == oldRelPath)
+                sc.relativePath = imported.relativePath;
+        }
+        if (tl.sourceSequence.segments) {
+            for (auto &seg : *tl.sourceSequence.segments) {
+                if (!seg.mediaPath.isEmpty() && seg.mediaPath == oldRelPath)
+                    seg.mediaPath = imported.relativePath;
+            }
+        }
+        m_store->replaceTimeline(tl, QStringLiteral("重新连接媒体素材"));
+        m_highlightedAssetId = assetId;
+        m_statusMessage = QStringLiteral("已重新连接「%1」").arg(target->name);
         emit libraryChanged();
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
@@ -303,6 +416,56 @@ void EditorLibraryController::insertRecordingToTimeline(const QString &sourceId)
         m_store->replaceTimeline(next, QStringLiteral("添加录屏到主时间线"));
         if (m_timeline)
             m_timeline->selectPrimarySegment(newSeg.id);
+        emit libraryChanged();
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+}
+
+void EditorLibraryController::insertRecordingToOverlayTrack(const QString &sourceId) {
+    if (!m_store || sourceId.isEmpty())
+        return;
+    const auto &project = m_store->project();
+    const QString primaryId = QString::fromLatin1(kPrimaryRecordingSourceId);
+    QString relPath;
+    QString clipName;
+    double srcDuration = 0.0;
+    if (sourceId == primaryId) {
+        if (!project.media)
+            return;
+        relPath = project.media->screen.relativePath;
+        clipName = project.title.isEmpty() ? QStringLiteral("主录屏") : project.title;
+        srcDuration = primarySourceDuration();
+    } else if (const auto *src = project.findAdditionalSource(sourceId)) {
+        relPath = src->media.screen.relativePath;
+        clipName = src->title.isEmpty() ? QStringLiteral("录屏素材") : src->title;
+        srcDuration = src->duration;
+    } else {
+        return;
+    }
+    if (relPath.isEmpty())
+        return;
+
+    const double outDur = std::max(m_media ? m_media->outputDuration() : primarySourceDuration(), 1.0);
+    const double playhead = std::clamp(m_playback ? m_playback->outputTime() : 0.0, 0.0, std::max(outDur - 0.1, 0.0));
+    try {
+        auto tl = project.timeline;
+        VideoClip clip;
+        clip.name = clipName;
+        clip.sourcePath = relPath;
+        const double maxSpan = std::max(outDur - playhead, 0.25);
+        const double clipDur = std::min(srcDuration > 0.1 ? srcDuration : 5.0, maxSpan);
+        clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.2)};
+        clip.position = {0.74, 0.28};
+        clip.width = 0.36;
+        clip.cornerRadius = 18.0;
+        clip.aboveCamera = true;
+        tl.videoClips.push_back(clip);
+        m_store->replaceTimeline(tl, QStringLiteral("添加录屏到画中画轨"));
+        if (m_timeline) {
+            m_timeline->setTrackVisible(QStringLiteral("overlays"), true);
+            m_timeline->selectOverlay(QStringLiteral("video"), clip.id);
+        }
         emit libraryChanged();
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));

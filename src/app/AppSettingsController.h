@@ -39,6 +39,7 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(bool floatingCameraPreviewEnabled READ floatingCameraPreviewEnabled WRITE setFloatingCameraPreviewEnabled NOTIFY changed)
     Q_PROPERTY(bool hidesDesktopFiles READ hidesDesktopFiles WRITE setHidesDesktopFiles NOTIFY changed)
     Q_PROPERTY(bool hidesDock READ hidesDock WRITE setHidesDock NOTIFY changed)
+    Q_PROPERTY(bool windowCaptureCompactHevc READ windowCaptureCompactHevc WRITE setWindowCaptureCompactHevc NOTIFY changed)
     Q_PROPERTY(QString cameraShape READ cameraShape WRITE setCameraShape NOTIFY changed)
     Q_PROPERTY(bool recordsSystemAudio READ recordsSystemAudio WRITE setRecordsSystemAudio NOTIFY changed)
     Q_PROPERTY(bool recordsMicrophone READ recordsMicrophone WRITE setRecordsMicrophone NOTIFY changed)
@@ -139,6 +140,10 @@ class AppSettingsController : public QObject {
         return m_preferences->defaultHidesDock();
     }
     void setHidesDock(bool);
+    bool windowCaptureCompactHevc() const {
+        return m_preferences->windowCaptureCompactHevc();
+    }
+    void setWindowCaptureCompactHevc(bool);
     QString cameraShape() const;
     void setCameraShape(const QString &);
     bool recordsSystemAudio() const {
@@ -202,6 +207,9 @@ class AppSettingsController : public QObject {
     Q_INVOKABLE void refreshDesktopPicture();
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void openUpdateDownload();
+    Q_INVOKABLE double sectionScrollY(const QString &section) const;
+    Q_INVOKABLE void setSectionScrollY(const QString &section, double y);
+    Q_INVOKABLE void clearSectionScrollMemory();
     Q_INVOKABLE void requestFirstLaunchGuide() {
         emit firstLaunchGuideRequested();
     }
@@ -221,6 +229,7 @@ class AppSettingsController : public QObject {
     AppPreferences *m_preferences;
     QNetworkAccessManager m_nam;
     QString m_section = QStringLiteral("general");
+    QHash<QString, double> m_sectionScrollY;
     QString m_fileLocationError;
     bool m_didResetWindowState = false, m_guideAvailable = false;
     bool m_checkingUpdates = false, m_updateAvailable = false;

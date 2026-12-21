@@ -75,6 +75,20 @@ void AppSettingsController::setSection(const QString &section) {
         refreshPermissions();
 }
 
+double AppSettingsController::sectionScrollY(const QString &section) const {
+    return std::max(0.0, m_sectionScrollY.value(section, 0.0));
+}
+
+void AppSettingsController::setSectionScrollY(const QString &section, double y) {
+    if (section.isEmpty() || !std::isfinite(y))
+        return;
+    m_sectionScrollY.insert(section, std::max(0.0, y));
+}
+
+void AppSettingsController::clearSectionScrollMemory() {
+    m_sectionScrollY.clear();
+}
+
 void AppSettingsController::setSoundEnabled(bool enabled) {
     m_preferences->setValue(QStringLiteral("cn.laogou.dogsc.export-completion-sound-enabled"), enabled);
 }
@@ -164,6 +178,9 @@ void AppSettingsController::setHidesDesktopFiles(bool enabled) {
 }
 void AppSettingsController::setHidesDock(bool enabled) {
     m_preferences->setDefaultHidesDock(enabled);
+}
+void AppSettingsController::setWindowCaptureCompactHevc(bool enabled) {
+    m_preferences->setWindowCaptureCompactHevc(enabled);
 }
 QString AppSettingsController::cameraShape() const {
     switch (m_preferences->cameraPreviewShape()) {

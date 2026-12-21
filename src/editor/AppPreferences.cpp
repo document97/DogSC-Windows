@@ -213,6 +213,12 @@ bool AppPreferences::defaultHidesDock() const {
 void AppPreferences::setDefaultHidesDock(bool enabled) {
     setValue("recording.hides-dock", enabled);
 }
+bool AppPreferences::windowCaptureCompactHevc() const {
+    return value("recorder.window-compact-hevc", false).toBool();
+}
+void AppPreferences::setWindowCaptureCompactHevc(bool enabled) {
+    setValue("recorder.window-compact-hevc", enabled);
+}
 bool AppPreferences::timelineHoverPreviewEnabled() const {
     return value("editor.timeline.hover-preview-enabled", false).toBool();
 }

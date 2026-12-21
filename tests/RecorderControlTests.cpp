@@ -1366,6 +1366,62 @@ class RecorderControlTests : public QObject {
         QCOMPARE(model.countdownSeconds(), 0);
         QCOMPARE(model.phase(), QStringLiteral("setup"));
     }
+
+    void phase4CompactHevcStorageEstimateAndModeReboundContracts() {
+        // 1. CaptureReadiness compact HEVC reduces HEVC estimate without altering H.264 or FPS support.
+        const qint64 normalHevc = CaptureReadiness::estimatedRecordingBytes(
+            QSize(1920, 1080), 60, CaptureCodec::hevc, 60.0, false);
+        const qint64 compactHevc = CaptureReadiness::estimatedRecordingBytes(
+            QSize(1920, 1080), 60, CaptureCodec::hevc, 60.0, true);
+        QVERIFY(compactHevc < normalHevc);
+        const qint64 normalH264 = CaptureReadiness::estimatedRecordingBytes(
+            QSize(1920, 1080), 60, CaptureCodec::h264, 60.0, false);
+        const qint64 compactH264 = CaptureReadiness::estimatedRecordingBytes(
+            QSize(1920, 1080), 60, CaptureCodec::h264, 60.0, true);
+        QCOMPARE(compactH264, normalH264);
+
+        // 2. RecorderModel persistence + single-window estimate scaling + mode rebound on cancel.
+        QTemporaryDir dir;
+        QSettings store(dir.filePath(QStringLiteral("p4_rec.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        RecorderModel::Dependencies deps;
+        deps.cameras = [] { return QVector<CaptureInputDeviceInfo>{}; };
+        deps.microphones = [] { return QVector<CaptureInputDeviceInfo>{}; };
+        deps.setup.displays = [] { return QVector<CaptureDisplayInfo>{display(1, QStringLiteral("主屏"))}; };
+        deps.setup.windows = [] { return QVector<CaptureWindowInfo>{}; };
+        deps.setup.readiness = [](int rate, CaptureCodec codec, std::optional<quint32>) {
+            return CaptureReadiness::make(QSize(1920, 1080), 60, rate, codec,
+                                          qint64(20) * 1024 * 1024 * 1024);
+        };
+        deps.registersMarkerHotKey = false;
+        deps.deviceRefreshDelaysMs = {};
+
+        {
+            RecorderModel model(&prefs, dir.filePath(QStringLiteral("work")), deps);
+            QCOMPARE(model.windowCaptureCompactHevc(), false);
+            model.setMode(QStringLiteral("display"));
+            const qint64 displayBefore = model.estimatedOneMinuteBytes();
+            model.setWindowCaptureCompactHevc(true);
+            QCOMPARE(model.windowCaptureCompactHevc(), true);
+            // Display mode is unaffected by single-window compact HEVC.
+            QCOMPARE(model.estimatedOneMinuteBytes(), displayBefore);
+            // Switching to single-window mode applies compact HEVC estimate savings.
+            model.setMode(QStringLiteral("window"));
+            QVERIFY(model.estimatedOneMinuteBytes() < displayBefore);
+
+            // Selecting an area and cancelling rebounds cleanly to prior confirmed display mode.
+            model.selectCaptureSource(QStringLiteral("display"));
+            model.selector()->chooseDisplay(1);
+            QCOMPARE(model.confirmedSource(), QStringLiteral("display"));
+            model.selectCaptureSource(QStringLiteral("area"));
+            model.selector()->cancel();
+            QCOMPARE(model.confirmedSource(), QStringLiteral("display"));
+        }
+        {
+            RecorderModel restored(&prefs, dir.filePath(QStringLiteral("work")), deps);
+            QCOMPARE(restored.windowCaptureCompactHevc(), true);
+        }
+    }
 };
 
 QTEST_MAIN(RecorderControlTests)

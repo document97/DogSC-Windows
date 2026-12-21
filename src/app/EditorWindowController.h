@@ -309,6 +309,10 @@ class EditorWindowController : public QObject {
     Q_INVOKABLE void requestClose();
     Q_INVOKABLE void saveNow();
     Q_INVOKABLE void revealProject();
+    Q_INVOKABLE QString resolvedProjectsFolderPath() const;
+    Q_INVOKABLE QString resolvedExportFolderPath() const;
+    Q_INVOKABLE void openProjectsFolder();
+    Q_INVOKABLE void openExportFolder();
     Q_INVOKABLE void deleteProject();
     Q_INVOKABLE void renameProject(const QString &newTitle);
     Q_INVOKABLE void exportSourceMediaToDirectory(const QString &parentFolder);

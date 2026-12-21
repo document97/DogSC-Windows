@@ -81,6 +81,7 @@ class CaptureSetupController : public QObject {
     void setResolutionLimit(CaptureResolutionLimit);
     void setCaptureCodec(CaptureCodec);
     void setCaptureFrameRate(int fps);
+    void setWindowCaptureCompactHevc(bool enabled);
     void setSystemAudio(bool enabled, std::optional<SystemAudioScope> = {},
                         std::optional<quint32> processId = {},
                         std::optional<QString> appName = {});

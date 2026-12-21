@@ -104,6 +104,15 @@ void CaptureSetupController::setCaptureFrameRate(int fps) {
     refreshReadiness();
 }
 
+void CaptureSetupController::setWindowCaptureCompactHevc(bool enabled) {
+    if (m_configuration.windowCaptureCompactHevc == enabled)
+        return;
+    auto updated = m_configuration;
+    updated.windowCaptureCompactHevc = enabled;
+    publish(updated);
+    refreshReadiness();
+}
+
 void CaptureSetupController::setSystemAudio(bool enabled, std::optional<SystemAudioScope> scope,
                                             std::optional<quint32> processId,
                                             std::optional<QString> appName) {

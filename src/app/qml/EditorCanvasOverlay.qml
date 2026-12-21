@@ -891,14 +891,29 @@ Item {
         }
     }
 
-    // 6. Smart alignment snap guide lines + intersection dot + live drag readout HUD
+    // 6. Smart alignment snap guide lines + contrast halo + intersection dot + live drag readout HUD
+    Rectangle {
+        visible: ov.snapGuideX >= 0
+        x: Math.round(root.width * Math.max(ov.snapGuideX, 0)) - 1
+        y: 0; width: 3; height: root.height
+        color: theme.dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(1, 1, 1, 0.72)
+        z: 49
+    }
     Rectangle {
         visible: ov.snapGuideX >= 0
         x: Math.round(root.width * Math.max(ov.snapGuideX, 0))
         y: 0; width: 1; height: root.height
         color: theme.platinumAccent
-        opacity: 0.75
+        opacity: 0.92
         z: 50
+    }
+    Rectangle {
+        visible: ov.snapGuideY >= 0
+        x: 0
+        y: Math.round(root.height * Math.max(ov.snapGuideY, 0)) - 1
+        width: root.width; height: 3
+        color: theme.dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(1, 1, 1, 0.72)
+        z: 49
     }
     Rectangle {
         visible: ov.snapGuideY >= 0
@@ -906,16 +921,16 @@ Item {
         y: Math.round(root.height * Math.max(ov.snapGuideY, 0))
         width: root.width; height: 1
         color: theme.platinumAccent
-        opacity: 0.75
+        opacity: 0.92
         z: 50
     }
     Rectangle {
         visible: ov.snapGuideX >= 0 && ov.snapGuideY >= 0
-        width: 7; height: 7; radius: 3.5
-        x: Math.round(root.width * Math.max(ov.snapGuideX, 0)) - 3.5
-        y: Math.round(root.height * Math.max(ov.snapGuideY, 0)) - 3.5
+        width: 8; height: 8; radius: 4
+        x: Math.round(root.width * Math.max(ov.snapGuideX, 0)) - 4
+        y: Math.round(root.height * Math.max(ov.snapGuideY, 0)) - 4
         color: theme.base
-        border.width: 1.25
+        border.width: 1.5
         border.color: theme.platinumAccent
         z: 51
     }
