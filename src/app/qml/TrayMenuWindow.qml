@@ -55,7 +55,9 @@ Window {
                     const items = [
                         { command: "open", title: "打开 DogSC", icon: "record" },
                         { command: "openEditor", title: "打开编辑器", icon: "film" },
-                        { command: "openProject", title: "打开项目…", icon: "folder", shortcut: "Ctrl+O" }
+                        { command: "openProject", title: "打开项目…", icon: "folder", shortcut: "Ctrl+O" },
+                        { command: "openProjectsFolder", title: "打开项目文件夹", icon: "folder" },
+                        { command: "openExportFolder", title: "打开导出文件夹", icon: "folder" }
                     ]
                     const recov = appShell.recoverableProjects || []
                     for (let i = 0; i < Math.min(recov.length, 2); ++i)

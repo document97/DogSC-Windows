@@ -406,7 +406,7 @@ class AppShellTests : public QObject {
         QVERIFY(menu);
         QTRY_VERIFY(menu->isVisible());
         QVERIFY2(menu->width() >= 162 && menu->width() <= 220, qPrintable(QString::number(menu->width())));
-        QVERIFY(menu->height() > 150 && menu->height() < 270);
+        QVERIFY2(menu->height() > 150 && menu->height() < 360, qPrintable(QString::number(menu->height())));
         QCOMPARE(menu->y() + menu->height(), 600);
         auto *guide = findItem(menu->contentItem(), QStringLiteral("tray.guide"));
         QVERIFY(guide && findItem(menu->contentItem(), QStringLiteral("tray.openEditor")) &&
@@ -542,6 +542,37 @@ class AppShellTests : public QObject {
         QCOMPARE(icon.pixelColor(32, 32), QColor(Qt::white));        // the dot
         QVERIFY(icon.pixelColor(32, 20).red() > 200);                // the red button
         QVERIFY(icon.pixelColor(10, 32).red() < 80);                 // graphite body
+    }
+    void phase4FoldersScrollMemoryAndCompactHevcContracts() {
+        auto store = settingsStore("phase4-shell");
+        AppShell shell(store.get());
+        auto *settings = shell.settings();
+
+        // 1. Per-section scroll position memory.
+        QCOMPARE(settings->sectionScrollY(QStringLiteral("general")), 0.0);
+        settings->setSectionScrollY(QStringLiteral("general"), 142.5);
+        settings->setSectionScrollY(QStringLiteral("recording"), 88.0);
+        settings->setSectionScrollY(QStringLiteral("ai"), -25.0);
+        QCOMPARE(settings->sectionScrollY(QStringLiteral("general")), 142.5);
+        QCOMPARE(settings->sectionScrollY(QStringLiteral("recording")), 88.0);
+        QCOMPARE(settings->sectionScrollY(QStringLiteral("ai")), 0.0);
+        settings->clearSectionScrollMemory();
+        QCOMPARE(settings->sectionScrollY(QStringLiteral("general")), 0.0);
+
+        // 2. Tray commands for one-click open projects / export folder.
+        QStringList revealed;
+        settings->revealer = [&](const QString &p) { revealed.push_back(p); };
+        shell.runTrayCommand(QStringLiteral("openProjectsFolder"));
+        shell.runTrayCommand(QStringLiteral("openExportFolder"));
+        QCOMPARE(revealed.size(), 2);
+        QCOMPARE(revealed[0], shell.preferences()->savedProjectsFolder());
+        QCOMPARE(revealed[1], shell.preferences()->exportDirectory());
+
+        // 3. Single-window compact HEVC preference persistence.
+        QCOMPARE(settings->windowCaptureCompactHevc(), false);
+        settings->setWindowCaptureCompactHevc(true);
+        QCOMPARE(settings->windowCaptureCompactHevc(), true);
+        QCOMPARE(shell.preferences()->windowCaptureCompactHevc(), true);
     }
 };
 QTEST_MAIN(AppShellTests)

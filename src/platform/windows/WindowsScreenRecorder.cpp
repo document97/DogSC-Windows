@@ -582,12 +582,14 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
         const std::optional<CaptureAudioFormat> audioFormat =
             configuration.recordsSystemAudio ? std::optional(SystemAudioCapture::format)
                                              : std::nullopt;
+        const bool compactWindowHevc =
+            configuration.source == CaptureSource::window && configuration.windowCaptureCompactHevc;
         auto sink = makeMediaFoundationCaptureSink({outputPath, run->device, encoded,
                                                     configuration.captureFrameRate,
                                                     configuration.captureCodec == CaptureCodec::h264
                                                         ? CaptureCodec::h264
                                                         : CaptureCodec::hevc,
-                                                    audioFormat});
+                                                    audioFormat, compactWindowHevc});
         const QUuid runId = recording.id;
         auto terminal = [this, runId, token, onUnexpectedStop](const QString &message) {
             {

@@ -386,6 +386,47 @@ class PreviewSurfaceTests : public QObject {
         QCOMPARE(PreviewWallpaperVideoPlayback::localTime(-1, 5), 4.0);
         QCOMPARE(PreviewWallpaperVideoPlayback::localTime(3, 0), 0.0);
     }
+    void phase4OverlayCacheLifecycleAndAnimationReEntryContracts() {
+        RecordingBackend backend;
+        SharedPreviewSurface surface(backend);
+        surface.windowStateChanged(visibleWindow());
+        RecorderProject project;
+        AnimationClip anim;
+        anim.templateKind = AnimationTemplate::lowerThird;
+        anim.title = QStringLiteral("阶段四动效");
+        anim.timing = OverlayTiming{1.0, 2.0};
+        project.timeline.animationClips.push_back(anim);
+
+        // Leave animation range -> re-enter animation range -> scene evaluates cleanly with opacity > 0.
+        auto makeReq = [](double t) {
+            FrameSceneRequest req;
+            req.time = t;
+            req.outputDuration = 6.0;
+            req.canvasSize = {320, 180};
+            req.sourceAspectRatio = 16.0 / 9.0;
+            return req;
+        };
+        const FrameScene inRange1 = evaluateFrameScene(project, makeReq(1.5));
+        QCOMPARE(inRange1.animations.size(), 1);
+        QVERIFY(inRange1.animations.first().opacity > 0.5);
+
+        const FrameScene outOfRange = evaluateFrameScene(project, makeReq(4.0));
+        QCOMPARE(outOfRange.animations.size(), 0);
+
+        const FrameScene reEntered = evaluateFrameScene(project, makeReq(1.2));
+        QCOMPARE(reEntered.animations.size(), 1);
+        QVERIFY(reEntered.animations.first().opacity > 0.1);
+        QVERIFY(std::abs(reEntered.animations.first().localTime - 0.2) < 1e-6);
+
+        // Overlay cache lifecycle: clearOverlayCaches & invalidate always leave reader/frame counts at 0.
+        surface.update(pausedInputs(inRange1, solid({16, 9}, Qt::blue)));
+        surface.clearOverlayCaches();
+        QCOMPARE(surface.videoOverlayReaderCount(), 0);
+        QCOMPARE(surface.videoOverlayCachedFrameCount(), 0);
+        surface.invalidate();
+        QCOMPARE(surface.videoOverlayReaderCount(), 0);
+        QCOMPARE(surface.videoOverlayCachedFrameCount(), 0);
+    }
 };
 QTEST_MAIN(PreviewSurfaceTests)
 #include "PreviewSurfaceTests.moc"

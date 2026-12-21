@@ -47,6 +47,7 @@ struct CaptureConfiguration {
     int captureFrameRate = 60;
     CaptureCodec captureCodec = CaptureCodec::hevc;
     CaptureResolutionLimit captureResolutionLimit = CaptureResolutionLimit::native;
+    bool windowCaptureCompactHevc = false;
     bool hidesDesktopFiles = false, hidesDock = false, recordsSystemAudio = true;
     SystemAudioScope systemAudioScope = SystemAudioScope::all;
     std::optional<quint32> systemAudioProcessId;

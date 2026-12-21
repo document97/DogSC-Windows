@@ -2,6 +2,8 @@
 #include "editor/AppPreferences.h"
 #include "platform/windows/CursorAssetLibrary.h"
 #include "storage/ProjectMediaExchange.h"
+#include <QSet>
+#include <limits>
 namespace dogsc {
 namespace {
 bool sameImage(const std::optional<QImage> &a, const std::optional<QImage> &b) {
@@ -74,7 +76,7 @@ void SharedPreviewSurface::invalidate() {
     m_wallpaperVideoHasLiveFrame = false;
     m_wallpaperVideo.invalidate();
     m_stickerImages.clear();
-    m_videoOverlayReaders.clear();
+    clearOverlayCaches();
     m_packagePath.clear();
     ++m_wallpaperRevision;
     m_cursorFrame.reset();
@@ -98,6 +100,17 @@ void SharedPreviewSurface::invalidate() {
     // Closing the editor must not leave full-canvas textures resident behind
     // another window: drop render-queue caches after all enqueued work.
     m_backend.clearCaches();
+}
+
+int SharedPreviewSurface::videoOverlayCachedFrameCount() const {
+    int total = 0;
+    for (auto it = m_videoOverlayReaders.cbegin(); it != m_videoOverlayReaders.cend(); ++it)
+        total += int(it.value()->frameBuckets.size());
+    return total;
+}
+
+void SharedPreviewSurface::clearOverlayCaches() {
+    m_videoOverlayReaders.clear();
 }
 
 void SharedPreviewSurface::setViewGeometry(QSizeF bounds, double backingScale) {
@@ -166,7 +179,7 @@ void SharedPreviewSurface::update(const SharedPreviewInputs &in) {
     }
     if (m_packagePath != in.packagePath) {
         m_packagePath = in.packagePath;
-        m_videoOverlayReaders.clear();
+        clearOverlayCaches();
     }
     if (m_cameraContentCrop != in.cameraContentCrop ||
         m_suppressCameraContent != in.suppressCameraContent ||
@@ -353,11 +366,29 @@ void SharedPreviewSurface::renderCurrentFrame(std::optional<double> presentation
     // The independent cursor overlay is already visible above the surface.
     resources.cursor = separatesCursor ? std::nullopt : m_cursorFrame;
     resources.stickers = m_stickerImages;
+    static constexpr int kMaxOverlayReaders = 8;
+    static constexpr int kMaxOverlayFramesPerSource = 12;
+    QSet<QString> activeOverlayPaths;
     for (const auto &vo : plan.scene.videoOverlays) {
         const QString resolved =
             ProjectMediaExchange::resolvePackageMediaPath(m_packagePath, vo.sourcePath);
+        activeOverlayPaths.insert(resolved);
         auto entry = m_videoOverlayReaders.value(resolved);
         if (!entry) {
+            // Evict least-recently-used reader if pool is at capacity.
+            while (m_videoOverlayReaders.size() >= kMaxOverlayReaders) {
+                QString victim;
+                quint64 oldest = std::numeric_limits<quint64>::max();
+                for (auto it = m_videoOverlayReaders.cbegin(); it != m_videoOverlayReaders.cend(); ++it) {
+                    if (it.value()->lastUsedTick < oldest) {
+                        oldest = it.value()->lastUsedTick;
+                        victim = it.key();
+                    }
+                }
+                if (victim.isEmpty())
+                    break;
+                m_videoOverlayReaders.remove(victim);
+            }
             try {
                 entry = std::make_shared<VideoOverlayCacheEntry>();
                 entry->reader = std::make_unique<VideoReader>(resolved);
@@ -366,16 +397,46 @@ void SharedPreviewSurface::renderCurrentFrame(std::optional<double> presentation
                 continue;
             }
         }
+        entry->lastUsedTick = ++m_videoOverlayTick;
         const double end = std::max(entry->reader->duration() - 1e-4, 0.0);
         const double target = std::clamp(vo.sourceTime, 0.0, end);
+        const qint64 bucket = qint64(std::llround(target * 30.0));
         if (entry->lastImage.isNull() || std::abs(entry->lastTime - target) > 0.015) {
-            if (const auto decoded = entry->reader->frameAt(target, 0.03)) {
+            auto cachedIt = entry->frameBuckets.find(bucket);
+            if (cachedIt != entry->frameBuckets.end() && !cachedIt->image.isNull()) {
+                cachedIt->usedTick = ++m_videoOverlayTick;
+                entry->lastImage = cachedIt->image;
+                entry->lastTime = target;
+            } else if (const auto decoded = entry->reader->frameAt(target, 0.03)) {
                 entry->lastImage = decoded->image;
                 entry->lastTime = target;
+                while (entry->frameBuckets.size() >= kMaxOverlayFramesPerSource) {
+                    qint64 oldestBucket = -1;
+                    quint64 oldestTick = std::numeric_limits<quint64>::max();
+                    for (auto bit = entry->frameBuckets.cbegin(); bit != entry->frameBuckets.cend(); ++bit) {
+                        if (bit.value().usedTick < oldestTick) {
+                            oldestTick = bit.value().usedTick;
+                            oldestBucket = bit.key();
+                        }
+                    }
+                    if (oldestBucket < 0)
+                        break;
+                    entry->frameBuckets.remove(oldestBucket);
+                }
+                entry->frameBuckets.insert(bucket, {decoded->image, ++m_videoOverlayTick});
             }
         }
         if (!entry->lastImage.isNull())
             resources.videoOverlays.insert(vo.id, entry->lastImage);
+    }
+    // Prune inactive overlay readers when more than 4 readers are resident.
+    if (m_videoOverlayReaders.size() > 4) {
+        for (auto it = m_videoOverlayReaders.begin(); it != m_videoOverlayReaders.end();) {
+            if (!activeOverlayPaths.contains(it.key()))
+                it = m_videoOverlayReaders.erase(it);
+            else
+                ++it;
+        }
     }
 
     if (!m_backend.isReady())

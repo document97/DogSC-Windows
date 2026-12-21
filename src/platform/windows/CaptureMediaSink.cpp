@@ -84,7 +84,10 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
 
         const bool hevc = options.codec == CaptureCodec::hevc;
         auto output = videoType(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264, m_size, m_fps);
-        const auto bitrate = UINT32(exportVideoBitrate(m_size.width(), m_size.height(), m_fps));
+        qint64 rawBitrate = exportVideoBitrate(m_size.width(), m_size.height(), m_fps);
+        if (hevc && options.compactWindowHevc)
+            rawBitrate = std::max<qint64>(qint64(std::llround(double(rawBitrate) * 0.55)), 1'500'000);
+        const auto bitrate = UINT32(rawBitrate);
         output->SetUINT32(MF_MT_AVG_BITRATE, bitrate);
         output->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? UINT32(eAVEncH265VProfile_Main_420_8)
                                                     : UINT32(eAVEncH264VProfile_High));

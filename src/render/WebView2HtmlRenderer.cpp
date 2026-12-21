@@ -341,6 +341,7 @@ struct WebView2HtmlRenderer::Impl {
     QString loadedHtml;
     int currentW = 0;
     int currentH = 0;
+    double lastLocalTime = -1.0;
 
     void setLastError(const QString &e) {
         std::lock_guard lock(errMutex);
@@ -512,20 +513,27 @@ struct WebView2HtmlRenderer::Impl {
             webview->remove_NavigationCompleted(tok);
             navCb->Release();
             loadedHtml = req.html;
+            lastLocalTime = -1.0;
         }
 
         // Drive deterministic animation timeline via JS hook + CSS animation seek.
+        // On backwards scrub or re-entry, revive finished/idle CSS animations cleanly.
+        const bool reentered = lastLocalTime >= 0.0 && req.localTime < lastLocalTime - 0.05;
+        lastLocalTime = req.localTime;
         const QString js = QStringLiteral(
                                "(function(){"
                                "try{if(typeof window.__dogscSetTime==='function'){"
-                               "window.__dogscSetTime(%1,%2,%3);"
+                               "window.__dogscSetTime(%1,%2,%3,%5);"
                                "}else if(document.getAnimations){"
-                               "document.getAnimations().forEach(function(a){a.pause();a.currentTime=%4;});"
+                               "document.getAnimations().forEach(function(a){"
+                               "if(a.playState==='finished'||a.playState==='idle'){a.play();}"
+                               "a.pause();a.currentTime=%4;});"
                                "}}catch(e){}return 1;})();")
                                .arg(req.localTime, 0, 'f', 4)
                                .arg(req.progress, 0, 'f', 4)
                                .arg(req.duration, 0, 'f', 4)
-                               .arg(req.localTime * 1000.0, 0, 'f', 2);
+                               .arg(req.localTime * 1000.0, 0, 'f', 2)
+                               .arg(reentered ? QStringLiteral("true") : QStringLiteral("false"));
         auto scriptDone = std::make_shared<bool>(false);
         auto *scCb = new ScriptCallback([scriptDone](HRESULT, LPCWSTR) -> HRESULT {
             *scriptDone = true;
@@ -592,6 +600,8 @@ struct WebView2HtmlRenderer::Impl {
             DestroyWindow(hostHwnd);
             hostHwnd = nullptr;
         }
+        loadedHtml.clear();
+        lastLocalTime = -1.0;
         // Intentionally do not FreeLibrary(EmbeddedBrowserWebView.dll): Chromium COM worker
         // threads may still unwind asynchronously after ICoreWebView2Controller::Close().
         dll = nullptr;

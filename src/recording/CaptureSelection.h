@@ -97,11 +97,13 @@ struct CaptureReadiness {
         return !displayRefreshRate || *displayRefreshRate >= targetFrameRate;
     }
     std::optional<QString> frameRateWarningText() const;
+    static constexpr double kCompactWindowHevcBitrateFactor = 0.55;
     static qint64 estimatedRecordingBytes(QSize captureSize, int frameRate, CaptureCodec,
-                                          double duration);
+                                          double duration, bool compactWindowHevc = false);
     // captureSize is the display's native size; H.264 gets its compatible raster.
     static CaptureReadiness make(QSize displayPixelSize, std::optional<int> refreshRate,
                                  int targetFrameRate, CaptureCodec,
-                                 std::optional<qint64> availableDiskBytes);
+                                 std::optional<qint64> availableDiskBytes,
+                                 bool compactWindowHevc = false);
 };
 } // namespace dogsc

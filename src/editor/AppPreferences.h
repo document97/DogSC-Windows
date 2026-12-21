@@ -55,6 +55,8 @@ class AppPreferences : public QObject {
     void setDefaultHidesDesktopFiles(bool);
     bool defaultHidesDock() const;
     void setDefaultHidesDock(bool);
+    bool windowCaptureCompactHevc() const;
+    void setWindowCaptureCompactHevc(bool);
     bool timelineHoverPreviewEnabled() const;
     RecordingCameraPreviewShape cameraPreviewShape() const;
     EditorPreviewResolutionMode previewResolutionMode() const;

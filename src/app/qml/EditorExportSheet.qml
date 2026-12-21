@@ -172,24 +172,44 @@ Item {
                                     }
                                 }
                                 // Folder row
-                                Rectangle {
-                                    width: parent.width; height: 34; radius: 8
-                                    color: Qt.alpha(theme.chrome, dirMa.containsMouse && !exp.isExporting ? 0.06 : 0)
-                                    Row {
-                                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
-                                        AppLineIcon { width: 13; height: 13; anchors.verticalCenter: parent.verticalCenter; kind: "folder"; color: theme.secondaryText }
-                                        Text {
-                                            width: parent.width - 36; anchors.verticalCenter: parent.verticalCenter
-                                            text: exp.outputDirectory.length > 0 ? exp.outputDirectory : qsTr("选择保存位置")
-                                            font.family: theme.fontFamily; font.pointSize: 8.75; color: theme.secondaryText
-                                            elide: Text.ElideMiddle
+                                Row {
+                                    width: parent.width; height: 34; spacing: 6
+                                    Rectangle {
+                                        width: parent.width - openExportDirBtn.width - 6; height: 34; radius: 8
+                                        color: Qt.alpha(theme.chrome, dirMa.containsMouse && !exp.isExporting ? 0.06 : 0)
+                                        Row {
+                                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
+                                            AppLineIcon { width: 13; height: 13; anchors.verticalCenter: parent.verticalCenter; kind: "folder"; color: theme.secondaryText }
+                                            Text {
+                                                width: parent.width - 36; anchors.verticalCenter: parent.verticalCenter
+                                                text: exp.outputDirectory.length > 0 ? exp.outputDirectory : qsTr("选择保存位置")
+                                                font.family: theme.fontFamily; font.pointSize: 8.75; color: theme.secondaryText
+                                                elide: Text.ElideMiddle
+                                            }
+                                            AppLineIcon { width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; kind: "chevron"; color: theme.tertiaryText }
                                         }
-                                        AppLineIcon { width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; kind: "chevron"; color: theme.tertiaryText }
+                                        MouseArea {
+                                            id: dirMa; anchors.fill: parent; enabled: !exp.isExporting; hoverEnabled: true
+                                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            onClicked: exportFolderDialog.open()
+                                        }
                                     }
-                                    MouseArea {
-                                        id: dirMa; anchors.fill: parent; enabled: !exp.isExporting; hoverEnabled: true
-                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                        onClicked: exportFolderDialog.open()
+                                    Rectangle {
+                                        id: openExportDirBtn
+                                        width: openExportDirText.implicitWidth + 16; height: 34; radius: 8
+                                        color: Qt.alpha(theme.chrome, openDirMa.containsMouse ? 0.12 : 0.06)
+                                        Text {
+                                            id: openExportDirText
+                                            anchors.centerIn: parent
+                                            text: qsTr("打开")
+                                            font.family: theme.fontFamily; font.pointSize: 8.25; font.weight: Font.Medium
+                                            color: theme.secondaryText
+                                        }
+                                        MouseArea {
+                                            id: openDirMa; anchors.fill: parent; hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: exp.openExportFolder()
+                                        }
                                     }
                                 }
                             }
@@ -337,9 +357,11 @@ Item {
                     id: rightCard
                     x: leftCol.x + leftCol.width + 16
                     width: Math.max(parent.width - x - 24, 180)
-                    implicitHeight: rightCol.implicitHeight + 28
+                    implicitHeight: Math.max(rightCol.implicitHeight + 28, 340)
+                    height: implicitHeight
                     radius: 14
                     color: theme.cardFill
+                    Behavior on height { enabled: !theme.reducesMotion; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                     Column {
                         id: rightCol

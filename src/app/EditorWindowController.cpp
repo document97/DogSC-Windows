@@ -908,6 +908,47 @@ void EditorWindowController::revealProject() {
         m_deps.revealPath(path);
 }
 
+QString EditorWindowController::resolvedProjectsFolderPath() const {
+    const QString pkg = packagePath();
+    if (!pkg.isEmpty())
+        return QFileInfo(pkg).absolutePath();
+    if (m_preferences)
+        return m_preferences->savedProjectsFolder();
+    return {};
+}
+
+QString EditorWindowController::resolvedExportFolderPath() const {
+    if (m_exporter) {
+        const QString completed = m_exporter->completedExportPath();
+        if (!completed.isEmpty())
+            return QFileInfo(completed).absolutePath();
+        const QString outDir = m_exporter->outputDirectory();
+        if (!outDir.isEmpty())
+            return outDir;
+    }
+    if (m_preferences)
+        return m_preferences->exportDirectory();
+    return {};
+}
+
+void EditorWindowController::openProjectsFolder() {
+    const QString dir = resolvedProjectsFolderPath();
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    if (m_deps.revealPath)
+        m_deps.revealPath(dir);
+}
+
+void EditorWindowController::openExportFolder() {
+    const QString dir = resolvedExportFolderPath();
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    if (m_deps.revealPath)
+        m_deps.revealPath(dir);
+}
+
 void EditorWindowController::deleteProject() {
     if (!isOpen() || isCropping())
         return;

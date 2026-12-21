@@ -215,6 +215,10 @@ void AppShell::runTrayCommand(const QString &command) {
         emit openProjectRequested();
     else if (command.startsWith(QLatin1String("openProjectPath:")))
         emit openProjectPathRequested(command.mid(16));
+    else if (command == QLatin1String("openProjectsFolder") && m_settings && m_preferences)
+        m_settings->reveal(m_preferences->savedProjectsFolder());
+    else if (command == QLatin1String("openExportFolder") && m_settings && m_preferences)
+        m_settings->reveal(m_preferences->exportDirectory());
     else if (command == QLatin1String("settings"))
         showSettings();
     else if (command == QLatin1String("guide") && m_settings->guideAvailable())

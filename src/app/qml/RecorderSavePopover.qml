@@ -208,6 +208,15 @@ Column {
         selected: recorder.floatingCameraPreviewEnabled === true
         onClicked: recorder.floatingCameraPreviewEnabled = !(recorder.floatingCameraPreviewEnabled === true)
     }
+    RecorderChoiceRow {
+        objectName: "recorder.window-compact-hevc"
+        visible: root.configuration.captureCodec === "HEVC"
+        width: parent.width
+        title: "单窗口紧凑 HEVC 编码"
+        badge: "省空间"
+        selected: recorder.windowCaptureCompactHevc === true
+        onClicked: recorder.windowCaptureCompactHevc = !(recorder.windowCaptureCompactHevc === true)
+    }
     Rectangle {
         visible: root.showsSurfaceVisibility
         x: 8; width: parent.width - 16; height: 1; color: Qt.alpha(theme.chrome, 0.09)

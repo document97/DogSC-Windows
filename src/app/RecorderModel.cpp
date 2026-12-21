@@ -444,6 +444,8 @@ void RecorderModel::initialize() {
         const bool hidesDock = m_preferences->defaultHidesDock();
         if (hidesFiles || hidesDock)
             m_setup.setSurfaceVisibility(hidesFiles, hidesDock);
+        if (m_preferences->windowCaptureCompactHevc())
+            m_setup.setWindowCaptureCompactHevc(true);
         const int savedFps =
             m_preferences->value(QStringLiteral("recording.capture-frame-rate"), 60).toInt();
         if (isSupportedFrameRate(savedFps))
@@ -451,6 +453,10 @@ void RecorderModel::initialize() {
         connect(m_preferences, &AppPreferences::changed, this, [this](const QString &key) {
             if (key == QLatin1String("recorder.countdown.enabled") ||
                 key == QLatin1String("recorder.camera-preview.enabled")) {
+                emit changed();
+            } else if (key == QLatin1String("recorder.window-compact-hevc")) {
+                if (m_phase == Phase::setup)
+                    m_setup.setWindowCaptureCompactHevc(m_preferences->windowCaptureCompactHevc());
                 emit changed();
             } else if (m_phase == Phase::setup &&
                        (key == QLatin1String("recording.hides-desktop-files") ||
@@ -678,6 +684,7 @@ QVariantMap RecorderModel::configurationMap() const {
             {"captureCodec", codecName(c.captureCodec)},
             {"captureFrameRate", c.captureFrameRate},
             {"resolutionLimit", resolutionLimitName(c.captureResolutionLimit)},
+            {"windowCaptureCompactHevc", c.windowCaptureCompactHevc},
             {"hidesDesktopFiles", c.hidesDesktopFiles},
             {"hidesDock", c.hidesDock},
             {"targetName", c.source == CaptureSource::window ? c.windowName.value_or(QString())
@@ -1332,6 +1339,33 @@ void RecorderModel::setFloatingCameraPreviewEnabled(bool enabled) {
     emit changed();
 }
 
+bool RecorderModel::windowCaptureCompactHevc() const {
+    return m_setup.configuration().windowCaptureCompactHevc;
+}
+
+void RecorderModel::setWindowCaptureCompactHevc(bool enabled) {
+    if (m_preferences)
+        m_preferences->setWindowCaptureCompactHevc(enabled);
+    m_setup.setWindowCaptureCompactHevc(enabled);
+    emit changed();
+}
+
+qint64 RecorderModel::estimatedOneMinuteBytes() const {
+    const auto &r = m_setup.readiness();
+    const auto &c = m_setup.configuration();
+    const bool isWindowMode =
+        c.source == CaptureSource::window || m_mode == QLatin1String("window");
+    if (isWindowMode && c.captureCodec == CaptureCodec::hevc && c.windowCaptureCompactHevc) {
+        const qint64 audioBytes = qint64(192'000.0 * 60.0 / 8.0);
+        const qint64 videoBytes = std::max<qint64>(0, r.estimatedOneMinuteBytes - audioBytes);
+        const qint64 compactVideo = std::max<qint64>(
+            qint64(std::llround(double(videoBytes) * CaptureReadiness::kCompactWindowHevcBitrateFactor)),
+            qint64(1'500'000.0 * 60.0 / 8.0));
+        return compactVideo + audioBytes;
+    }
+    return r.estimatedOneMinuteBytes;
+}
+
 QString RecorderModel::storageEstimateText() const {
     const auto &r = m_setup.readiness();
     auto formatBytes = [](qint64 bytes) -> QString {
@@ -1340,7 +1374,7 @@ QString RecorderModel::storageEstimateText() const {
             return QString::number(mb / 1024.0, 'f', 1) + QStringLiteral(" GB");
         return QString::number(std::max(1, int(std::round(mb)))) + QStringLiteral(" MB");
     };
-    const QString perMin = formatBytes(r.estimatedOneMinuteBytes) + QStringLiteral("/分钟");
+    const QString perMin = formatBytes(estimatedOneMinuteBytes()) + QStringLiteral("/分钟");
     if (r.availableDiskBytes && *r.availableDiskBytes > 0)
         return QStringLiteral("主轨估算 %1 · 可用 %2").arg(perMin, formatBytes(*r.availableDiskBytes));
     return QStringLiteral("主轨估算 %1").arg(perMin);

@@ -150,6 +150,11 @@ class SharedPreviewSurface : public QObject {
     bool isRetired() const {
         return m_isRetired;
     }
+    int videoOverlayReaderCount() const {
+        return int(m_videoOverlayReaders.size());
+    }
+    int videoOverlayCachedFrameCount() const;
+    void clearOverlayCaches();
     PreviewWallpaperVideoPlayback &wallpaperVideoPlayback() {
         return m_wallpaperVideo;
     }
@@ -195,8 +200,15 @@ class SharedPreviewSurface : public QObject {
         std::unique_ptr<VideoReader> reader;
         double lastTime = -1;
         QImage lastImage;
+        quint64 lastUsedTick = 0;
+        struct CachedFrame {
+            QImage image;
+            quint64 usedTick = 0;
+        };
+        QHash<qint64, CachedFrame> frameBuckets;
     };
     QHash<QString, std::shared_ptr<VideoOverlayCacheEntry>> m_videoOverlayReaders;
+    quint64 m_videoOverlayTick = 0;
     quint64 m_wallpaperRevision = 0;
     std::optional<QString> m_cursorAssetId;
     std::optional<QImage> m_cursorFrame;

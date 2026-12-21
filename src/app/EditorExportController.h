@@ -167,6 +167,7 @@ class EditorExportController : public QObject {
     Q_INVOKABLE void startDirectCopyRaw();
     Q_INVOKABLE void cancelExport();
     Q_INVOKABLE void revealExportedFile();
+    Q_INVOKABLE void openExportFolder();
 
   signals:
     void stateChanged();

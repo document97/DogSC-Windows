@@ -31,7 +31,16 @@ Window {
     maximumHeight: maximumContentHeight
     color: theme.canvas
     flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowCloseButtonHint | Qt.WindowMinimizeButtonHint
-    Behavior on height { enabled: !theme.reducesMotion && window.visible; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+    Behavior on height { enabled: !theme.reducesMotion && window.visible; NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
+
+    property bool restoringScroll: false
+    function restoreSectionScroll() {
+        restoringScroll = true
+        const saved = settings.sectionScrollY(settings.section)
+        const maxY = Math.max(0, pages.contentHeight - pages.height)
+        pages.contentY = Math.max(0, Math.min(saved, maxY))
+        restoringScroll = false
+    }
 
     function show(section) {
         if (section)
@@ -41,13 +50,13 @@ Window {
                                 : Qt.rect(0, 0, 1280, 800)
             x = area.x + (area.width - width) / 2
             y = area.y + (area.height - 540) / 2
-            pages.contentY = 0
         }
         visible = true
         if (visibility === Window.Minimized)
             showNormal()
         raise()
         requestActivate()
+        Qt.callLater(window.restoreSectionScroll)
         language.refreshFromPreferences()
         settings.refreshPermissions()
     }
@@ -88,12 +97,12 @@ Window {
                     Accessible.selected: isSelected
                     Keys.onSpacePressed: settings.section = modelData.id
                     Keys.onReturnPressed: settings.section = modelData.id
-                    Behavior on width { enabled: !theme.reducesMotion; NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
+                    Behavior on width { enabled: !theme.reducesMotion; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
                     Rectangle {
                         anchors.fill: parent
                         radius: height / 2
                         color: tab.isSelected ? theme.selection : tab.hovered ? Qt.alpha(theme.chrome, 0.045) : "transparent"
-                        Behavior on color { ColorAnimation { duration: 180 } }
+                        Behavior on color { ColorAnimation { duration: 130 } }
                     }
                     Row {
                         id: tabContent
@@ -152,7 +161,7 @@ Window {
         border.color: theme.edgeBottom
         clip: true
         opacity: window.pageHeight > 0 ? 1 : 0
-        Behavior on height { enabled: !theme.reducesMotion; NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+        Behavior on height { enabled: !theme.reducesMotion; NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
         Flickable {
             id: pages
             anchors.fill: parent
@@ -161,17 +170,24 @@ Window {
             contentHeight: pageLoader.height + 16
             boundsBehavior: Flickable.StopAtBounds
             clip: true
+            onContentYChanged: {
+                if (!window.restoringScroll && pageLoader.status === Loader.Ready)
+                    settings.setSectionScrollY(settings.section, contentY)
+            }
             Loader {
                 id: pageLoader
                 objectName: "settings.page"
                 x: 8
                 y: 8
                 width: pages.width - 16
-                onLoaded: item.width = Qt.binding(() => pageLoader.width)
+                onLoaded: {
+                    item.width = Qt.binding(() => pageLoader.width)
+                    Qt.callLater(window.restoreSectionScroll)
+                }
                 onHeightChanged: if (height > 0) window.pageHeight = height
                 source: "Settings" + settings.section.charAt(0).toUpperCase() + settings.section.slice(1) + "Page.qml"
                 opacity: status === Loader.Ready ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: 180 } }
+                Behavior on opacity { NumberAnimation { duration: 140 } }
                 Connections {
                     target: pageLoader.item
                     ignoreUnknownSignals: true
@@ -182,7 +198,7 @@ Window {
     }
     Connections {
         target: settings
-        function onSectionChanged() { pages.contentY = 0 }
+        function onSectionChanged() { Qt.callLater(window.restoreSectionScroll) }
     }
 
     // The appreciation sheet, over a dimmed window.

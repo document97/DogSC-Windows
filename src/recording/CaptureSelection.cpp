@@ -24,21 +24,26 @@ std::optional<QString> CaptureReadiness::frameRateWarningText() const {
 }
 
 qint64 CaptureReadiness::estimatedRecordingBytes(QSize size, int frameRate, CaptureCodec codec,
-                                                 double duration) {
+                                                 double duration, bool compactWindowHevc) {
     // ProRes is a conservative planning estimate that intentionally stays large.
-    const qint64 video =
+    qint64 video =
         codec == CaptureCodec::proRes422
             ? std::max<qint64>(qint64(size.width()) * size.height() * frameRate * 2, 100'000'000)
             : exportVideoBitrate(size.width(), size.height(), frameRate);
+    if (codec == CaptureCodec::hevc && compactWindowHevc)
+        video = std::max<qint64>(qint64(std::llround(double(video) * kCompactWindowHevcBitrateFactor)),
+                                 1'500'000);
     return qint64(double(video + 192'000) * duration / 8);
 }
 
 CaptureReadiness CaptureReadiness::make(QSize displayPixelSize, std::optional<int> refreshRate,
                                         int targetFrameRate, CaptureCodec codec,
-                                        std::optional<qint64> availableDiskBytes) {
+                                        std::optional<qint64> availableDiskBytes,
+                                        bool compactWindowHevc) {
     const QSize size =
         codec == CaptureCodec::h264 ? h264Compatible(displayPixelSize) : displayPixelSize;
-    return {availableDiskBytes, estimatedRecordingBytes(size, targetFrameRate, codec, 60),
+    return {availableDiskBytes,
+            estimatedRecordingBytes(size, targetFrameRate, codec, 60, compactWindowHevc),
             refreshRate, targetFrameRate, codec};
 }
 } // namespace dogsc

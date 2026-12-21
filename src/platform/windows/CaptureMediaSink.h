@@ -22,6 +22,7 @@ struct CaptureSinkOptions {
     CaptureCodec codec = CaptureCodec::hevc;
     // System audio is encoded as AAC 192 kbps at this rate and channel count.
     std::optional<CaptureAudioFormat> audio;
+    bool compactWindowHevc = false;
 };
 // Hardware H.264/HEVC into fragmented MP4 so an interrupted recording stays
 // recoverable. Keyframes every second, no B-frames. Throws ScreenRecorderError.

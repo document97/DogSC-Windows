@@ -1335,15 +1335,33 @@ void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimation
                                     .arg(imgH)
                                     .arg(qTime);
         auto foundHtml = m_texts.find(htmlKey);
-        if (foundHtml == m_texts.end()) {
+        GpuImage htmlImage;
+        double w = double(imgW);
+        double h = double(imgH);
+        if (foundHtml != m_texts.end()) {
+            foundHtml->used = ++m_tick;
+            htmlImage = foundHtml->image;
+            w = foundHtml->width;
+            h = foundHtml->height;
+        } else {
             QImage raster = WebView2HtmlRenderer::shared().render(
                 effectiveHtml, imgW, imgH, anim.localTime, anim.enterProgress,
                 std::max(anim.duration, 0.1));
-            if (raster.isNull()) {
-                // Graceful fallback card when WebView2 Runtime is missing or unavailable.
-                raster = QImage(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
-                raster.fill(Qt::transparent);
-                QPainter p(&raster);
+            if (!raster.isNull()) {
+                CachedTexture entry{m_gpu.upload(raster), raster.width(), raster.height(), 0,
+                                    qint64(raster.width()) * raster.height() * 4, ++m_tick};
+                evict(m_texts, m_textCost, 96, 24 * 1024 * 1024, entry.bytes);
+                m_textCost += entry.bytes;
+                foundHtml = m_texts.insert(htmlKey, entry);
+                htmlImage = foundHtml->image;
+                w = foundHtml->width;
+                h = foundHtml->height;
+            } else {
+                // Transient fallback card: intentionally NOT cached in m_texts so re-entering
+                // the animation clip or recovering WebView2 immediately renders the real frame.
+                QImage fallback(imgW, imgH, QImage::Format_ARGB32_Premultiplied);
+                fallback.fill(Qt::transparent);
+                QPainter p(&fallback);
                 p.setRenderHint(QPainter::Antialiasing, true);
                 const QRectF bounds(2.0, 2.0, imgW - 4.0, imgH - 4.0);
                 p.setPen(QPen(QColor(0xF5, 0x9E, 0x0B, 220), 2.0));
@@ -1358,19 +1376,14 @@ void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimation
                            WebView2HtmlRenderer::isRuntimeAvailable()
                                ? QStringLiteral("HTML 动效渲染中…")
                                : QStringLiteral("需安装 Microsoft Edge WebView2 Runtime 以渲染自定义 HTML 动效"));
+                htmlImage = m_gpu.upload(fallback);
+                w = fallback.width();
+                h = fallback.height();
             }
-            CachedTexture entry{m_gpu.upload(raster), raster.width(), raster.height(), 0,
-                                qint64(raster.width()) * raster.height() * 4, 0};
-            evict(m_texts, m_textCost, 96, 24 * 1024 * 1024, entry.bytes);
-            m_textCost += entry.bytes;
-            foundHtml = m_texts.insert(htmlKey, entry);
         }
-        foundHtml->used = ++m_tick;
-        const double w = foundHtml->width;
-        const double h = foundHtml->height;
         const CompositionPoint center{canvas.x + canvas.width * anim.position.x,
                                       canvas.y + canvas.height * anim.position.y};
-        GpuLayer placed = imageLayer(foundHtml->image, anim.opacity);
+        GpuLayer placed = imageLayer(htmlImage, anim.opacity);
         placed.destination = {center.x - w * 0.5, center.y - h * 0.5, w, h};
         if (std::abs(anim.rotationRadians) > .0001)
             placed.canvasToLayer = rotation(center, -anim.rotationRadians);
