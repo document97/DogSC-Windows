@@ -252,7 +252,9 @@ struct D3D11ImagePipeline::Impl {
         GpuImage image;
         DXGI_FORMAT format;
         bool inUse = false;
+        quint64 lastUsedFrame = 0;
     };
+    quint64 frameGeneration = 0;
     std::vector<Pooled> pool;
     GpuImage surface(QSize size, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
         if (size.width() < 1 || size.height() < 1 || size.width() > 16384 || size.height() > 16384)
@@ -289,12 +291,13 @@ struct D3D11ImagePipeline::Impl {
         for (auto &entry : pool)
             if (!entry.inUse && entry.image.size == size) {
                 entry.inUse = true;
+                entry.lastUsedFrame = frameGeneration;
                 result = entry.image;
                 break;
             }
         if (!result.view) {
             result = surface(size);
-            pool.push_back({result, DXGI_FORMAT_R16G16B16A16_FLOAT, true});
+            pool.push_back({result, DXGI_FORMAT_R16G16B16A16_FLOAT, true, frameGeneration});
         }
         const float clear[4]{};
         context->ClearRenderTargetView(result.target.Get(), clear);
@@ -724,14 +727,28 @@ GpuImage D3D11ImagePipeline::gaussianBlur(const GpuImage &source, double sigma) 
     return y;
 }
 void D3D11ImagePipeline::beginFrame() {
+    ++d->frameGeneration;
     for (auto &entry : d->pool)
         entry.inUse = false;
     for (auto &entry : d->uploads)
         entry.inUse = false;
-    // Keep the pool bounded when canvas sizes change (window resize, export).
-    constexpr size_t limit = 48;
-    if (d->pool.size() > limit)
+    // Evict textures unused for more than 4 frames (e.g. after window resize or export size change),
+    // and cap total pooled FP16 surfaces to keep VRAM bounded.
+    constexpr quint64 maxIdleFrames = 4;
+    d->pool.erase(std::remove_if(d->pool.begin(), d->pool.end(),
+                                 [gen = d->frameGeneration](const Impl::Pooled &entry) {
+                                     return gen > entry.lastUsedFrame &&
+                                            (gen - entry.lastUsedFrame) > maxIdleFrames;
+                                 }),
+                  d->pool.end());
+    constexpr size_t limit = 24;
+    if (d->pool.size() > limit) {
+        std::stable_sort(d->pool.begin(), d->pool.end(),
+                         [](const Impl::Pooled &a, const Impl::Pooled &b) {
+                             return a.lastUsedFrame < b.lastUsedFrame;
+                         });
         d->pool.erase(d->pool.begin(), d->pool.begin() + qsizetype(d->pool.size() - limit));
+    }
     if (d->uploads.size() > 8)
         d->uploads.erase(d->uploads.begin(), d->uploads.begin() + qsizetype(d->uploads.size() - 8));
 }

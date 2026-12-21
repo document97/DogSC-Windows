@@ -81,11 +81,26 @@ void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *m
                                        EditorTimelineController *timeline,
                                        const QString &packagePath) {
     cancelRequest();
+    if (m_storeHistoryConnection)
+        disconnect(m_storeHistoryConnection);
     m_store = store;
     m_timeline = timeline;
     m_packagePath = packagePath;
     m_lastEditCanUndo = false;
+    m_lastAiEditRevision.reset();
     m_transientStatus.clear();
+    if (m_store) {
+        m_storeHistoryConnection =
+            connect(m_store, &EditorStore::historyChanged, this, [this] {
+                if (m_lastEditCanUndo &&
+                    (!m_store || !m_lastAiEditRevision ||
+                     m_store->revision() != *m_lastAiEditRevision)) {
+                    m_lastEditCanUndo = false;
+                    m_lastAiEditRevision.reset();
+                    emit stateChanged();
+                }
+            });
+    }
     m_bridge->bind(store, media, playback, timeline, packagePath);
     syncBridgeWithPreferences();
     loadConversation();
@@ -95,10 +110,13 @@ void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *m
 
 void EditorAiAssistantController::unbind() {
     cancelRequest();
+    if (m_storeHistoryConnection)
+        disconnect(m_storeHistoryConnection);
     m_store = nullptr;
     m_timeline = nullptr;
     m_packagePath.clear();
     m_lastEditCanUndo = false;
+    m_lastAiEditRevision.reset();
     m_messages.clear();
     m_bridge->unbind();
     emit messagesChanged();
@@ -145,6 +163,8 @@ QString EditorAiAssistantController::statusText() const {
             return QStringLiteral("Claude Code 正在执行剪辑任务…");
         if (prov == QLatin1String("codex"))
             return QStringLiteral("Codex CLI 正在执行剪辑任务…");
+        if (prov == QLatin1String("antigravity"))
+            return QStringLiteral("Antigravity CLI 正在执行剪辑任务…");
         if (prov == QLatin1String("customCli"))
             return QStringLiteral("外部 CLI Agent 正在执行…");
         return QStringLiteral("AI 正在流式生成并规划剪辑…");
@@ -158,6 +178,10 @@ QString EditorAiAssistantController::statusText() const {
     if (prov == QLatin1String("codex"))
         return codexAvailable() ? QStringLiteral("已就绪：托管本机 Codex CLI（直连 Bridge）")
                                 : QStringLiteral("未检测到 codex 命令（请确认已安装并加入 PATH）");
+    if (prov == QLatin1String("antigravity"))
+        return antigravityAvailable()
+                   ? QStringLiteral("已就绪：托管本机 Antigravity CLI（直连 Bridge）")
+                   : QStringLiteral("未检测到 antigravity / agy 命令（请确认已安装并加入 PATH）");
     if (prov == QLatin1String("customCli")) {
         const QString cmd = m_preferences ? m_preferences->aiCustomCliCommand() : QString{};
         return cmd.isEmpty() ? QStringLiteral("请在「设置 → AI」配置自定义 CLI 命令")
@@ -165,7 +189,7 @@ QString EditorAiAssistantController::statusText() const {
     }
     if (hasApiConfigured())
         return QStringLiteral("已连接模型（SSE 流式）：%1").arg(m_preferences->aiModel());
-    return QStringLiteral("本地快捷指令模式（支持配置 OpenAI 兼容模型或切换 Claude / Codex CLI）");
+    return QStringLiteral("本地快捷指令模式（支持配置 OpenAI 兼容模型或切换 Claude / Codex / Antigravity CLI）");
 }
 
 QString EditorAiAssistantController::provider() const {
@@ -185,6 +209,11 @@ bool EditorAiAssistantController::claudeAvailable() const {
 
 bool EditorAiAssistantController::codexAvailable() const {
     return !QStandardPaths::findExecutable(QStringLiteral("codex")).isEmpty();
+}
+
+bool EditorAiAssistantController::antigravityAvailable() const {
+    return !QStandardPaths::findExecutable(QStringLiteral("antigravity")).isEmpty() ||
+           !QStandardPaths::findExecutable(QStringLiteral("agy")).isEmpty();
 }
 
 QString EditorAiAssistantController::cliPath() const {
@@ -240,8 +269,10 @@ void EditorAiAssistantController::appendMessage(const QString &role, const QStri
         {QStringLiteral("edited"), edited},
         {QStringLiteral("timestamp"), QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"))},
     });
-    if (edited)
+    if (edited && m_store && m_store->canUndo()) {
         m_lastEditCanUndo = true;
+        m_lastAiEditRevision = m_store->revision();
+    }
     saveConversation();
     emit messagesChanged();
     emit stateChanged();
@@ -258,7 +289,10 @@ void EditorAiAssistantController::updateStreamingMessage(int index, const QStrin
         m[QStringLiteral("actionSummary")] = actionSummary;
     if (edited) {
         m[QStringLiteral("edited")] = true;
-        m_lastEditCanUndo = true;
+        if (m_store && m_store->canUndo()) {
+            m_lastEditCanUndo = true;
+            m_lastAiEditRevision = m_store->revision();
+        }
     }
     m_messages[index] = m;
     emit messagesChanged();
@@ -269,6 +303,7 @@ void EditorAiAssistantController::clearConversation() {
     cancelRequest();
     m_messages.clear();
     m_lastEditCanUndo = false;
+    m_lastAiEditRevision.reset();
     m_transientStatus.clear();
     saveConversation();
     emit messagesChanged();
@@ -276,10 +311,15 @@ void EditorAiAssistantController::clearConversation() {
 }
 
 void EditorAiAssistantController::undoLastAiEdit() {
-    if (!m_store || !m_store->canUndo())
+    if (!canUndoLastEdit()) {
+        m_lastEditCanUndo = false;
+        m_lastAiEditRevision.reset();
+        emit stateChanged();
         return;
+    }
     if (m_store->undo()) {
         m_lastEditCanUndo = false;
+        m_lastAiEditRevision.reset();
         appendMessage(QStringLiteral("assistant"), QStringLiteral("已撤销上一次 AI 剪辑修改。"));
     }
 }
@@ -323,7 +363,7 @@ void EditorAiAssistantController::sendPrompt(const QString &prompt) {
     appendMessage(QStringLiteral("user"), trimmed);
     const QString prov = provider();
     if (prov == QLatin1String("claude") || prov == QLatin1String("codex") ||
-        prov == QLatin1String("customCli")) {
+        prov == QLatin1String("antigravity") || prov == QLatin1String("customCli")) {
         sendCliPrompt(trimmed);
         return;
     }
@@ -460,6 +500,17 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
             return;
         }
         args << QStringLiteral("exec") << bridgeHint;
+    } else if (prov == QLatin1String("antigravity")) {
+        program = QStandardPaths::findExecutable(QStringLiteral("antigravity"));
+        if (program.isEmpty())
+            program = QStandardPaths::findExecutable(QStringLiteral("agy"));
+        if (program.isEmpty()) {
+            appendMessage(QStringLiteral("assistant"),
+                          QStringLiteral("未在本机 PATH 中找到 `antigravity` 或 `agy` 命令。\n"
+                                         "请先安装 Antigravity CLI，或点击上方切回「内置模型」模式。"));
+            return;
+        }
+        args << QStringLiteral("chat") << bridgeHint;
     } else {
         const QString rawCmd = m_preferences ? m_preferences->aiCustomCliCommand() : QString{};
         const QStringList tokens = QProcess::splitCommand(rawCmd);
@@ -494,6 +545,7 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
     proc->setProcessEnvironment(env);
 
     const auto undoBefore = m_store ? m_store->undoActionName() : QString{};
+    const quint64 revBefore = m_store ? m_store->revision() : 0;
     connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc] {
         const QString chunk = QString::fromUtf8(proc->readAllStandardOutput());
         if (chunk.isEmpty())
@@ -514,7 +566,7 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
         emit stateChanged();
     });
     connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, proc, undoBefore](int exitCode, QProcess::ExitStatus) {
+            [this, proc, undoBefore, revBefore](int exitCode, QProcess::ExitStatus) {
                 const QString tail = QString::fromUtf8(proc->readAllStandardOutput());
                 if (!tail.isEmpty())
                     m_streamingContent += tail;
@@ -528,7 +580,8 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
                                               ? QStringLiteral("CLI 执行结束（退出码 %1）。").arg(exitCode)
                                               : m_streamingContent.trimmed();
                 const bool editedByBridge =
-                    m_store && m_store->canUndo() && m_store->undoActionName() != undoBefore;
+                    m_store && m_store->canUndo() &&
+                    (m_store->revision() != revBefore || m_store->undoActionName() != undoBefore);
                 updateStreamingMessage(msgIdx, finalText,
                                        editedByBridge ? m_store->undoActionName() : QString{},
                                        editedByBridge);

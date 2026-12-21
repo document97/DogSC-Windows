@@ -544,9 +544,14 @@ class VideoStream {
         }
         std::unique_lock lock(m_mutex);
         while (true) {
-            m_changed.wait_for(lock, std::chrono::milliseconds(4), [this] {
+            const auto wakeReady = [this] {
                 return m_stop || m_seek || !m_superseded.empty() || (m_reader && needsMore());
-            });
+            };
+            if (m_playing) {
+                m_changed.wait_for(lock, std::chrono::milliseconds(4), wakeReady);
+            } else {
+                m_changed.wait(lock, wakeReady);
+            }
             if (m_stop)
                 break;
             if (!m_superseded.empty()) {

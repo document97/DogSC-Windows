@@ -166,10 +166,16 @@ int scoreCandidate(const CandidateAdapter &c, const HardwareDeviceRequest &req) 
                 score += 2500;
         }
         // Prefer discrete / higher-VRAM GPU on hybrid laptops for heavy export encoding.
-        if (c.desc.DedicatedVideoMemory >= (1ULL << 30))
+        // An iGPU / UMA APU owning the laptop display should not outscore a discrete GPU.
+        if (c.desc.DedicatedVideoMemory >= (4ULL << 30) ||
+            (c.desc.DedicatedVideoMemory >= (1ULL << 30) &&
+             c.desc.DedicatedVideoMemory > c.desc.SharedSystemMemory)) {
             score += 1500;
+        } else if (c.desc.DedicatedVideoMemory >= (1ULL << 30)) {
+            score += 500;
+        }
         if (c.ownsTargetMonitor)
-            score += 200;
+            score += 20;
         break;
 
     case HardwareVideoWorkload::decode:
