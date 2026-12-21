@@ -91,11 +91,29 @@ struct SystemAudioCapture::State {
             wave.wBitsPerSample = WORD(format.bitsPerSample);
             wave.nBlockAlign = WORD(wave.nChannels * wave.wBitsPerSample / 8);
             wave.nAvgBytesPerSec = wave.nSamplesPerSec * wave.nBlockAlign;
-            check_hresult(client->Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                2000000, 0, &wave, nullptr));
+            HANDLE readyEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            struct CloseEvent {
+                HANDLE h = nullptr;
+                ~CloseEvent() {
+                    if (h) CloseHandle(h);
+                }
+            } closeEvent{readyEvent};
+            bool eventDriven = false;
+            const DWORD baseFlags = AUDCLNT_STREAMFLAGS_LOOPBACK |
+                                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            HRESULT initHr = E_FAIL;
+            if (readyEvent) {
+                initHr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                            baseFlags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                            2000000, 0, &wave, nullptr);
+            }
+            if (SUCCEEDED(initHr)) {
+                eventDriven = SUCCEEDED(client->SetEventHandle(readyEvent));
+            } else {
+                check_hresult(client->Initialize(AUDCLNT_SHAREMODE_SHARED, baseFlags,
+                                                 2000000, 0, &wave, nullptr));
+            }
             com_ptr<IAudioCaptureClient> capture;
             check_hresult(client->GetService(__uuidof(IAudioCaptureClient), capture.put_void()));
             check_hresult(client->Start());
@@ -135,7 +153,10 @@ struct SystemAudioCapture::State {
                     if (!nextTime) nextTime = qpcSeconds();
                     // Only fill what is clearly late, so real packets are not overtaken.
                     fillSilenceUntil(qpcSeconds() - 0.1);
-                    Sleep(5);
+                    if (eventDriven)
+                        WaitForSingleObject(readyEvent, 10);
+                    else
+                        Sleep(5);
                     continue;
                 }
                 BYTE *data = nullptr;

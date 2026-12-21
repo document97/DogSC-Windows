@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <d3dcompiler.h>
+#include <dxgi1_2.h>
 #include <array>
 #include <stdexcept>
 #include <vector>
@@ -446,13 +447,60 @@ D3D11ImagePipeline::D3D11ImagePipeline(ID3D11Device *external) : d(std::make_uni
         d->device = external;
         external->GetImmediateContext(&d->context);
     } else {
-        auto hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                                    &d->device, nullptr, &d->context);
+        static constexpr D3D_FEATURE_LEVEL levels[] = {
+            D3D_FEATURE_LEVEL_11_1,
+            D3D_FEATURE_LEVEL_11_0,
+        };
+        HRESULT hr = E_FAIL;
+        // Prefer the highest-VRAM real hardware GPU (NVIDIA / AMD / Intel) and skip
+        // Microsoft Basic Render Driver / software adapters on hybrid & multi-GPU PCs.
+        ComPtr<IDXGIFactory1> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory) {
+            struct Candidate {
+                ComPtr<IDXGIAdapter1> adapter;
+                bool knownVendor = false;
+                SIZE_T vram = 0;
+            };
+            std::vector<Candidate> candidates;
+            for (UINT i = 0;; ++i) {
+                ComPtr<IDXGIAdapter1> adapter;
+                if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND)
+                    break;
+                DXGI_ADAPTER_DESC1 desc{};
+                if (FAILED(adapter->GetDesc1(&desc)))
+                    continue;
+                if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
+                    (desc.VendorId == 0x1414 && desc.DeviceId == 0x008C))
+                    continue;
+                const bool known = desc.VendorId == 0x10DE || desc.VendorId == 0x1002 ||
+                                   desc.VendorId == 0x8086;
+                candidates.push_back({std::move(adapter), known, desc.DedicatedVideoMemory});
+            }
+            std::stable_sort(candidates.begin(), candidates.end(),
+                             [](const Candidate &a, const Candidate &b) {
+                                 if (a.knownVendor != b.knownVendor)
+                                     return a.knownVendor;
+                                 return a.vram > b.vram;
+                             });
+            for (const auto &c : candidates) {
+                hr = D3D11CreateDevice(c.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                       D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+                                       UINT(std::size(levels)), D3D11_SDK_VERSION, &d->device,
+                                       nullptr, &d->context);
+                if (SUCCEEDED(hr))
+                    break;
+            }
+        }
+        if (FAILED(hr))
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+                                   UINT(std::size(levels)), D3D11_SDK_VERSION, &d->device, nullptr,
+                                   &d->context);
         if (FAILED(hr))
             hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
-                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                                   &d->device, nullptr, &d->context);
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+                                   UINT(std::size(levels)), D3D11_SDK_VERSION, &d->device, nullptr,
+                                   &d->context);
         checked(hr, "D3D11CreateDevice");
     }
     const auto vs = compile("vs", "vs_5_0"), ps = compile("ps", "ps_5_0");

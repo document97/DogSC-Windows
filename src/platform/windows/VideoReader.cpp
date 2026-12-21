@@ -1,5 +1,6 @@
 // Windows adapter for serial AVAssetReader frame selection semantics.
 #include "VideoReader.h"
+#include "D3D11HardwareAdapter.h"
 #include "core/IsoMediaTracks.h"
 #include <QRect>
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <dxgi.h>
 #include <limits>
 #include <mfapi.h>
+#include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <windows.h>
@@ -45,6 +47,11 @@ struct VideoReader::State {
     com_ptr<ID3D11VideoProcessor> videoProc;
     QSize vpInputSize;
     QRect vpSourceRect;
+    UINT vpYuvMatrix = 1; // 1 = BT.709, 0 = BT.601
+    UINT vpNominalRange = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    com_ptr<ID3D11Texture2D> vpCopySurface;
+    QSize vpCopySize;
+    DXGI_FORMAT vpCopyFormat = DXGI_FORMAT_UNKNOWN;
     com_ptr<ID3D11Texture2D> bgraTarget;
     com_ptr<ID3D11VideoProcessorOutputView> bgraOutputView;
     com_ptr<ID3D11Texture2D> staging;
@@ -59,6 +66,8 @@ struct VideoReader::State {
     // only the display aperture is picture, as AVFoundation reports it.
     QRect aperture;
     std::optional<QSize> isoDisplaySize;
+    UINT streamYuvMatrix = 1; // 1 = BT.709, 0 = BT.601
+    UINT streamNominalRange = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
     LONG stride = 0;
     qint64 duration = 0;
     // MPEG-4 sources report media-timeline stamps; callers use the movie
@@ -78,6 +87,9 @@ struct VideoReader::State {
         bgraOutputView = nullptr;
         bgraTarget = nullptr;
         staging = nullptr;
+        vpCopySurface = nullptr;
+        vpCopySize = {};
+        vpCopyFormat = DXGI_FORMAT_UNKNOWN;
         videoProc = nullptr;
         vpEnum = nullptr;
         vpInputSize = {};
@@ -154,6 +166,27 @@ struct VideoReader::State {
             size.height() - isoDisplaySize->height() < 32) {
             aperture = QRect(QPoint(), *isoDisplaySize);
         }
+        // Read actual stream YUV matrix & nominal range so both BT.709 and BT.601 /
+        // full-range clips convert accurately on NVIDIA, Intel, and AMD GPUs.
+        UINT32 matrix = MFVideoTransferMatrix_Unknown;
+        if (FAILED(type->GetUINT32(MF_MT_YUV_MATRIX, &matrix)) ||
+            matrix == MFVideoTransferMatrix_Unknown) {
+            com_ptr<IMFMediaType> native;
+            if (SUCCEEDED(reader->GetNativeMediaType(videoStream, 0, native.put())))
+                native->GetUINT32(MF_MT_YUV_MATRIX, &matrix);
+        }
+        streamYuvMatrix = (matrix == MFVideoTransferMatrix_BT601) ? 0u : 1u;
+
+        UINT32 range = MFNominalRange_Unknown;
+        if (FAILED(type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range)) ||
+            range == MFNominalRange_Unknown) {
+            com_ptr<IMFMediaType> native;
+            if (SUCCEEDED(reader->GetNativeMediaType(videoStream, 0, native.put())))
+                native->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range);
+        }
+        streamNominalRange = (range == MFNominalRange_0_255)
+                                 ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255
+                                 : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
         UINT32 encodedStride = 0;
         if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &encodedStride)))
             stride = static_cast<LONG>(encodedStride);
@@ -189,7 +222,8 @@ struct VideoReader::State {
     }
 
     void ensureVideoProcessor(QSize inputSize, QRect sourceRect) {
-        if (videoProc && vpInputSize == inputSize && vpSourceRect == sourceRect && bgraTarget &&
+        if (videoProc && vpInputSize == inputSize && vpSourceRect == sourceRect &&
+            vpYuvMatrix == streamYuvMatrix && vpNominalRange == streamNominalRange && bgraTarget &&
             bgraOutputView && staging)
             return;
         releaseVideoProcessor();
@@ -204,14 +238,17 @@ struct VideoReader::State {
         check_hresult(videoDevice->CreateVideoProcessor(vpEnum.get(), 0, videoProc.put()));
 
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE yuv{};
-        yuv.YCbCr_Matrix = 1; // BT.709
-        yuv.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+        yuv.YCbCr_Matrix = streamYuvMatrix;
+        yuv.Nominal_Range = streamNominalRange;
         D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{};
         rgb.RGB_Range = 0; // Full-range desktop RGB
         videoContext->VideoProcessorSetStreamColorSpace(videoProc.get(), 0, &yuv);
         videoContext->VideoProcessorSetOutputColorSpace(videoProc.get(), &rgb);
         videoContext->VideoProcessorSetStreamFrameFormat(videoProc.get(), 0,
                                                          D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+        // Disable vendor driver auto-enhancement (Intel/AMD sharpening/contrast filters)
+        // for pixel-accurate preview colors and lower GPU overhead.
+        videoContext->VideoProcessorSetStreamAutoProcessingMode(videoProc.get(), 0, FALSE);
         const RECT srcRect{sourceRect.left(), sourceRect.top(), sourceRect.right() + 1,
                            sourceRect.bottom() + 1};
         const RECT dstRect{0, 0, sourceRect.width(), sourceRect.height()};
@@ -243,6 +280,51 @@ struct VideoReader::State {
 
         vpInputSize = inputSize;
         vpSourceRect = sourceRect;
+        vpYuvMatrix = streamYuvMatrix;
+        vpNominalRange = streamNominalRange;
+    }
+
+    com_ptr<ID3D11VideoProcessorInputView> createInputView(ID3D11Texture2D *surface,
+                                                           UINT subresource,
+                                                           const D3D11_TEXTURE2D_DESC &desc) {
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inDesc{};
+        inDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        inDesc.Texture2D.MipSlice = 0;
+        inDesc.Texture2D.ArraySlice = subresource;
+        com_ptr<ID3D11VideoProcessorInputView> inView;
+        HRESULT hr = videoDevice->CreateVideoProcessorInputView(surface, vpEnum.get(), &inDesc,
+                                                                inView.put());
+        if (SUCCEEDED(hr) && inView)
+            return inView;
+
+        // Some NVIDIA/Intel DXVA decoder drivers create D3D11_BIND_DECODER-only array
+        // textures that reject direct VideoProcessorInputView creation. Copy the slice
+        // into a compatible DEFAULT single-slice texture on GPU and retry.
+        const QSize sz(int(desc.Width), int(desc.Height));
+        if (!vpCopySurface || vpCopySize != sz || vpCopyFormat != desc.Format) {
+            vpCopySurface = nullptr;
+            D3D11_TEXTURE2D_DESC copyDesc{};
+            copyDesc.Width = desc.Width;
+            copyDesc.Height = desc.Height;
+            copyDesc.MipLevels = 1;
+            copyDesc.ArraySize = 1;
+            copyDesc.Format = desc.Format;
+            copyDesc.SampleDesc.Count = 1;
+            copyDesc.Usage = D3D11_USAGE_DEFAULT;
+            copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(d3dDevice->CreateTexture2D(&copyDesc, nullptr, vpCopySurface.put()))) {
+                copyDesc.BindFlags = 0;
+                check_hresult(d3dDevice->CreateTexture2D(&copyDesc, nullptr, vpCopySurface.put()));
+            }
+            vpCopySize = sz;
+            vpCopyFormat = desc.Format;
+        }
+        d3dContext->CopySubresourceRegion(vpCopySurface.get(), 0, 0, 0, 0, surface, subresource,
+                                          nullptr);
+        inDesc.Texture2D.ArraySlice = 0;
+        check_hresult(videoDevice->CreateVideoProcessorInputView(vpCopySurface.get(), vpEnum.get(),
+                                                                 &inDesc, inView.put()));
+        return inView;
     }
 
     DecodedVideoFrame materialize(const RawSample &raw) {
@@ -258,8 +340,16 @@ struct VideoReader::State {
                     if (SUCCEEDED(dxgiBuf->GetResource(IID_PPV_ARGS(surface.put()))) && surface &&
                         SUCCEEDED(dxgiBuf->GetSubresourceIndex(&subresource))) {
                         com_ptr<ID3D11Device> lockedDevice;
-                        const HRESULT lockHr = dxgiManager->LockDevice(
+                        HRESULT lockHr = dxgiManager->LockDevice(
                             dxgiDeviceHandle, IID_PPV_ARGS(lockedDevice.put()), TRUE);
+                        if (lockHr == MF_E_DXGI_NEW_VIDEO_DEVICE) {
+                            dxgiManager->CloseDeviceHandle(dxgiDeviceHandle);
+                            dxgiDeviceHandle = nullptr;
+                            if (SUCCEEDED(dxgiManager->OpenDeviceHandle(&dxgiDeviceHandle))) {
+                                lockHr = dxgiManager->LockDevice(
+                                    dxgiDeviceHandle, IID_PPV_ARGS(lockedDevice.put()), TRUE);
+                            }
+                        }
                         if (SUCCEEDED(lockHr)) {
                             struct UnlockDevice {
                                 IMFDXGIDeviceManager *mgr;
@@ -268,6 +358,18 @@ struct VideoReader::State {
                                     mgr->UnlockDevice(handle, FALSE);
                                 }
                             } unlockDevice{dxgiManager.get(), dxgiDeviceHandle};
+
+                            if (lockedDevice && lockedDevice.get() != d3dDevice.get()) {
+                                releaseVideoProcessor();
+                                d3dDevice = lockedDevice;
+                                d3dContext = nullptr;
+                                d3dDevice->GetImmediateContext(d3dContext.put());
+                                videoDevice = d3dDevice.try_as<ID3D11VideoDevice>();
+                                videoContext = d3dContext ? d3dContext.try_as<ID3D11VideoContext>()
+                                                          : nullptr;
+                                if (!d3dContext || !videoDevice || !videoContext)
+                                    throw std::runtime_error("硬件视频设备重置后不可用");
+                            }
 
                             D3D11_TEXTURE2D_DESC desc{};
                             surface->GetDesc(&desc);
@@ -281,13 +383,7 @@ struct VideoReader::State {
 
                             ensureVideoProcessor({texW, texH}, copyRect);
 
-                            D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inDesc{};
-                            inDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-                            inDesc.Texture2D.MipSlice = 0;
-                            inDesc.Texture2D.ArraySlice = subresource;
-                            com_ptr<ID3D11VideoProcessorInputView> inView;
-                            check_hresult(videoDevice->CreateVideoProcessorInputView(
-                                surface.get(), vpEnum.get(), &inDesc, inView.put()));
+                            auto inView = createInputView(surface.get(), subresource, desc);
                             D3D11_VIDEO_PROCESSOR_STREAM stream{};
                             stream.Enable = TRUE;
                             stream.pInputSurface = inView.get();
@@ -318,6 +414,9 @@ struct VideoReader::State {
                     }
                 }
             }
+            // Never fall through to the RGB32 CPU path when hardwareDecode is active:
+            // NV12/P010 samples would be misinterpreted as 4-byte/pixel RGB32.
+            throw std::runtime_error("硬件解码帧无法映射到 DXVA 表面");
         }
 
         // Software / CPU RGB32 buffer fallback.
@@ -419,18 +518,13 @@ VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>(
         if (FAILED(hr))
             return hr;
         if (enableHardware) {
-            hr = D3D11CreateDevice(
-                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
-                D3D11_SDK_VERSION, s.d3dDevice.put(), nullptr, s.d3dContext.put());
-            if (FAILED(hr))
-                return hr;
-            s.videoDevice = s.d3dDevice.try_as<ID3D11VideoDevice>();
-            s.videoContext = s.d3dContext.try_as<ID3D11VideoContext>();
-            if (!s.videoDevice || !s.videoContext)
-                return E_NOINTERFACE;
-            if (auto mt = s.d3dDevice.try_as<ID3D11Multithread>())
-                mt->SetMultithreadProtected(TRUE);
+            auto hw = createHardwareVideoDevice({HardwareVideoWorkload::decode});
+            if (!hw)
+                return DXGI_ERROR_UNSUPPORTED;
+            s.d3dDevice = std::move(hw->device);
+            s.d3dContext = std::move(hw->context);
+            s.videoDevice = std::move(hw->videoDevice);
+            s.videoContext = std::move(hw->videoContext);
             hr = MFCreateDXGIDeviceManager(&s.dxgiResetToken, s.dxgiManager.put());
             if (FAILED(hr))
                 return hr;
@@ -466,10 +560,14 @@ VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>(
         if (FAILED(hr))
             return hr;
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        // Hardware path decodes directly to NV12 DXVA surfaces without XVP frame-rate retiming;
-        // our own D3D11 VideoProcessor handles BT.709 NV12->BGRA + aperture crop on GPU.
+        // Hardware path decodes directly to NV12 (or P010 for 10-bit HEVC) DXVA surfaces
+        // without XVP frame-rate retiming; our D3D11 VideoProcessor handles YUV->BGRA + crop on GPU.
         type->SetGUID(MF_MT_SUBTYPE, enableHardware ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
         hr = candidate->SetCurrentMediaType(videoStream, nullptr, type.get());
+        if (FAILED(hr) && enableHardware) {
+            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_P010);
+            hr = candidate->SetCurrentMediaType(videoStream, nullptr, type.get());
+        }
         if (FAILED(hr))
             return hr;
         s.reader = std::move(candidate);
@@ -489,7 +587,12 @@ VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>(
                 com_ptr<IMFMediaBuffer> buf;
                 if (FAILED(s.nextRaw->sample->GetBufferByIndex(0, buf.put())) || !buf ||
                     !buf.try_as<IMFDXGIBuffer>())
-                    return E_FAIL; // Decoder fell back to CPU NV12; switch to RGB32 software path.
+                    return E_FAIL; // Decoder fell back to CPU YUV; switch to RGB32 software path.
+                // Verify GPU VideoProcessor conversion succeeds on this driver/surface format
+                // up front, so any vendor quirk falls back cleanly instead of throwing later.
+                auto probeFrame = s.materialize(*s.nextRaw);
+                if (probeFrame.image.isNull())
+                    return E_FAIL;
             }
             return S_OK;
         } catch (const winrt::hresult_error &e) {

@@ -108,8 +108,9 @@ if(WIN32)
         src/render/SharedPreviewFramePipeline.h src/render/SharedPreviewFramePipeline.cpp)
     target_compile_definitions(dogsc_gpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_gpu PUBLIC src)
-    target_link_libraries(dogsc_gpu PUBLIC dogsc_core PRIVATE d3d11 d3dcompiler ole32 user32 advapi32)
+    target_link_libraries(dogsc_gpu PUBLIC dogsc_core PRIVATE d3d11 dxgi d3dcompiler ole32 user32 advapi32)
     add_library(dogsc_capture STATIC src/platform/windows/CaptureEngine.cpp src/platform/windows/CaptureEngine.h
+        src/platform/windows/D3D11HardwareAdapter.cpp src/platform/windows/D3D11HardwareAdapter.h
         src/platform/windows/VideoWriter.cpp src/platform/windows/VideoWriter.h
         src/platform/windows/AudioRecorder.cpp src/platform/windows/AudioRecorder.h
         src/platform/windows/VideoReader.cpp src/platform/windows/VideoReader.h
@@ -118,7 +119,7 @@ if(WIN32)
         src/platform/windows/CursorAssetLibrary.cpp src/platform/windows/CursorAssetLibrary.h)
     target_compile_definitions(dogsc_capture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_capture PUBLIC src)
-    target_link_libraries(dogsc_capture PUBLIC Qt6::Gui dogsc_core PRIVATE d3d11 dxgi windowsapp mfplat mfreadwrite mfuuid ole32 user32 gdi32 advapi32 dwmapi)
+    target_link_libraries(dogsc_capture PUBLIC Qt6::Gui dogsc_core PRIVATE d3d11 dxgi windowsapp mfplat mfreadwrite mfuuid strmiids ole32 user32 gdi32 advapi32 dwmapi)
     add_library(dogsc_media STATIC src/platform/windows/TimelinePreviewMedia.h
         src/platform/windows/TimelinePreviewMedia.cpp
     src/platform/windows/ThumbnailFrameDecoder.h src/platform/windows/ThumbnailFrameDecoder.cpp
@@ -129,7 +130,7 @@ if(WIN32)
     src/platform/windows/ExportMediaWriter.h src/platform/windows/ExportMediaWriter.cpp)
     target_compile_definitions(dogsc_media PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_media PUBLIC src)
-    target_link_libraries(dogsc_media PUBLIC dogsc_editor dogsc_capture PRIVATE ole32 propsys windowscodecs mfplat mfreadwrite mfuuid strmiids windowsapp)
+    target_link_libraries(dogsc_media PUBLIC dogsc_editor dogsc_capture PRIVATE d3d11 dxgi ole32 propsys windowscodecs mfplat mfreadwrite mfuuid strmiids windowsapp)
     add_library(dogsc_preview STATIC src/preview/PreviewCursorOverlay.h src/preview/PreviewCursorOverlay.cpp
         src/preview/SharedPreviewSurface.h src/preview/SharedPreviewSurface.cpp
         src/preview/PreviewSurfaceItem.h src/preview/PreviewSurfaceItem.cpp)

@@ -1,5 +1,6 @@
 #include "WindowsScreenRecorder.h"
 #include "CaptureMediaSink.h"
+#include "D3D11HardwareAdapter.h"
 #include "DesktopSurfaceMask.h"
 #include "SystemAudioCapture.h"
 #include <QElapsedTimer>
@@ -82,8 +83,11 @@ struct WindowsScreenRecorder::Run {
     com_ptr<ID3D11Texture2D> cleanWallpaperTex;
     QSize cleanWallpaperSize;
     bool wallpaperAttempted = false;
-    QElapsedTimer maskRefreshTimer;
-    QRect lastMaskSource;
+    std::mutex maskMutex;
+    std::condition_variable maskCv;
+    std::thread maskThread;
+    QRect maskSourceRect;
+    bool maskSourceValid = false;
     QVector<QRect> cachedMaskRects;
     struct TexturePool {
         std::mutex mutex;
@@ -171,6 +175,81 @@ struct WindowsScreenRecorder::Run {
         }
     }
 
+    void seedInitialSurfaceMask(const QRect &source) {
+        if (isWindowCapture || !monitor || source.width() < 2 || source.height() < 2)
+            return;
+        const bool hideFiles = hidesDesktopFiles.load(std::memory_order_relaxed);
+        const bool hideTaskbar = hidesDock.load(std::memory_order_relaxed);
+        if (!hideFiles && !hideTaskbar)
+            return;
+        ensureCleanWallpaper();
+        const auto icons = hideFiles ? DesktopSurfaceWin::queryDesktopIconRects() : QVector<QRect>{};
+        const auto bars = hideTaskbar ? DesktopSurfaceWin::queryTaskbarRects() : QVector<QRect>{};
+        const auto occluders =
+            hideFiles ? DesktopSurfaceWin::queryOccludingWindowRects(monitorRect, GetCurrentProcessId())
+                      : QVector<QRect>{};
+        auto rects = computeVisibleDesktopMaskRects(monitorRect, icons, bars, occluders, source,
+                                                    hideFiles, hideTaskbar);
+        {
+            std::lock_guard lock(maskMutex);
+            maskSourceRect = source;
+            maskSourceValid = true;
+            cachedMaskRects = std::move(rects);
+            maskDirty.store(false, std::memory_order_relaxed);
+        }
+    }
+
+    void startMaskWorker() {
+        if (isWindowCapture || !monitor || maskThread.joinable())
+            return;
+        maskThread = std::thread([this] {
+            // Run desktop icon / window occlusion IPC off the WGC capture callback so
+            // explorer.exe or DWM latency never stalls high-FPS game recording.
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            QVector<QRect> cachedIcons;
+            QElapsedTimer iconRefreshTimer;
+            while (!stopping.load(std::memory_order_relaxed)) {
+                const bool hideFiles = hidesDesktopFiles.load(std::memory_order_relaxed);
+                const bool hideTaskbar = hidesDock.load(std::memory_order_relaxed);
+                QRect source;
+                bool hasSource = false;
+                {
+                    std::lock_guard lock(maskMutex);
+                    source = maskSourceRect;
+                    hasSource = maskSourceValid;
+                }
+                if ((hideFiles || hideTaskbar) && hasSource) {
+                    const bool dirty = maskDirty.exchange(false, std::memory_order_relaxed);
+                    if (hideFiles &&
+                        (dirty || !iconRefreshTimer.isValid() || iconRefreshTimer.elapsed() >= 3000)) {
+                        cachedIcons = DesktopSurfaceWin::queryDesktopIconRects();
+                        iconRefreshTimer.restart();
+                    }
+                    const auto bars =
+                        hideTaskbar ? DesktopSurfaceWin::queryTaskbarRects() : QVector<QRect>{};
+                    const auto occluders =
+                        hideFiles ? DesktopSurfaceWin::queryOccludingWindowRects(
+                                        monitorRect, GetCurrentProcessId())
+                                  : QVector<QRect>{};
+                    auto rects = computeVisibleDesktopMaskRects(
+                        monitorRect, cachedIcons, bars, occluders, source, hideFiles, hideTaskbar);
+                    {
+                        std::lock_guard lock(maskMutex);
+                        if (maskSourceRect == source)
+                            cachedMaskRects = std::move(rects);
+                    }
+                }
+                std::unique_lock lock(maskMutex);
+                const auto waitMs = (hideFiles || hideTaskbar) ? std::chrono::milliseconds(100)
+                                                               : std::chrono::milliseconds(500);
+                maskCv.wait_for(lock, waitMs, [this] {
+                    return stopping.load(std::memory_order_relaxed) ||
+                           maskDirty.load(std::memory_order_relaxed);
+                });
+            }
+        });
+    }
+
     void applySurfaceMask(ID3D11Texture2D *target, const QRect &source) {
         if (isWindowCapture || !monitor)
             return;
@@ -181,21 +260,21 @@ struct WindowsScreenRecorder::Run {
         ensureCleanWallpaper();
         if (!cleanWallpaperTex || cleanWallpaperSize.isEmpty())
             return;
-        const bool needRefresh = maskDirty.exchange(false, std::memory_order_relaxed) ||
-                                 !maskRefreshTimer.isValid() ||
-                                 maskRefreshTimer.elapsed() >= 33 || lastMaskSource != source;
-        if (needRefresh) {
-            const auto icons = hideFiles ? DesktopSurfaceWin::queryDesktopIconRects() : QVector<QRect>{};
-            const auto bars = hideTaskbar ? DesktopSurfaceWin::queryTaskbarRects() : QVector<QRect>{};
-            const auto occluders =
-                hideFiles ? DesktopSurfaceWin::queryOccludingWindowRects(monitorRect, GetCurrentProcessId())
-                          : QVector<QRect>{};
-            cachedMaskRects = computeVisibleDesktopMaskRects(monitorRect, icons, bars, occluders,
-                                                             source, hideFiles, hideTaskbar);
-            lastMaskSource = source;
-            maskRefreshTimer.restart();
+        QVector<QRect> rects;
+        bool sourceChanged = false;
+        {
+            std::lock_guard lock(maskMutex);
+            if (!maskSourceValid || maskSourceRect != source) {
+                maskSourceRect = source;
+                maskSourceValid = true;
+                maskDirty.store(true, std::memory_order_relaxed);
+                sourceChanged = true;
+            }
+            rects = cachedMaskRects;
         }
-        for (const QRect &r : cachedMaskRects) {
+        if (sourceChanged)
+            maskCv.notify_one();
+        for (const QRect &r : rects) {
             const int dstX = r.left();
             const int dstY = r.top();
             const int srcX = source.left() + dstX;
@@ -294,6 +373,8 @@ struct WindowsScreenRecorder::Run {
                                     UINT(source.left() + source.width()),
                                     UINT(source.top() + source.height()), 1};
                 context->CopySubresourceRegion(target.get(), 0, 0, 0, 0, surface.get(), 0, &box);
+                // Release the WGC swapchain buffer immediately after the GPU copy.
+                frame.Close();
                 applySurfaceMask(target.get(), source);
                 std::weak_ptr<TexturePool> weakPool = texturePool;
                 auto payload = std::shared_ptr<D3D11CaptureFrame>(
@@ -308,8 +389,9 @@ struct WindowsScreenRecorder::Run {
                 lastFrameHostTime = hostTime;
                 lastFrameSteady = std::chrono::steady_clock::now();
                 output->submitVideo({hostTime, true, std::move(payload)});
+            } else {
+                frame.Close();
             }
-            frame.Close();
             if (needRecreate) {
                 poolSize = content;
                 pool.Recreate(runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4,
@@ -341,6 +423,11 @@ struct WindowsScreenRecorder::Run {
         }
         keepaliveCv.notify_all();
         if (keepaliveThread.joinable()) keepaliveThread.join();
+        {
+            std::lock_guard lock(maskMutex);
+        }
+        maskCv.notify_all();
+        if (maskThread.joinable()) maskThread.join();
         if (item && closedToken) item.Closed(closedToken);
         if (session) session.Close();
         if (pool) pool.Close();
@@ -391,12 +478,42 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
             // Already in an apartment (the GUI thread is STA): WGC works in either.
         }
         if (!wgc::GraphicsCaptureSession::IsSupported()) throw ScreenRecorderError(K::permissionDenied);
-        winrt::check_hresult(D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
-            D3D11_SDK_VERSION, run->device.put(), nullptr, run->context.put()));
-        if (auto multithread = run->device.try_as<ID3D11Multithread>())
-            multithread->SetMultithreadProtected(TRUE);
+
+        // Resolve target monitor first so we create the D3D11 capture/encode device on
+        // the GPU owning that monitor (zero cross-GPU PCIe copy on Optimus/hybrid laptops,
+        // and skips virtual/DisplayLink adapters that lack hardware video encoding).
+        HMONITOR targetMonitor = nullptr;
+        HWND targetWindow = nullptr;
+        if (configuration.source == CaptureSource::window) {
+            targetWindow = reinterpret_cast<HWND>(quintptr(configuration.windowId.value_or(0)));
+            if (!targetWindow || !IsWindow(targetWindow)) throw ScreenRecorderError(K::noWindow);
+            targetMonitor = MonitorFromWindow(targetWindow, MONITOR_DEFAULTTONEAREST);
+        } else {
+            if (!configuration.displayId) throw ScreenRecorderError(K::noDisplay);
+            targetMonitor = monitorForDisplayId(*configuration.displayId);
+            if (!targetMonitor) throw ScreenRecorderError(K::displayUnavailable);
+        }
+
+        const GUID encoderSubtype =
+            configuration.captureCodec == CaptureCodec::h264 ? MFVideoFormat_H264
+                                                             : MFVideoFormat_HEVC;
+        auto hwDevice = createHardwareVideoDevice(
+            {HardwareVideoWorkload::capture, targetMonitor, encoderSubtype});
+        if (!hwDevice) {
+            // Fallback to default hardware device creation if DXGI enumeration returned nothing.
+            static constexpr D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1,
+                                                           D3D_FEATURE_LEVEL_11_0};
+            winrt::check_hresult(D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
+                UINT(std::size(levels)), D3D11_SDK_VERSION, run->device.put(), nullptr,
+                run->context.put()));
+            if (auto multithread = run->device.try_as<ID3D11Multithread>())
+                multithread->SetMultithreadProtected(TRUE);
+        } else {
+            run->device = std::move(hwDevice->device);
+            run->context = std::move(hwDevice->context);
+        }
         const auto dxgi = run->device.as<IDXGIDevice>();
         com_ptr<IInspectable> inspectable;
         winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
@@ -418,16 +535,14 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
         }
         if (configuration.source == CaptureSource::window) {
             run->isWindowCapture = true;
-            const auto hwnd = reinterpret_cast<HWND>(quintptr(configuration.windowId.value_or(0)));
-            if (!hwnd || !IsWindow(hwnd)) throw ScreenRecorderError(K::noWindow);
             winrt::check_hresult(interop->CreateForWindow(
-                hwnd, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(run->item)));
+                targetWindow, winrt::guid_of<wgc::GraphicsCaptureItem>(), winrt::put_abi(run->item)));
             sourceSize = QSize(run->item.Size().Width, run->item.Size().Height);
             if (!audioProcess &&
                 (configuration.systemAudioScope == SystemAudioScope::selectedApplication ||
                  configuration.systemAudioScope == SystemAudioScope::excludeApplication)) {
                 DWORD pid = 0;
-                GetWindowThreadProcessId(hwnd, &pid);
+                GetWindowThreadProcessId(targetWindow, &pid);
                 if (pid) {
                     audioProcess = pid;
                     audioExcludeProcess =
@@ -435,9 +550,7 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
                 }
             }
         } else {
-            if (!configuration.displayId) throw ScreenRecorderError(K::noDisplay);
-            const HMONITOR monitor = monitorForDisplayId(*configuration.displayId);
-            if (!monitor) throw ScreenRecorderError(K::displayUnavailable);
+            const HMONITOR monitor = targetMonitor;
             run->monitor = monitor;
             MONITORINFO mi{};
             mi.cbSize = sizeof(mi);
@@ -524,6 +637,14 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
                 run->audio.reset(); // the screen recording proceeds without system audio
             }
         }
+        if (!run->isWindowCapture) {
+            QRect initialSource(0, 0, run->poolSize.Width, run->poolSize.Height);
+            if (run->crop) initialSource &= *run->crop;
+            initialSource.setWidth(initialSource.width() & ~1);
+            initialSource.setHeight(initialSource.height() & ~1);
+            run->seedInitialSurfaceMask(initialSource);
+        }
+        run->startMaskWorker();
         run->session.StartCapture();
         run->startKeepalive();
         const double firstWall = run->output->waitForFirstFrame();
@@ -584,6 +705,10 @@ void WindowsScreenRecorder::setSurfaceVisibility(const QUuid &runId, bool hidesD
     run->hidesDesktopFiles.store(hidesDesktopFiles, std::memory_order_relaxed);
     run->hidesDock.store(hidesDock, std::memory_order_relaxed);
     run->maskDirty.store(true, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(run->maskMutex);
+    }
+    run->maskCv.notify_one();
 }
 
 ScreenRecordingStop WindowsScreenRecorder::stop(const QUuid &runId) {

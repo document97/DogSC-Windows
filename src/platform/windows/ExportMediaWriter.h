@@ -40,6 +40,7 @@ class ExportMediaWriter {
     // Writes the index; the file is incomplete without it.
     void finish();
     QSize encodedSize() const;
+    bool usesHardwareD3D() const;
 
   private:
     struct State;

@@ -1,4 +1,5 @@
 #include "WindowsCameraRecorder.h"
+#include "D3D11HardwareAdapter.h"
 #include "WindowsCameraPreview.h"
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -183,7 +184,19 @@ struct WindowsCameraRecorder::State {
             check_hresult(MFCreateAttributes(encoding.put(), 2));
             encoding->SetUINT32(CODECAPI_AVEncMPVGOPSize, UINT32(fps));
             encoding->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-            check_hresult(sink->SetInputMediaType(streamIndex, current.get(), encoding.get()));
+            HRESULT camInputHr = sink->SetInputMediaType(streamIndex, current.get(), encoding.get());
+            if (FAILED(camInputHr))
+                camInputHr = sink->SetInputMediaType(streamIndex, current.get(), nullptr);
+            check_hresult(camInputHr);
+            com_ptr<ICodecAPI> camCodecApi;
+            if (SUCCEEDED(sink->GetServiceForStream(streamIndex, GUID_NULL,
+                                                    IID_PPV_ARGS(camCodecApi.put()))) &&
+                camCodecApi) {
+                CodecApiTuning tuning;
+                tuning.gopSize = UINT32(fps);
+                tuning.disableBFrames = true;
+                applyCodecApiTuning(camCodecApi.get(), tuning);
+            }
             check_hresult(sink->BeginWriting());
             {
                 QMutexLocker lock(&mutex);

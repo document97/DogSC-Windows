@@ -1,4 +1,5 @@
 #include "CaptureMediaSink.h"
+#include "D3D11HardwareAdapter.h"
 #include "FragmentedMp4Sink.h"
 #include "core/Primitives.h"
 #include <QDebug>
@@ -72,6 +73,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             throw ScreenRecorderError(ScreenRecorderError::Kind::cannotCreateWriter);
         create(MFCreateDXGIDeviceManager(&m_resetToken, m_manager.put()), "device manager");
         create(m_manager->ResetDevice(m_device.get(), m_resetToken), "device manager reset");
+        create(m_manager->OpenDeviceHandle(&m_dxgiDeviceHandle), "device manager handle");
 
         winrt::com_ptr<IMFAttributes> attributes;
         create(MFCreateAttributes(attributes.put(), 6), "writer attributes");
@@ -108,6 +110,9 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         winrt::com_ptr<IMFAttributes> encoding;
         create(MFCreateAttributes(encoding.put(), 8), "encoder attributes");
         // One-second keyframes keep editor seeks short; B-frames stay off.
+        // Try full attribute set first; if a strict vendor MFT (Intel QSV / NVIDIA NVENC)
+        // rejects one optional knob, fall back progressively and apply each knob individually
+        // through ICodecAPI below so B-frames stay disabled and low-latency stays enabled.
         encoding->SetUINT32(CODECAPI_AVEncCommonRateControlMode,
                             eAVEncCommonRateControlMode_PeakConstrainedVBR);
         encoding->SetUINT32(CODECAPI_AVEncCommonMeanBitRate, bitrate);
@@ -129,7 +134,20 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         if (FAILED(inputHr))
             inputHr = m_writer->SetInputMediaType(m_videoStream, input.get(), nullptr);
         create(inputHr, "video input type");
-        m_writer->GetServiceForStream(m_videoStream, GUID_NULL, IID_PPV_ARGS(m_codecApi.put()));
+        if (SUCCEEDED(m_writer->GetServiceForStream(m_videoStream, GUID_NULL,
+                                                    IID_PPV_ARGS(m_codecApi.put()))) &&
+            m_codecApi) {
+            CodecApiTuning tuning;
+            tuning.preferPeakConstrainedVbr = true;
+            tuning.meanBitrate = bitrate;
+            tuning.maxBitrate = bitrate * 3 / 2;
+            tuning.gopSize = UINT32(m_fps);
+            tuning.disableBFrames = true;
+            tuning.realTime = true;
+            tuning.lowLatency = true;
+            tuning.qualityVsSpeed = 35;
+            applyCodecApiTuning(m_codecApi.get(), tuning);
+        }
 
         if (m_audio) {
             winrt::com_ptr<IMFMediaType> pcm;
@@ -151,8 +169,17 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         winrt::com_ptr<IMFAttributes> pool;
         create(MFCreateAttributes(pool.put(), 1), "sample pool attributes");
         pool->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET);
-        create(m_allocator->InitializeSampleAllocatorEx(8, 24, pool.get(), input.get()),
-               "sample pool init");
+        HRESULT poolHr = m_allocator->InitializeSampleAllocatorEx(8, 24, pool.get(), input.get());
+        if (FAILED(poolHr)) {
+            // Retry with a smaller pool for low-VRAM iGPUs or strict driver bind rules.
+            poolHr = m_allocator->InitializeSampleAllocatorEx(4, 12, pool.get(), input.get());
+        }
+        if (FAILED(poolHr)) {
+            pool->SetUINT32(MF_SA_D3D11_BINDFLAGS,
+                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+            poolHr = m_allocator->InitializeSampleAllocatorEx(4, 12, pool.get(), input.get());
+        }
+        create(poolHr, "sample pool init");
     }
     ~MediaFoundationCaptureSink() override {
         m_inputViews.clear();
@@ -160,6 +187,10 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         m_codecApi = nullptr;
         m_writer = nullptr;
         m_allocator = nullptr;
+        if (m_manager && m_dxgiDeviceHandle) {
+            m_manager->CloseDeviceHandle(m_dxgiDeviceHandle);
+            m_dxgiDeviceHandle = nullptr;
+        }
         m_manager = nullptr;
         if (m_started) MFShutdown();
     }
@@ -191,12 +222,9 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         const auto *frame = static_cast<const D3D11CaptureFrame *>(sample.payload.get());
         if (!frame || !frame->texture) return false;
         winrt::com_ptr<IMFSample> encoded;
-        // Brief retry absorbs short GPU bursts at 120/165 fps before dropping.
-        HRESULT allocated = m_allocator->AllocateSample(encoded.put());
-        for (int attempt = 0; allocated == MF_E_SAMPLEALLOCATOR_EMPTY && attempt < 4; ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            allocated = m_allocator->AllocateSample(encoded.put());
-        }
+        // Drop immediately when the encoder pool is saturated rather than sleeping on the
+        // shared worker thread (default Windows timer ticks would stall both video and audio).
+        const HRESULT allocated = m_allocator->AllocateSample(encoded.put());
         if (allocated == MF_E_SAMPLEALLOCATOR_EMPTY) return false;
         if (!succeeded(allocated, "无法分配视频帧")) return false;
         winrt::com_ptr<IMFMediaBuffer> buffer;
@@ -208,14 +236,22 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             !succeeded(dxgi->GetSubresourceIndex(&subresource), "无法分配视频帧"))
             return false;
         if (!convert(frame->texture.get(), target.get(), subresource)) return false;
-        // Enforce ~1s real-time keyframes even on sparse VFR capture so fragments
-        // flush regularly and scrubbing/export never wait several seconds for an IDR.
-        if (m_codecApi && presentationTime - m_lastKeyframeTime >= 1.0) {
+        // Only force a keyframe during sparse VFR desktop capture when hardware GOPSize
+        // would take multiple seconds to trigger. During continuous high-FPS game capture,
+        // let the encoder's native GOPSize emit keyframes without pipeline stalls.
+        ++m_framesSinceKeyframe;
+        const double sinceKeyframe = presentationTime - m_lastKeyframeTime;
+        if (m_codecApi && sinceKeyframe >= 1.5 && m_framesSinceKeyframe < std::max(m_fps / 2, 1)) {
             VARIANT force{};
             force.vt = VT_UI4;
             force.ulVal = 1;
-            if (SUCCEEDED(m_codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force)))
+            if (SUCCEEDED(m_codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force))) {
                 m_lastKeyframeTime = presentationTime;
+                m_framesSinceKeyframe = 0;
+            }
+        } else if (sinceKeyframe >= 1.0 && m_framesSinceKeyframe >= m_fps) {
+            m_lastKeyframeTime = presentationTime;
+            m_framesSinceKeyframe = 0;
         }
         encoded->SetSampleTime(ticks(presentationTime - m_firstPresentationTime));
         encoded->SetSampleDuration(ticks(1.0 / m_fps));
@@ -280,6 +316,30 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         return false;
     }
     bool convert(ID3D11Texture2D *source, ID3D11Texture2D *target, UINT subresource) {
+        struct DeviceLock {
+            IMFDXGIDeviceManager *mgr = nullptr;
+            HANDLE handle = nullptr;
+            bool locked = false;
+            ~DeviceLock() {
+                if (locked && mgr && handle) mgr->UnlockDevice(handle, FALSE);
+            }
+        } deviceLock{m_manager.get(), m_dxgiDeviceHandle, false};
+        if (m_manager && m_dxgiDeviceHandle) {
+            winrt::com_ptr<ID3D11Device> lockedDevice;
+            HRESULT lockHr = m_manager->LockDevice(m_dxgiDeviceHandle,
+                                                   IID_PPV_ARGS(lockedDevice.put()), TRUE);
+            if (lockHr == MF_E_DXGI_NEW_VIDEO_DEVICE) {
+                m_manager->CloseDeviceHandle(m_dxgiDeviceHandle);
+                m_dxgiDeviceHandle = nullptr;
+                if (SUCCEEDED(m_manager->OpenDeviceHandle(&m_dxgiDeviceHandle))) {
+                    deviceLock.handle = m_dxgiDeviceHandle;
+                    lockHr = m_manager->LockDevice(m_dxgiDeviceHandle,
+                                                   IID_PPV_ARGS(lockedDevice.put()), TRUE);
+                }
+            }
+            if (!succeeded(lockHr, "无法锁定硬件视频设备")) return false;
+            deviceLock.locked = true;
+        }
         D3D11_TEXTURE2D_DESC in{};
         source->GetDesc(&in);
         if (!m_processor || m_processorInput != QSize(int(in.Width), int(in.Height))) {
@@ -313,6 +373,9 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             m_videoContext->VideoProcessorSetOutputColorSpace(m_processor.get(), &yuv);
             m_videoContext->VideoProcessorSetStreamFrameFormat(m_processor.get(), 0,
                                                                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+            // Disable vendor driver auto-enhancement (sharpening/contrast/denoise on Intel/AMD)
+            // so screen text and UI colors stay pixel-accurate with lower GPU cost.
+            m_videoContext->VideoProcessorSetStreamAutoProcessingMode(m_processor.get(), 0, FALSE);
             // Aspect-fit at the encoder boundary, black letterbox.
             const double scale = std::min(double(m_size.width()) / in.Width,
                                           double(m_size.height()) / in.Height);
@@ -413,6 +476,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
     std::vector<CachedInputView> m_inputViews;
     std::vector<CachedOutputView> m_outputViews;
     winrt::com_ptr<IMFDXGIDeviceManager> m_manager;
+    HANDLE m_dxgiDeviceHandle = nullptr;
     UINT m_resetToken = 0;
     winrt::com_ptr<IMFSinkWriter> m_writer;
     winrt::com_ptr<ICodecAPI> m_codecApi;
@@ -422,6 +486,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
     int m_fps;
     std::optional<CaptureAudioFormat> m_audio;
     double m_firstPresentationTime = 0, m_lastKeyframeTime = 0;
+    int m_framesSinceKeyframe = 0;
     bool m_started = false, m_comInitialized = false, m_failed = false;
     std::atomic<bool> m_finishing{false};
     std::optional<QString> m_error;

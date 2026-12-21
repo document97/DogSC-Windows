@@ -124,8 +124,16 @@ int avcNalType(const QByteArray &nal) {
 
 QVector<QByteArray> FragmentedMp4Writer::nalUnits(const QByteArray &data) {
     QVector<QByteArray> result;
-    const bool annexB = data.startsWith(QByteArray("\0\0\1", 3)) ||
-                        data.startsWith(QByteArray("\0\0\0\1", 4));
+    // Detect Annex-B even if a hardware MFT prepends extra leading zero padding.
+    bool annexB = false;
+    for (qsizetype i = 0; i + 2 < data.size() && i < 8; ++i) {
+        if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+            annexB = true;
+            break;
+        }
+        if (data[i] != 0)
+            break;
+    }
     if (!annexB) {
         for (qsizetype at = 0; at + 4 <= data.size();) {
             const quint32 length = quint32(quint8(data[at])) << 24 |
@@ -221,42 +229,150 @@ FragmentedMp4Writer::FragmentedMp4Writer(const QString &path, VideoTrack video,
     : m_file(path), m_video(video), m_audio(audio),
       m_fragmentTicks(qint64(fragmentSeconds * timescale)) {
     m_failed = !m_file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!m_failed)
+        m_ioThread = std::thread([this] { ioWorkerLoop(); });
+}
+
+FragmentedMp4Writer::~FragmentedMp4Writer() {
+    drainIoThread();
+}
+
+void FragmentedMp4Writer::ioWorkerLoop() {
+    // Keep background disk I/O below normal priority so fragment flushes never
+    // preempt active games or the hardware capture/encode pipeline.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        WriteBatch batch;
+        {
+            std::unique_lock lock(m_ioMutex);
+            m_ioCv.wait(lock, [this] { return m_ioStopping || !m_ioQueue.empty(); });
+            if (m_ioQueue.empty()) break;
+            batch = std::move(m_ioQueue.front());
+            m_ioQueue.pop_front();
+        }
+        if (m_ioFailed.load(std::memory_order_relaxed)) continue;
+        for (const QByteArray &chunk : batch.chunks) {
+            if (chunk.isEmpty()) continue;
+            if (m_file.write(chunk) != chunk.size()) {
+                m_ioFailed.store(true, std::memory_order_relaxed);
+                break;
+            }
+        }
+        if (batch.flushAfter && !m_ioFailed.load(std::memory_order_relaxed) && !m_file.flush())
+            m_ioFailed.store(true, std::memory_order_relaxed);
+    }
+}
+
+void FragmentedMp4Writer::drainIoThread() {
+    {
+        std::lock_guard lock(m_ioMutex);
+        m_ioStopping = true;
+    }
+    m_ioCv.notify_all();
+    if (m_ioThread.joinable()) m_ioThread.join();
+    if (m_ioFailed.load(std::memory_order_relaxed)) m_failed = true;
+}
+
+void FragmentedMp4Writer::enqueueWrite(QVector<QByteArray> chunks, bool flushAfter) {
+    if (failed() || chunks.isEmpty()) return;
+    if (!m_ioThread.joinable()) {
+        for (const QByteArray &chunk : chunks) {
+            if (!chunk.isEmpty() && m_file.write(chunk) != chunk.size()) {
+                m_failed = true;
+                return;
+            }
+        }
+        if (flushAfter && !m_file.flush()) m_failed = true;
+        return;
+    }
+    {
+        std::lock_guard lock(m_ioMutex);
+        m_ioQueue.push_back(WriteBatch{std::move(chunks), flushAfter});
+    }
+    m_ioCv.notify_one();
 }
 
 void FragmentedMp4Writer::write(const QByteArray &bytes) {
-    if (m_failed) return;
-    m_failed = m_file.write(bytes) != bytes.size() || !m_file.flush();
+    if (failed() || bytes.isEmpty()) return;
+    QVector<QByteArray> chunks;
+    chunks.push_back(bytes);
+    enqueueWrite(std::move(chunks), true);
+}
+
+void FragmentedMp4Writer::supplyCodecPrivateData(const QByteArray &data) {
+    if (data.isEmpty())
+        return;
+    const bool isH264 = m_video.codec == VideoCodec::h264;
+    for (const auto &nal : nalUnits(data)) {
+        const bool isPs = isH264 ? (avcNalType(nal) == 7 || avcNalType(nal) == 8)
+                                 : (hevcNalType(nal) >= 32 && hevcNalType(nal) <= 34);
+        if (isPs && !m_cachedParameterSets.contains(nal))
+            m_cachedParameterSets << nal;
+    }
 }
 
 void FragmentedMp4Writer::addVideo(const QByteArray &data, qint64 time, qint64 duration,
                                    bool keyframe) {
     QByteArray sample;
-    QVector<QByteArray> parameterSets;
+    sample.reserve(data.size() + 32);
+    QVector<QByteArray> inBandParameterSets;
     const bool isH264 = m_video.codec == VideoCodec::h264;
+    bool hasSlice = false;
     for (const auto &nal : nalUnits(data)) {
         if (isH264) {
             const int type = avcNalType(nal);
-            if (type == 7 || type == 8) parameterSets << nal;
+            if (type == 7 || type == 8) {
+                inBandParameterSets << nal;
+                if (!m_cachedParameterSets.contains(nal))
+                    m_cachedParameterSets << nal;
+            }
             if (type == 5) keyframe = true;
+            if (type >= 1 && type <= 5) hasSlice = true;
         } else {
             const int type = hevcNalType(nal);
-            if (type >= 32 && type <= 34) parameterSets << nal;
-            if (type >= 19 && type <= 21) keyframe = true;
+            if (type >= 32 && type <= 34) {
+                inBandParameterSets << nal;
+                if (!m_cachedParameterSets.contains(nal))
+                    m_cachedParameterSets << nal;
+            }
+            // Full ITU-T H.265 IRAP range (BLA 16..18, IDR 19..20, CRA 21).
+            if (type >= 16 && type <= 21) keyframe = true;
+            if (type >= 0 && type <= 31) hasSlice = true;
         }
         // Parameter sets stay in band as well, so every fragment decodes independently.
-        Bytes prefixed;
-        prefixed.u32(quint32(nal.size())).raw(nal);
-        sample += prefixed.data;
+        const quint32 len = quint32(nal.size());
+        const char hdr[4] = {char(len >> 24), char(len >> 16), char(len >> 8), char(len)};
+        sample.append(hdr, 4);
+        sample.append(nal);
     }
+    // Some hardware MFTs (NVIDIA NVENC / Intel QSV) emit a parameter-set-only sample
+    // before the first IDR; we cached its VPS/SPS/PPS above and wait for the IDR slice.
+    if (!hasSlice) return;
     if (!m_headerWritten) {
         if (!keyframe) return; // nothing decodes before the first keyframe
+        const auto &psSource =
+            !inBandParameterSets.isEmpty() ? inBandParameterSets : m_cachedParameterSets;
         m_codecConfiguration =
-            isH264 ? avcConfiguration(parameterSets) : hevcConfiguration(parameterSets);
+            isH264 ? avcConfiguration(psSource) : hevcConfiguration(psSource);
+        if (m_codecConfiguration.isEmpty() && !inBandParameterSets.isEmpty())
+            m_codecConfiguration = isH264 ? avcConfiguration(m_cachedParameterSets)
+                                          : hevcConfiguration(m_cachedParameterSets);
         if (m_codecConfiguration.isEmpty()) {
             m_failed = true;
             return;
         }
         writeHeader();
+    }
+    // If an encoder omits in-band VPS/SPS/PPS on an IDR frame (common on NVENC/QSV),
+    // prepend the cached parameter sets so every fragment stays independently decodable.
+    if (keyframe && inBandParameterSets.isEmpty() && !m_cachedParameterSets.isEmpty()) {
+        QByteArray prefix;
+        for (const auto &nal : m_cachedParameterSets) {
+            Bytes b;
+            b.u32(quint32(nal.size())).raw(nal);
+            prefix += b.data;
+        }
+        sample.prepend(prefix);
     }
     // Span by timestamps: encoder sample durations can be missing or fixed-rate on VFR sources.
     if (keyframe && !m_pendingVideo.isEmpty() &&
@@ -275,15 +391,18 @@ void FragmentedMp4Writer::addAudio(const QByteArray &data, qint64 time, qint64 d
 void FragmentedMp4Writer::finish() {
     if (m_headerWritten && m_file.isOpen()) {
         flushFragment();
+        drainIoThread();
         const qint64 end = m_file.pos();
         const quint64 milliseconds = quint64(std::max<qint64>(m_endTime, 0) / 10'000);
         Bytes mvhd, mehd;
         mvhd.u32(quint32(milliseconds));
         mehd.u64(milliseconds);
-        if (!m_failed)
+        if (!failed())
             m_failed = !m_file.seek(m_mvhdDurationAt) || m_file.write(mvhd.data) != 4 ||
                        !m_file.seek(m_mehdDurationAt) || m_file.write(mehd.data) != 8 ||
-                       !m_file.seek(end);
+                       !m_file.seek(end) || !m_file.flush();
+    } else {
+        drainIoThread();
     }
     m_file.close();
 }
@@ -354,8 +473,17 @@ void FragmentedMp4Writer::flushFragment(std::optional<qint64> until) {
         return 8 + 16 + 20 + (12 + 4 + 4 + 12 * run.samples->size());
     };
     qsizetype moofSize = 8 + 16;
-    for (const auto &run : runs) moofSize += trafSize(run);
-    QByteArray trafs, payload;
+    qsizetype totalSamples = 0;
+    for (const auto &run : runs) {
+        moofSize += trafSize(run);
+        totalSamples += run.samples->size();
+    }
+    QByteArray trafs;
+    QVector<QByteArray> chunks;
+    chunks.reserve(2 + totalSamples);
+    chunks.push_back({}); // slot 0: moof
+    chunks.push_back({}); // slot 1: mdat header
+    quint64 payloadSize = 0;
     for (const auto &run : runs) {
         Bytes tfhd;
         tfhd.u32(run.id);
@@ -363,12 +491,12 @@ void FragmentedMp4Writer::flushFragment(std::optional<qint64> until) {
         tfdt.u64(quint64(std::max<qint64>(run.samples->first().time, 0)));
         Bytes trun;
         trun.u32(quint32(run.samples->size()))
-            .u32(quint32(moofSize + 8 + payload.size()));
+            .u32(quint32(moofSize + 8 + payloadSize));
         const qsizetype count = run.samples->size();
         const bool isVideo = run.id == videoTrackId;
         qint64 cursor = std::max<qint64>(run.samples->first().time, 0);
         for (qsizetype i = 0; i < count; ++i) {
-            const auto &sample = (*run.samples)[i];
+            auto &sample = (*run.samples)[i];
             qint64 dur = std::max<qint64>(sample.duration, 1);
             if (isVideo) {
                 // Derive true VFR sample duration from monotonic presentation timestamps
@@ -387,7 +515,8 @@ void FragmentedMp4Writer::flushFragment(std::optional<qint64> until) {
             trun.u32(quint32(dur))
                 .u32(quint32(sample.data.size()))
                 .u32(sample.sync ? 0x02000000 : 0x01010000);
-            payload += sample.data;
+            payloadSize += quint64(sample.data.size());
+            chunks.push_back(std::move(sample.data));
             cursor += dur;
         }
         m_endTime = std::max(m_endTime, cursor);
@@ -402,7 +531,11 @@ void FragmentedMp4Writer::flushFragment(std::optional<qint64> until) {
         m_failed = true; // data offsets would point at the wrong bytes
         return;
     }
-    write(moof + box("mdat", payload));
+    Bytes mdatHeader;
+    mdatHeader.u32(quint32(8 + payloadSize)).raw("mdat");
+    chunks[0] = moof;
+    chunks[1] = mdatHeader.data;
+    enqueueWrite(std::move(chunks), true);
     m_pendingVideo.clear();
 }
 
@@ -475,11 +608,7 @@ class Mp4StreamSink : public winrt::implements<Mp4StreamSink, IMFStreamSink, IMF
         m_type.copy_to(type);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetCurrentMediaType(IMFMediaType *type) override {
-        if (const HRESULT hr = IsMediaTypeSupported(type, nullptr); FAILED(hr)) return hr;
-        m_type.copy_from(type);
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE SetCurrentMediaType(IMFMediaType *type) override;
     HRESULT STDMETHODCALLTYPE GetCurrentMediaType(IMFMediaType **type) override {
         m_type.copy_to(type);
         return S_OK;
@@ -512,8 +641,23 @@ class Mp4MediaSink : public winrt::implements<Mp4MediaSink, IMFFinalizableMediaS
                 int(MFGetAttributeUINT32(audio, MF_MT_AUDIO_NUM_CHANNELS, 2))};
         m_writer.emplace(path, FragmentedMp4Writer::VideoTrack{QSize(int(width), int(height)), codec},
                          audioTrack);
+        absorbSequenceHeader(video);
         m_streams.push_back(winrt::make_self<Mp4StreamSink>(this, 0, video));
         if (audio) m_streams.push_back(winrt::make_self<Mp4StreamSink>(this, 1, audio));
+    }
+    void absorbSequenceHeader(IMFMediaType *type) {
+        if (!type) return;
+        UINT32 blobSize = 0;
+        if (FAILED(type->GetBlobSize(MF_MT_MPEG_SEQUENCE_HEADER, &blobSize)) || blobSize == 0)
+            return;
+        QByteArray header(int(blobSize), Qt::Uninitialized);
+        if (SUCCEEDED(type->GetBlob(MF_MT_MPEG_SEQUENCE_HEADER,
+                                    reinterpret_cast<UINT8 *>(header.data()), blobSize,
+                                    &blobSize))) {
+            header.resize(int(blobSize));
+            QMutexLocker lock(&m_mutex);
+            if (m_writer) m_writer->supplyCodecPrivateData(header);
+        }
     }
     HRESULT write(DWORD stream, IMFSample *sample) {
         winrt::com_ptr<IMFMediaBuffer> buffer;
@@ -624,6 +768,13 @@ class Mp4MediaSink : public winrt::implements<Mp4MediaSink, IMFFinalizableMediaS
 HRESULT Mp4StreamSink::GetMediaSink(IMFMediaSink **sink) {
     *sink = static_cast<IMFFinalizableMediaSink *>(m_owner);
     m_owner->AddRef();
+    return S_OK;
+}
+
+HRESULT Mp4StreamSink::SetCurrentMediaType(IMFMediaType *type) {
+    if (const HRESULT hr = IsMediaTypeSupported(type, nullptr); FAILED(hr)) return hr;
+    m_type.copy_from(type);
+    if (m_id == 0 && m_owner) m_owner->absorbSequenceHeader(type);
     return S_OK;
 }
 

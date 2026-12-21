@@ -118,9 +118,12 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
     void initialize(QRhiCommandBuffer *) override {
         if (rhi()->backend() != QRhi::D3D11)
             return;
-        if (!m_device) {
-            const auto *handles = static_cast<const QRhiD3D11NativeHandles *>(rhi()->nativeHandles());
-            m_device = handles ? static_cast<ID3D11Device *>(handles->dev) : nullptr;
+        const auto *handles = static_cast<const QRhiD3D11NativeHandles *>(rhi()->nativeHandles());
+        auto *current = handles ? static_cast<ID3D11Device *>(handles->dev) : nullptr;
+        if (current != m_device) {
+            // GPU driver reset / hybrid switch: release stale textures tied to the old device.
+            releaseGpu();
+            m_device = current;
         }
     }
 

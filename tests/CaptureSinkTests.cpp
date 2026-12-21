@@ -1,5 +1,8 @@
 #include "platform/windows/CaptureMediaSink.h"
+#include "platform/windows/D3D11HardwareAdapter.h"
 #include "platform/windows/DesktopSurfaceMask.h"
+#include "platform/windows/ExportMediaWriter.h"
+#include "platform/windows/FragmentedMp4Sink.h"
 #include "platform/windows/SystemAudioCapture.h"
 #include "platform/windows/WindowsScreenRecorder.h"
 #include "platform/windows/WindowsMicrophoneRecorder.h"
@@ -701,6 +704,141 @@ class CaptureSinkTests : public QObject {
         }
         const double meanDiff = totalDiff / std::max(samples, 1);
         QVERIFY2(meanDiff < 22.0, qPrintable(QStringLiteral("taskbar mean RGB diff=%1").arg(meanDiff)));
+    }
+
+    // Verifies NVIDIA NVENC / Intel QSV patterns where VPS/SPS/PPS arrive either
+    // out-of-band (MF_MT_MPEG_SEQUENCE_HEADER) or in a separate non-keyframe sample
+    // before the first IDR slice.
+    void fragmentedMp4CachesOutOfBandAndPreKeyframeParameterSets() {
+        const QByteArray startCode("\0\0\0\1", 4);
+        // Minimal synthetic HEVC VPS (32), SPS (33, >= 15 bytes RBSP), PPS (34), IDR (19).
+        // Valid HEVC NAL headers have nuh_temporal_id_plus1 = 1 (byte[1] = 0x01) and end with 0x80.
+        QByteArray hevcVps(8, '\x11');
+        hevcVps[0] = char(32 << 1);
+        hevcVps[1] = '\x01';
+        hevcVps[7] = '\x80';
+        QByteArray hevcSps(18, '\x11');
+        hevcSps[0] = char(33 << 1);
+        hevcSps[1] = '\x01';
+        hevcSps[2] = '\x01';
+        hevcSps[3] = '\x01'; // general_profile_idc = 1 (Main)
+        hevcSps[17] = '\x80';
+        QByteArray hevcPps(6, '\x11');
+        hevcPps[0] = char(34 << 1);
+        hevcPps[1] = '\x01';
+        hevcPps[5] = '\x80';
+        QByteArray hevcIdr(12, '\x55');
+        hevcIdr[0] = char(19 << 1);
+        hevcIdr[1] = '\x01';
+
+        const QByteArray hevcPsStream = startCode + hevcVps + startCode + hevcSps + startCode + hevcPps;
+        const QByteArray hevcIdrOnly = startCode + hevcIdr;
+
+        // Minimal synthetic H.264 SPS (7, High profile 100), PPS (8), IDR (5).
+        QByteArray avcSps("\x67\x64\x00\x28\xac\xd9", 6);
+        QByteArray avcPps("\x68\xeb\xe3\xcb", 4);
+        QByteArray avcIdr("\x65\x88\x84\x00\x33", 5);
+        const QByteArray avcPsStream = startCode + avcSps + startCode + avcPps;
+        const QByteArray avcIdrOnly = startCode + avcIdr;
+
+        QTemporaryDir dir;
+        // Case 1: Out-of-band sequence header (MF_MT_MPEG_SEQUENCE_HEADER) + IDR slice only.
+        {
+            const QString path = dir.filePath("oob-hevc.mp4");
+            FragmentedMp4Writer writer(
+                path, {QSize(1920, 1080), FragmentedMp4Writer::VideoCodec::hevc}, std::nullopt);
+            writer.supplyCodecPrivateData(hevcPsStream);
+            writer.addVideo(hevcIdrOnly, 0, 166667, true);
+            writer.addVideo(hevcIdrOnly, 15000000, 166667, true);
+            writer.finish();
+            QVERIFY(!writer.failed());
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray bytes = f.readAll();
+            QVERIFY(bytes.contains("hvcC"));
+            QVERIFY(bytes.contains("moof"));
+        }
+        // Case 2: Separate pre-keyframe parameter-set sample + IDR slice only (HEVC & H.264).
+        {
+            const QString hevcPath = dir.filePath("split-hevc.mp4");
+            FragmentedMp4Writer hevcWriter(
+                hevcPath, {QSize(1920, 1080), FragmentedMp4Writer::VideoCodec::hevc}, std::nullopt);
+            hevcWriter.addVideo(hevcPsStream, 0, 1, false);
+            hevcWriter.addVideo(hevcIdrOnly, 0, 166667, true);
+            hevcWriter.finish();
+            QVERIFY(!hevcWriter.failed());
+            QFile f(hevcPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QVERIFY(f.readAll().contains("hvcC"));
+
+            const QString avcPath = dir.filePath("split-h264.mp4");
+            FragmentedMp4Writer avcWriter(
+                avcPath, {QSize(1920, 1080), FragmentedMp4Writer::VideoCodec::h264}, std::nullopt);
+            avcWriter.addVideo(avcPsStream, 0, 1, false);
+            avcWriter.addVideo(avcIdrOnly, 0, 166667, true);
+            avcWriter.finish();
+            QVERIFY(!avcWriter.failed());
+            QFile af(avcPath);
+            QVERIFY(af.open(QIODevice::ReadOnly));
+            QVERIFY(af.readAll().contains("avcC"));
+        }
+    }
+
+    void hardwareAdapterAndExportD3D11Roundtrip() {
+        if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST"))
+            QSKIP("No hardware GPU on headless CI; local hardware verification required");
+        const HMONITOR primary = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        const auto adapters = enumerateHardwareAdapters(primary, MFVideoFormat_HEVC);
+        QVERIFY(!adapters.isEmpty());
+        for (const auto &a : adapters) {
+            QVERIFY(a.vendorId != 0x1414); // Never Microsoft Basic Render Driver
+        }
+        const auto capDev = createHardwareVideoDevice(
+            {HardwareVideoWorkload::capture, primary, MFVideoFormat_HEVC});
+        const auto decDev = createHardwareVideoDevice({HardwareVideoWorkload::decode, primary});
+        const auto encDev = createHardwareVideoDevice(
+            {HardwareVideoWorkload::encode, nullptr, MFVideoFormat_HEVC});
+        QVERIFY(capDev && capDev->device && capDev->videoDevice);
+        QVERIFY(decDev && decDev->device && decDev->videoDevice);
+        QVERIFY(encDev && encDev->device && encDev->videoDevice);
+        QVERIFY(capDev->featureLevel >= D3D_FEATURE_LEVEL_11_0);
+
+        // Verify hardware D3D11 ExportMediaWriter + hardware DXVA VideoReader roundtrip
+        // for both HEVC and H.264.
+        QTemporaryDir dir;
+        QImage redImg(640, 360, QImage::Format_RGBA8888);
+        redImg.fill(QColor(230, 30, 30));
+        QImage blueImg(640, 360, QImage::Format_RGBA8888);
+        blueImg.fill(QColor(30, 40, 230));
+        std::vector<uchar> redNv12(640 * 360 * 3 / 2);
+        std::vector<uchar> blueNv12(640 * 360 * 3 / 2);
+        convertToNv12(redImg, {640, 360}, redNv12.data());
+        convertToNv12(blueImg, {640, 360}, blueNv12.data());
+
+        for (const ExportVideoCodec codec : {ExportVideoCodec::hevc, ExportVideoCodec::h264}) {
+            const QString outPath =
+                dir.filePath(codec == ExportVideoCodec::hevc ? "hw-hevc.mp4" : "hw-h264.mp4");
+            {
+                ExportMediaWriter writer(
+                    outPath,
+                    ExportVideoFormat{{640, 360}, 60, 12000000, codec},
+                    std::nullopt);
+                QVERIFY(writer.usesHardwareD3D());
+                const qint64 step = 10000000 / 60;
+                for (int i = 0; i < 60; ++i)
+                    writer.appendNv12(i < 30 ? redNv12.data() : blueNv12.data(), i * step, step);
+                writer.finish();
+            }
+            VideoReader reader(outPath);
+            QVERIFY(reader.usesHardwareDecode());
+            const auto first = reader.frameAt(0.1);
+            const auto second = reader.frameAt(0.75);
+            QVERIFY(first && second);
+            const QColor c1 = first->image.pixelColor(320, 180);
+            const QColor c2 = second->image.pixelColor(320, 180);
+            QVERIFY2(c1.red() > 180 && c1.blue() < 80, qPrintable(c1.name()));
+            QVERIFY2(c2.blue() > 180 && c2.red() < 80, qPrintable(c2.name()));
+        }
     }
 };
 QTEST_GUILESS_MAIN(CaptureSinkTests)
