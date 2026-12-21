@@ -34,6 +34,7 @@ class EditorAiAssistantController : public QObject {
     Q_PROPERTY(QString provider READ provider WRITE setProvider NOTIFY stateChanged)
     Q_PROPERTY(bool claudeAvailable READ claudeAvailable NOTIFY stateChanged)
     Q_PROPERTY(bool codexAvailable READ codexAvailable NOTIFY stateChanged)
+    Q_PROPERTY(bool antigravityAvailable READ antigravityAvailable NOTIFY stateChanged)
     Q_PROPERTY(QString cliPath READ cliPath CONSTANT)
 
   public:
@@ -61,13 +62,15 @@ class EditorAiAssistantController : public QObject {
     void setProvider(const QString &provider);
     bool claudeAvailable() const;
     bool codexAvailable() const;
+    bool antigravityAvailable() const;
     QString cliPath() const;
     QVariantList messages() const {
         return m_messages;
     }
     bool hasApiConfigured() const;
     bool canUndoLastEdit() const {
-        return m_lastEditCanUndo && m_store && m_store->canUndo();
+        return m_lastEditCanUndo && m_store && m_store->canUndo() &&
+               m_lastAiEditRevision.has_value() && m_store->revision() == *m_lastAiEditRevision;
     }
     QString statusText() const;
     bool bridgeRunning() const {
@@ -132,6 +135,8 @@ class EditorAiAssistantController : public QObject {
 
     bool m_panelVisible = false;
     bool m_lastEditCanUndo = false;
+    std::optional<quint64> m_lastAiEditRevision;
+    QMetaObject::Connection m_storeHistoryConnection;
     QString m_transientStatus;
     QVariantList m_messages;
 };

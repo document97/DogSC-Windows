@@ -236,7 +236,7 @@ QString readRegString(HKEY root, const wchar_t *subKey, const wchar_t *valueName
     return out;
 }
 
-QString findEmbeddedBrowserDll(QString *outVersion = nullptr) {
+QString findEmbeddedBrowserDllUncached(QString *outVersion = nullptr) {
     static constexpr wchar_t kClientKey[] =
         L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     QString ver = readRegString(HKEY_LOCAL_MACHINE, kClientKey, L"pv");
@@ -274,6 +274,34 @@ QString findEmbeddedBrowserDll(QString *outVersion = nullptr) {
     return {};
 }
 
+QString findEmbeddedBrowserDll(QString *outVersion = nullptr) {
+    static std::mutex cacheMutex;
+    static QString cachedDll;
+    static QString cachedVersion;
+    static ULONGLONG lastMissTick = 0;
+    std::lock_guard lock(cacheMutex);
+    if (!cachedDll.isEmpty()) {
+        if (outVersion)
+            *outVersion = cachedVersion;
+        return cachedDll;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (lastMissTick != 0 && (now - lastMissTick) < 10000ULL)
+        return {};
+    QString ver;
+    const QString dll = findEmbeddedBrowserDllUncached(&ver);
+    if (!dll.isEmpty()) {
+        cachedDll = dll;
+        cachedVersion = ver;
+        lastMissTick = 0;
+        if (outVersion)
+            *outVersion = cachedVersion;
+        return cachedDll;
+    }
+    lastMissTick = now;
+    return {};
+}
+
 constexpr UINT kMsgRenderTask = WM_APP + 101;
 constexpr UINT kMsgShutdown = WM_APP + 102;
 
@@ -294,10 +322,11 @@ struct WebView2HtmlRenderer::Impl {
         QString error;
     };
 
+    std::mutex lifecycleMutex;
     std::mutex queueMutex;
     std::deque<std::shared_ptr<Request>> queue;
     std::thread worker;
-    DWORD workerThreadId = 0;
+    std::atomic<DWORD> workerThreadId{0};
     std::atomic<bool> started{false};
     std::atomic<bool> shuttingDown{false};
     std::mutex errMutex;
@@ -323,7 +352,7 @@ struct WebView2HtmlRenderer::Impl {
         MSG msg{};
         while (!predicate() && !shuttingDown.load()) {
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_QUIT)
+                if (msg.message == WM_QUIT || msg.message == kMsgShutdown)
                     return;
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -570,7 +599,7 @@ struct WebView2HtmlRenderer::Impl {
 
     void runWorkerLoop() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        workerThreadId = GetCurrentThreadId();
+        workerThreadId.store(GetCurrentThreadId());
         MSG msg{};
         PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE); // create thread message queue
         started.store(true);
@@ -594,8 +623,11 @@ struct WebView2HtmlRenderer::Impl {
                 req->cv.notify_all();
                 continue;
             }
+            if (shuttingDown.load())
+                break;
             const BOOL r = GetMessageW(&msg, nullptr, 0, 0);
-            if (r <= 0 || msg.message == kMsgShutdown || msg.message == WM_QUIT)
+            if (r <= 0 || msg.message == kMsgShutdown || msg.message == WM_QUIT ||
+                shuttingDown.load())
                 break;
             if (msg.message != kMsgRenderTask) {
                 TranslateMessage(&msg);
@@ -603,18 +635,37 @@ struct WebView2HtmlRenderer::Impl {
             }
         }
 
+        // Wake any callers still waiting in render() during shutdown.
+        {
+            std::deque<std::shared_ptr<Request>> pending;
+            {
+                std::lock_guard lock(queueMutex);
+                pending.swap(queue);
+            }
+            for (auto &req : pending) {
+                {
+                    std::lock_guard lock(req->mutex);
+                    req->done = true;
+                }
+                req->cv.notify_all();
+            }
+        }
+
         cleanupOnWorker();
         CoUninitialize();
     }
 
-    void ensureStarted() {
+    bool ensureStarted() {
+        std::lock_guard lock(lifecycleMutex);
+        if (shuttingDown.load())
+            return false;
         if (worker.joinable())
-            return;
-        shuttingDown.store(false);
+            return true;
         started.store(false);
         worker = std::thread([this] { runWorkerLoop(); });
         while (!started.load())
             Sleep(2);
+        return true;
     }
 };
 
@@ -685,7 +736,8 @@ QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, 
     if (html.trimmed().isEmpty() || qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST") ||
         !isRuntimeAvailable())
         return {};
-    m_impl->ensureStarted();
+    if (!m_impl->ensureStarted())
+        return {};
     auto req = std::make_shared<Impl::Request>();
     req->html = html;
     req->width = width;
@@ -695,10 +747,13 @@ QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, 
     req->duration = duration;
     {
         std::lock_guard lock(m_impl->queueMutex);
+        if (m_impl->shuttingDown.load())
+            return {};
         m_impl->queue.push_back(req);
     }
-    if (m_impl->workerThreadId != 0)
-        PostThreadMessageW(m_impl->workerThreadId, kMsgRenderTask, 0, 0);
+    const DWORD tid = m_impl->workerThreadId.load();
+    if (tid != 0)
+        PostThreadMessageW(tid, kMsgRenderTask, 0, 0);
 
     std::unique_lock lock(req->mutex);
     if (!req->cv.wait_for(lock, std::chrono::milliseconds(std::max(timeoutMs, 500)),
@@ -714,13 +769,24 @@ QString WebView2HtmlRenderer::lastError() const {
 }
 
 void WebView2HtmlRenderer::shutdown() {
-    if (!m_impl || !m_impl->worker.joinable())
+    if (!m_impl)
         return;
-    m_impl->shuttingDown.store(true);
-    if (m_impl->workerThreadId != 0)
-        PostThreadMessageW(m_impl->workerThreadId, kMsgShutdown, 0, 0);
-    m_impl->worker.join();
-    m_impl->workerThreadId = 0;
+    std::thread toJoin;
+    {
+        std::lock_guard lock(m_impl->lifecycleMutex);
+        if (!m_impl->worker.joinable())
+            return;
+        m_impl->shuttingDown.store(true);
+        const DWORD tid = m_impl->workerThreadId.load();
+        if (tid != 0) {
+            PostThreadMessageW(tid, kMsgShutdown, 0, 0);
+            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        }
+        toJoin = std::move(m_impl->worker);
+    }
+    if (toJoin.joinable())
+        toJoin.join();
+    m_impl->workerThreadId.store(0);
 }
 
 } // namespace dogsc

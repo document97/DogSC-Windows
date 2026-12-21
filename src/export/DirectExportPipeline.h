@@ -28,6 +28,7 @@ class ExportCompositionVideoReader {
     // inside a gap or before the first decoded frame.
     std::optional<QImage> frame(double outputTime);
     QSize displaySize() const;
+    void setInterruption(std::function<bool()> interrupted);
     std::function<void()> onRead; // watchdog activity
 
   private:
@@ -52,12 +53,14 @@ class ExportCompositionVideoReader {
     int m_segment = -1;
     std::optional<QImage> m_current;
     std::optional<Picture> m_pending;
+    std::function<bool()> m_interrupted;
 };
 
 // The silent wallpaper movie looping against output time.
 class ExportLoopingWallpaperVideoReader {
   public:
     explicit ExportLoopingWallpaperVideoReader(const QString &path);
+    void setInterruption(std::function<bool()> interrupted);
     std::optional<QImage> frame(double outputTime);
 
   private:

@@ -7,6 +7,7 @@
 #include "SharedPreviewSurface.h"
 #include <QElapsedTimer>
 #include <QQuickRhiItem>
+#include <QTimer>
 #include <mutex>
 namespace dogsc {
 class PreviewCursorOverlayItem : public QQuickItem {
@@ -92,6 +93,7 @@ class PreviewSurfaceItem : public QQuickRhiItem, public SharedPreviewRenderBacke
     bool m_displayLinkRunning = false;
     bool m_suspendsWhenInactive = true;
     QElapsedTimer m_lastTick;
+    QTimer m_throttleTimer;
     QMetaObject::Connection m_animatingConnection, m_visibilityConnection, m_stateConnection;
     void attachWindow(QQuickWindow *);
     void publishWindowState(bool explicitForeground = false);

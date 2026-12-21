@@ -50,7 +50,10 @@ BridgeEndpoint resolveBridge() {
     const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
     ep.port = quint16(obj.value(QStringLiteral("port")).toInt());
     ep.token = obj.value(QStringLiteral("token")).toString();
-    const QUrl u(obj.value(QStringLiteral("endpoint")).toString());
+    QString rawUrl = obj.value(QStringLiteral("url")).toString();
+    if (rawUrl.isEmpty())
+        rawUrl = obj.value(QStringLiteral("endpoint")).toString();
+    const QUrl u(rawUrl);
     if (u.isValid() && !u.host().isEmpty())
         ep.host = u.host();
     if (ep.port == 0 || ep.token.isEmpty()) {
@@ -166,17 +169,35 @@ int runMcpServer() {
         QByteArray jsonBytes;
         if (line.rfind("Content-Length:", 0) == 0 || line.rfind("content-length:", 0) == 0) {
             useContentLength = true;
-            const int len = std::stoi(line.substr(15));
+            constexpr qint64 kMaxMcpPayloadBytes = 16LL * 1024 * 1024;
+            bool okLen = false;
+            const qint64 len =
+                QByteArray::fromStdString(line.substr(15)).trimmed().toLongLong(&okLen);
             while (std::getline(std::cin, line)) {
                 if (!line.empty() && line.back() == '\r')
                     line.pop_back();
                 if (line.empty())
                     break;
             }
-            std::string buf(size_t(std::max(len, 0)), '\0');
-            if (len > 0)
-                std::cin.read(buf.data(), len);
-            jsonBytes = QByteArray(buf.data(), int(buf.size()));
+            if (!okLen || len < 0 || len > kMaxMcpPayloadBytes) {
+                writeMcpResponse(
+                    QJsonObject{
+                        {"jsonrpc", "2.0"},
+                        {"id", QJsonValue::Null},
+                        {"error",
+                         QJsonObject{{"code", -32700},
+                                     {"message", "Invalid or oversized Content-Length"}}},
+                    },
+                    true);
+                continue;
+            }
+            std::string buf(size_t(len), '\0');
+            if (len > 0) {
+                std::cin.read(buf.data(), std::streamsize(len));
+                if (std::cin.gcount() != std::streamsize(len))
+                    break;
+            }
+            jsonBytes = QByteArray(buf.data(), qsizetype(buf.size()));
         } else {
             jsonBytes = QByteArray::fromStdString(line);
         }

@@ -150,6 +150,7 @@ void EditorAgentBridge::writeDiscoveryFile() {
     QJsonObject doc{
         {QStringLiteral("port"), port()},
         {QStringLiteral("url"), endpointUrl()},
+        {QStringLiteral("endpoint"), endpointUrl()},
         {QStringLiteral("token"), m_token},
         {QStringLiteral("pid"), qint64(QCoreApplication::applicationPid())},
         {QStringLiteral("version"), QStringLiteral(DOGSC_VERSION)},
@@ -179,16 +180,49 @@ void EditorAgentBridge::handleIncomingConnection() {
         QTcpSocket *socket = m_server->nextPendingConnection();
         auto buffer = std::make_shared<QByteArray>();
         connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer]() {
+            constexpr qsizetype kMaxRequestBytes = 16 * 1024 * 1024;
+            constexpr qsizetype kMaxHeaderBytes = 64 * 1024;
             buffer->append(socket->readAll());
             const qsizetype headerEnd = buffer->indexOf("\r\n\r\n");
-            if (headerEnd < 0)
+            if (headerEnd < 0) {
+                if (buffer->size() > kMaxHeaderBytes) {
+                    buffer->clear();
+                    writeJsonResponse(
+                        socket, 431, QStringLiteral("Request Header Fields Too Large"),
+                        {{QStringLiteral("error"), QStringLiteral("HTTP 请求头过大")}});
+                }
                 return;
+            }
             const QByteArray headerPart = buffer->left(headerEnd);
             qsizetype contentLength = 0;
             for (const QByteArray &line : headerPart.split('\n')) {
                 const QByteArray trimmed = line.trimmed();
-                if (trimmed.toLower().startsWith("content-length:"))
-                    contentLength = trimmed.mid(15).trimmed().toLongLong();
+                if (trimmed.toLower().startsWith("content-length:")) {
+                    bool okLen = false;
+                    const qint64 parsed = trimmed.mid(15).trimmed().toLongLong(&okLen);
+                    if (!okLen || parsed < 0) {
+                        buffer->clear();
+                        writeJsonResponse(
+                            socket, 400, QStringLiteral("Bad Request"),
+                            {{QStringLiteral("error"), QStringLiteral("无效的 Content-Length")}});
+                        return;
+                    }
+                    if (parsed > kMaxRequestBytes) {
+                        buffer->clear();
+                        writeJsonResponse(
+                            socket, 413, QStringLiteral("Payload Too Large"),
+                            {{QStringLiteral("error"), QStringLiteral("请求体超过 16 MiB 限制")}});
+                        return;
+                    }
+                    contentLength = qsizetype(parsed);
+                }
+            }
+            if (buffer->size() > headerEnd + 4 + kMaxRequestBytes) {
+                buffer->clear();
+                writeJsonResponse(
+                    socket, 413, QStringLiteral("Payload Too Large"),
+                    {{QStringLiteral("error"), QStringLiteral("请求体超过 16 MiB 限制")}});
+                return;
             }
             if (buffer->size() < headerEnd + 4 + contentLength)
                 return;
@@ -394,10 +428,19 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
     }
     if (type == QLatin1String("addSubtitle")) {
         SubtitleCue cue;
-        const double st = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
-                                     0.0, std::max(dur - 0.1, 0.0));
-        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(2.5), 0.2,
-                                    std::max(dur - st, 0.2));
+        const double rawStart = action.contains(QStringLiteral("startTime"))
+                                    ? action.value(QStringLiteral("startTime")).toDouble(playhead)
+                                    : action.value(QStringLiteral("start")).toDouble(playhead);
+        const double st = std::clamp(rawStart, 0.0, std::max(dur - 0.1, 0.0));
+        double rawDuration = 2.5;
+        if (action.contains(QStringLiteral("duration"))) {
+            rawDuration = action.value(QStringLiteral("duration")).toDouble(2.5);
+        } else if (action.contains(QStringLiteral("end"))) {
+            const double endVal = action.value(QStringLiteral("end")).toDouble(st + 2.5);
+            if (endVal > st)
+                rawDuration = endVal - st;
+        }
+        const double d = std::clamp(rawDuration, 0.2, std::max(dur - st, 0.2));
         cue.timing = OverlayTiming{st, d};
         cue.text = action.value(QStringLiteral("text")).toString(QStringLiteral("字幕文本")).trimmed();
         const QString sec = action.value(QStringLiteral("secondaryText")).toString().trimmed();

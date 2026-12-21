@@ -173,6 +173,14 @@ ExportCompositionVideoReader::ExportCompositionVideoReader(const QString &path,
 }
 ExportCompositionVideoReader::~ExportCompositionVideoReader() = default;
 
+void ExportCompositionVideoReader::setInterruption(std::function<bool()> interrupted) {
+    m_interrupted = std::move(interrupted);
+    for (auto it = m_readers.begin(); it != m_readers.end(); ++it) {
+        if (it.value() && it.value()->reader)
+            it.value()->reader->setInterruption(m_interrupted);
+    }
+}
+
 ExportCompositionVideoReader::ReaderEntry *
 ExportCompositionVideoReader::readerForPath(const QString &path) {
     const QString key = path.isEmpty() ? m_defaultPath : path;
@@ -181,6 +189,8 @@ ExportCompositionVideoReader::readerForPath(const QString &path) {
     auto entry = std::make_shared<ReaderEntry>();
     entry->transform = preferredTransform(key);
     entry->reader = std::make_unique<VideoReader>(key);
+    if (m_interrupted)
+        entry->reader->setInterruption(m_interrupted);
     auto *raw = entry.get();
     m_readers.insert(key, std::move(entry));
     return raw;
@@ -283,6 +293,9 @@ ExportLoopingWallpaperVideoReader::ExportLoopingWallpaperVideoReader(const QStri
     : m_reader(path), m_transform(preferredTransform(path)) {
     if (!(m_reader.duration() > 0) || !std::isfinite(m_reader.duration()))
         throw ExportError(ExportError::Kind::unusableMediaRange, ExportAssetRole::wallpaper);
+}
+void ExportLoopingWallpaperVideoReader::setInterruption(std::function<bool()> interrupted) {
+    m_reader.setInterruption(std::move(interrupted));
 }
 std::optional<QImage> ExportLoopingWallpaperVideoReader::frame(double outputTime) {
     const auto decoded = m_reader.loopingFrameAt(outputTime);
@@ -584,6 +597,10 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         ThreadApartment apartment;
 #endif
         try {
+            auto decodeInterrupted = [&]() -> bool {
+                return state.abortFlag.load() || stalled.load() ||
+                       (callbacks.cancelled && callbacks.cancelled());
+            };
             std::unique_ptr<ExportCompositionVideoReader> screen, camera;
             try {
                 screen = std::make_unique<ExportCompositionVideoReader>(
@@ -593,6 +610,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                                   ExportAssetRole::screenRecording, ExportMediaKind::video);
             }
             screen->onRead = activity;
+            screen->setInterruption(decodeInterrupted);
             if (job.composition->camera && job.cameraPath) {
                 try {
                     camera = std::make_unique<ExportCompositionVideoReader>(
@@ -602,11 +620,13 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                                       ExportAssetRole::cameraRecording, ExportMediaKind::video);
                 }
                 camera->onRead = activity;
+                camera->setInterruption(decodeInterrupted);
             }
             std::optional<ExportLoopingWallpaperVideoReader> wallpaperVideo;
             if (job.wallpaperVideoPath) {
                 try {
                     wallpaperVideo.emplace(*job.wallpaperVideoPath);
+                    wallpaperVideo->setInterruption(decodeInterrupted);
                 } catch (const ExportError &) {
                     throw;
                 } catch (const std::exception &) {
@@ -682,6 +702,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                     if (!reader) {
                         try {
                             reader = std::make_shared<VideoReader>(resolved);
+                            reader->setInterruption(decodeInterrupted);
                             overlayVideoReaders.insert(resolved, reader);
                             overlayVideoTransforms.insert(resolved, preferredTransform(resolved));
                         } catch (...) {
@@ -717,6 +738,15 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 state.decodeDone = true;
             }
             state.gpuCv.notify_all();
+        } catch (const VideoReaderInterrupted &) {
+            if (state.abortFlag.load())
+                return;
+            try {
+                checkStop();
+                failWith(std::make_exception_ptr(ExportError(ExportError::Kind::cancelled)));
+            } catch (...) {
+                failWith(std::current_exception());
+            }
         } catch (...) {
             failWith(std::current_exception());
         }

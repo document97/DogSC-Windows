@@ -370,6 +370,12 @@ PreviewSurfaceItem::PreviewSurfaceItem(QQuickItem *parent)
     setAcceptedMouseButtons(Qt::NoButton);
     setAlphaBlending(true);
     setFlag(ItemHasContents);
+    m_throttleTimer.setSingleShot(true);
+    m_throttleTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_throttleTimer, &QTimer::timeout, this, [this] {
+        if (m_displayLinkRunning && window())
+            window()->update();
+    });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this,
             [this](Qt::ApplicationState state) {
                 publishWindowState(state == Qt::ApplicationActive);
@@ -380,6 +386,7 @@ PreviewSurfaceItem::PreviewSurfaceItem(QQuickItem *parent)
 }
 
 PreviewSurfaceItem::~PreviewSurfaceItem() {
+    m_throttleTimer.stop();
     {
         std::lock_guard lock(m_channel->mutex);
         m_channel->receiver = nullptr;
@@ -450,10 +457,16 @@ void PreviewSurfaceItem::displayLinkFired() {
     const double refresh =
         window() && window()->screen() ? std::max(window()->screen()->refreshRate(), 1.0) : 60.0;
     const double interval = std::max(1.0 / refresh, budget);
-    if (m_lastTick.isValid() && m_lastTick.nsecsElapsed() / 1e9 < interval - .002) {
-        window()->update();
-        return;
+    if (m_lastTick.isValid()) {
+        const double elapsed = m_lastTick.nsecsElapsed() / 1e9;
+        if (elapsed < interval - .002) {
+            const int remainingMs = std::max(1, int((interval - elapsed) * 1000.0 + 0.999));
+            if (!m_throttleTimer.isActive())
+                m_throttleTimer.start(remainingMs);
+            return;
+        }
     }
+    m_throttleTimer.stop();
     m_lastTick.restart();
     m_surface->displayLinkDidFire(editorPlaybackUptime() + 1.0 / refresh);
     if (m_displayLinkRunning && window())
@@ -516,6 +529,7 @@ void PreviewSurfaceItem::startDisplayLink(bool running) {
     if (m_displayLinkRunning == running)
         return;
     m_displayLinkRunning = running;
+    m_throttleTimer.stop();
     m_lastTick.invalidate();
     if (running && window())
         window()->update();
