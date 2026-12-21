@@ -205,6 +205,68 @@ CanvasSnapResult snapNormalizedCenter(CompositionPoint proposed, QSizeF normaliz
     return {{x, y}, gx, gy};
 }
 
+static CanvasAlignmentAxis alignAxis(double value, double extent, double cross, double crossExtent,
+                                     const QVector<QRectF> &peers, bool vertical, double length,
+                                     bool enabled) {
+    const double half = extent * 0.5;
+    const double lower = std::max(0.0, std::min(half, 1.0 - half));
+    const double upper = 1.0 - lower;
+    CanvasAlignmentAxis result{std::clamp(value, lower, upper), std::nullopt, std::nullopt};
+    if (!enabled)
+        return result;
+    double distance = normalizedSnapThreshold(length);
+    auto consider = [&](double target, std::optional<double> guide,
+                        std::optional<CanvasAlignmentGaps> gaps = std::nullopt) {
+        const double delta = std::abs(target - value);
+        if (target < lower - 1e-8 || target > upper + 1e-8 || delta > distance)
+            return;
+        result = CanvasAlignmentAxis{target, guide, gaps};
+        distance = delta - 1e-8;
+    };
+    consider(0.5, 0.5);
+    consider(half, 0.0);
+    consider(1.0 - half, 1.0);
+    // Peer alignment uses a tighter capture radius than the artboard.
+    distance = std::min(distance, 5.0 / std::max(length, 1.0));
+    std::optional<double> before, after;
+    for (const QRectF &rect : peers) {
+        const double lo = vertical ? rect.top() : rect.left();
+        const double hi = vertical ? rect.bottom() : rect.right();
+        const double mid = (lo + hi) * 0.5;
+        consider(mid, mid);
+        consider(lo + half, lo);
+        consider(hi - half, hi);
+        const double crossMin = vertical ? rect.left() : rect.top();
+        const double crossMax = vertical ? rect.right() : rect.bottom();
+        if (crossMax > cross - crossExtent * 0.5 && crossMin < cross + crossExtent * 0.5) {
+            if (hi <= value)
+                before = before ? std::max(*before, hi) : hi;
+            if (lo >= value)
+                after = after ? std::min(*after, lo) : lo;
+        }
+    }
+    if (before && after && (*after - *before) > extent) {
+        const double mid = (*before + *after) * 0.5;
+        const CanvasAlignmentGaps gaps{*before, mid - half, mid + half, *after};
+        if (std::abs(result.position - mid) < 1e-8) {
+            result.gaps = gaps;
+        } else {
+            consider(mid, std::nullopt, gaps);
+        }
+    }
+    return result;
+}
+
+CanvasOverlayAlignmentResult alignOverlayCenter(CompositionPoint proposed, QSizeF normalizedSize,
+                                                const QVector<QRectF> &peers, QSizeF canvasSize,
+                                                bool enabled) {
+    const double w = std::max(normalizedSize.width(), 0.0);
+    const double h = std::max(normalizedSize.height(), 0.0);
+    const auto hx = alignAxis(proposed.x, w, proposed.y, h, peers, false, canvasSize.width(), enabled);
+    const auto vy = alignAxis(proposed.y, h, proposed.x, w, peers, true, canvasSize.height(), enabled);
+    return {{hx.position, vy.position}, hx, vy};
+}
+
 MosaicSnapResult snapMosaicRect(NormalizedOverlayRect proposed, double thresholdX,
                                 double thresholdY) {
     auto rect = proposed.clamped();
@@ -375,12 +437,79 @@ void EditorCanvasInteractionController::updateStickerSizes(const QHash<QString, 
 }
 
 void EditorCanvasInteractionController::setSnapGuides(std::optional<double> gx,
-                                                      std::optional<double> gy) {
-    if (m_snapGuideX == gx && m_snapGuideY == gy)
+                                                      std::optional<double> gy,
+                                                      QVariantList spacing) {
+    if (m_snapGuideX == gx && m_snapGuideY == gy && m_spacingGuides == spacing)
         return;
     m_snapGuideX = gx;
     m_snapGuideY = gy;
+    m_spacingGuides = std::move(spacing);
     emit snapChanged();
+}
+
+QVector<QRectF> EditorCanvasInteractionController::collectAlignmentPeers(
+    const QString &excludeKind, const QString &excludeId) const {
+    QVector<QRectF> peers;
+    const double cw = std::max(m_canvasSize.width(), 1.0);
+    const double ch = std::max(m_canvasSize.height(), 1.0);
+    if (excludeKind != QLatin1String("camera") &&
+        m_cameraTarget.value(QStringLiteral("visible")).toBool()) {
+        const double x = m_cameraTarget.value(QStringLiteral("x")).toDouble() / cw;
+        const double y = m_cameraTarget.value(QStringLiteral("y")).toDouble() / ch;
+        const double w = m_cameraTarget.value(QStringLiteral("width")).toDouble() / cw;
+        const double h = m_cameraTarget.value(QStringLiteral("height")).toDouble() / ch;
+        if (w > 0.0 && h > 0.0)
+            peers.push_back(QRectF(x, y, w, h));
+    }
+    auto addCenteredList = [&](const QVariantList &list, const QString &kind) {
+        for (const QVariant &v : list) {
+            const QVariantMap m = v.toMap();
+            const QString id = m.value(QStringLiteral("id")).toString();
+            if (kind == excludeKind && id == excludeId)
+                continue;
+            const double cx = m.value(QStringLiteral("cx")).toDouble() / cw;
+            const double cy = m.value(QStringLiteral("cy")).toDouble() / ch;
+            const double w = m.value(QStringLiteral("width")).toDouble() / cw;
+            const double h = m.value(QStringLiteral("height")).toDouble() / ch;
+            if (w > 0.0 && h > 0.0)
+                peers.push_back(QRectF(cx - w * 0.5, cy - h * 0.5, w, h));
+        }
+    };
+    addCenteredList(m_stickerTargets, QStringLiteral("sticker"));
+    addCenteredList(m_videoOverlayTargets, QStringLiteral("videoClip"));
+    addCenteredList(m_animationTargets, QStringLiteral("animation"));
+    return peers;
+}
+
+QVariantList EditorCanvasInteractionController::buildSpacingGuides(
+    const CanvasOverlayAlignmentResult &aligned) const {
+    QVariantList out;
+    auto appendGap = [&](const QString &orientation, double axisNorm, double startNorm,
+                         double endNorm, double canvasLen) {
+        if (endNorm - startNorm <= 1e-4)
+            return;
+        const int px = int(std::lround((endNorm - startNorm) * canvasLen));
+        out.append(QVariantMap{
+            {QStringLiteral("orientation"), orientation},
+            {QStringLiteral("axisNorm"), axisNorm},
+            {QStringLiteral("startNorm"), startNorm},
+            {QStringLiteral("endNorm"), endNorm},
+            {QStringLiteral("label"), QStringLiteral("%1 px").arg(px)},
+        });
+    };
+    if (aligned.x.gaps) {
+        appendGap(QStringLiteral("horizontal"), aligned.y.position, aligned.x.gaps->beforeStart,
+                  aligned.x.gaps->beforeEnd, m_canvasSize.width());
+        appendGap(QStringLiteral("horizontal"), aligned.y.position, aligned.x.gaps->afterStart,
+                  aligned.x.gaps->afterEnd, m_canvasSize.width());
+    }
+    if (aligned.y.gaps) {
+        appendGap(QStringLiteral("vertical"), aligned.x.position, aligned.y.gaps->beforeStart,
+                  aligned.y.gaps->beforeEnd, m_canvasSize.height());
+        appendGap(QStringLiteral("vertical"), aligned.x.position, aligned.y.gaps->afterStart,
+                  aligned.y.gaps->afterEnd, m_canvasSize.height());
+    }
+    return out;
 }
 
 void EditorCanvasInteractionController::clearDragState() {
@@ -393,8 +522,9 @@ void EditorCanvasInteractionController::clearDragState() {
     m_linearFocusClipId.clear();
     m_linearFocusRole.clear();
     m_linearFocusOrigin.reset();
+    m_alignmentPeers.clear();
     m_activeDragKind = ActiveDragKind::none;
-    setSnapGuides(std::nullopt, std::nullopt);
+    setSnapGuides(std::nullopt, std::nullopt, {});
 }
 
 void EditorCanvasInteractionController::refreshScene() {
@@ -1028,6 +1158,7 @@ void EditorCanvasInteractionController::beginCameraDrag() {
     m_dragNormalizedSize = QSizeF(
         m_cameraTarget.value(QStringLiteral("width")).toDouble() / std::max(m_canvasSize.width(), 1.0),
         m_cameraTarget.value(QStringLiteral("height")).toDouble() / std::max(m_canvasSize.height(), 1.0));
+    m_alignmentPeers = collectAlignmentPeers(QStringLiteral("camera"), {});
     m_activeDragKind = ActiveDragKind::cameraMove;
     m_store->beginCanvasInteraction(m_activeScope, EditorCanvasInteractionOperation::move);
 }
@@ -1037,10 +1168,10 @@ void EditorCanvasInteractionController::updateCameraDrag(double dx, double dy) {
         return;
     const CompositionPoint raw{m_posOrigin->x + dx / std::max(m_canvasSize.width(), 1.0),
                                m_posOrigin->y + dy / std::max(m_canvasSize.height(), 1.0)};
-    const auto snapped =
-        CanvasDirectMath::snapNormalizedCenter(raw, m_dragNormalizedSize, m_canvasSize);
-    setSnapGuides(snapped.guideX, snapped.guideY);
-    m_store->updateCanvasPosition(snapped.point, m_activeScope);
+    const auto aligned = CanvasDirectMath::alignOverlayCenter(raw, m_dragNormalizedSize,
+                                                              m_alignmentPeers, m_canvasSize, true);
+    setSnapGuides(aligned.x.guide, aligned.y.guide, buildSpacingGuides(aligned));
+    m_store->updateCanvasPosition(aligned.point, m_activeScope);
 }
 
 void EditorCanvasInteractionController::endCameraDrag(bool commit) {
@@ -1270,6 +1401,7 @@ void EditorCanvasInteractionController::beginStickerDrag(const QString &id) {
                  std::max(imgSize.width(), 1.0)) /
                 std::max(m_canvasSize.height(), 1.0);
             m_dragNormalizedSize = QSizeF(wNorm, hNorm);
+            m_alignmentPeers = collectAlignmentPeers(QStringLiteral("sticker"), id);
             m_activeDragKind = ActiveDragKind::stickerMove;
             m_store->beginInteraction(EditorTool::select,
                                       EditorSelection{EditorSelection::Kind::sticker, id});
@@ -1283,11 +1415,11 @@ void EditorCanvasInteractionController::updateStickerDrag(double dx, double dy) 
         return;
     const CompositionPoint raw{m_posOrigin->x + dx / std::max(m_canvasSize.width(), 1.0),
                                m_posOrigin->y + dy / std::max(m_canvasSize.height(), 1.0)};
-    const auto snapped =
-        CanvasDirectMath::snapNormalizedCenter(raw, m_dragNormalizedSize, m_canvasSize);
-    setSnapGuides(snapped.guideX, snapped.guideY);
+    const auto aligned = CanvasDirectMath::alignOverlayCenter(raw, m_dragNormalizedSize,
+                                                              m_alignmentPeers, m_canvasSize, true);
+    setSnapGuides(aligned.x.guide, aligned.y.guide, buildSpacingGuides(aligned));
     const QString id = m_activeOverlayId;
-    m_store->updateInteraction([id, pt = snapped.point](RecorderProject &p) {
+    m_store->updateInteraction([id, pt = aligned.point](RecorderProject &p) {
         for (auto &c : p.timeline.stickerClips) {
             if (c.id == id) {
                 c.position = pt;
@@ -1440,6 +1572,7 @@ void EditorCanvasInteractionController::beginVideoOverlayDrag(const QString &id)
             const double hNorm =
                 (wNorm * m_canvasSize.width() / aspect) / std::max(m_canvasSize.height(), 1.0);
             m_dragNormalizedSize = QSizeF(wNorm, hNorm);
+            m_alignmentPeers = collectAlignmentPeers(QStringLiteral("videoClip"), id);
             m_activeDragKind = ActiveDragKind::videoMove;
             m_store->beginInteraction(EditorTool::select,
                                       EditorSelection{EditorSelection::Kind::videoClip, id});
@@ -1453,11 +1586,11 @@ void EditorCanvasInteractionController::updateVideoOverlayDrag(double dx, double
         return;
     const CompositionPoint raw{m_posOrigin->x + dx / std::max(m_canvasSize.width(), 1.0),
                                m_posOrigin->y + dy / std::max(m_canvasSize.height(), 1.0)};
-    const auto snapped =
-        CanvasDirectMath::snapNormalizedCenter(raw, m_dragNormalizedSize, m_canvasSize);
-    setSnapGuides(snapped.guideX, snapped.guideY);
+    const auto aligned = CanvasDirectMath::alignOverlayCenter(raw, m_dragNormalizedSize,
+                                                              m_alignmentPeers, m_canvasSize, true);
+    setSnapGuides(aligned.x.guide, aligned.y.guide, buildSpacingGuides(aligned));
     const QString id = m_activeOverlayId;
-    m_store->updateInteraction([id, pt = snapped.point](RecorderProject &p) {
+    m_store->updateInteraction([id, pt = aligned.point](RecorderProject &p) {
         for (auto &c : p.timeline.videoClips) {
             if (c.id == id) {
                 c.position = pt;
@@ -1601,6 +1734,7 @@ void EditorCanvasInteractionController::beginAnimationDrag(const QString &id) {
             const double wNorm = c.width;
             const double hNorm = (wNorm * m_canvasSize.width() * 0.26) / std::max(m_canvasSize.height(), 1.0);
             m_dragNormalizedSize = QSizeF(wNorm, hNorm);
+            m_alignmentPeers = collectAlignmentPeers(QStringLiteral("animation"), id);
             m_activeDragKind = ActiveDragKind::animationMove;
             m_store->beginInteraction(EditorTool::select,
                                       EditorSelection{EditorSelection::Kind::animation, id});
@@ -1614,11 +1748,11 @@ void EditorCanvasInteractionController::updateAnimationDrag(double dx, double dy
         return;
     const CompositionPoint raw{m_posOrigin->x + dx / std::max(m_canvasSize.width(), 1.0),
                                m_posOrigin->y + dy / std::max(m_canvasSize.height(), 1.0)};
-    const auto snapped =
-        CanvasDirectMath::snapNormalizedCenter(raw, m_dragNormalizedSize, m_canvasSize);
-    setSnapGuides(snapped.guideX, snapped.guideY);
+    const auto aligned = CanvasDirectMath::alignOverlayCenter(raw, m_dragNormalizedSize,
+                                                              m_alignmentPeers, m_canvasSize, true);
+    setSnapGuides(aligned.x.guide, aligned.y.guide, buildSpacingGuides(aligned));
     const QString id = m_activeOverlayId;
-    m_store->updateInteraction([id, pt = snapped.point](RecorderProject &p) {
+    m_store->updateInteraction([id, pt = aligned.point](RecorderProject &p) {
         for (auto &c : p.timeline.animationClips) {
             if (c.id == id) {
                 c.position = pt;

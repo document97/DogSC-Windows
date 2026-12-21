@@ -184,6 +184,30 @@ Column {
             }
         }
     }
+    Text {
+        x: 12
+        width: parent.width - 24
+        text: recorder.storageEstimateText
+        color: theme.muted
+        font.family: theme.fontFamily
+        font.pointSize: 8.5
+        elide: Text.ElideRight
+    }
+    Rectangle { x: 8; width: parent.width - 16; height: 1; color: Qt.alpha(theme.chrome, 0.09) }
+    RecorderChoiceRow {
+        objectName: "recorder.countdown"
+        width: parent.width
+        title: "开录 3 秒倒计时"
+        selected: recorder.countdownEnabled === true
+        onClicked: recorder.countdownEnabled = !(recorder.countdownEnabled === true)
+    }
+    RecorderChoiceRow {
+        objectName: "recorder.floating-preview"
+        width: parent.width
+        title: "悬浮摄像头预览"
+        selected: recorder.floatingCameraPreviewEnabled === true
+        onClicked: recorder.floatingCameraPreviewEnabled = !(recorder.floatingCameraPreviewEnabled === true)
+    }
     Rectangle {
         visible: root.showsSurfaceVisibility
         x: 8; width: parent.width - 16; height: 1; color: Qt.alpha(theme.chrome, 0.09)

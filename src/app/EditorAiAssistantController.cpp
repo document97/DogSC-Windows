@@ -224,6 +224,68 @@ QString EditorAiAssistantController::cliPath() const {
     return QStandardPaths::findExecutable(QStringLiteral("dogsc-cli"));
 }
 
+void EditorAiAssistantController::refreshCliAvailability() {
+    emit stateChanged();
+}
+
+void EditorAiAssistantController::checkCliUpdate(const QString &providerId) {
+    const QString target = providerId.trimmed().isEmpty() ? provider() : providerId.trimmed();
+    m_cliUpdateState = QStringLiteral("checking");
+    m_cliUpdateMessage = QStringLiteral("正在检测 %1 CLI 状态…").arg(target);
+    emit cliUpdateChanged();
+    emit stateChanged();
+
+    auto finish = [this](const QString &state, const QString &message) {
+        m_cliUpdateState = state;
+        m_cliUpdateMessage = message;
+        emit cliUpdateChanged();
+        emit stateChanged();
+    };
+    if (cliUpdateRunner) {
+        cliUpdateRunner(target, finish);
+        return;
+    }
+    QString exe;
+    if (target == QLatin1String("claude"))
+        exe = QStandardPaths::findExecutable(QStringLiteral("claude"));
+    else if (target == QLatin1String("codex"))
+        exe = QStandardPaths::findExecutable(QStringLiteral("codex"));
+    else if (target == QLatin1String("antigravity")) {
+        exe = QStandardPaths::findExecutable(QStringLiteral("antigravity"));
+        if (exe.isEmpty())
+            exe = QStandardPaths::findExecutable(QStringLiteral("agy"));
+    } else {
+        exe = cliPath();
+    }
+    if (exe.isEmpty()) {
+        finish(QStringLiteral("failed"),
+               QStringLiteral("未检测到 %1 可执行文件，请确认已安装并加入 PATH").arg(target));
+        return;
+    }
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    connect(proc, &QProcess::errorOccurred, this, [proc, finish](QProcess::ProcessError) {
+        const QString err = proc->errorString();
+        proc->deleteLater();
+        finish(QStringLiteral("failed"), QStringLiteral("检测失败：%1").arg(err));
+    });
+    connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [proc, finish, target](int exitCode, QProcess::ExitStatus) {
+                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                proc->deleteLater();
+                if (exitCode == 0) {
+                    const QString firstLine = out.section(QLatin1Char('\n'), 0, 0).trimmed();
+                    finish(QStringLiteral("upToDate"),
+                           firstLine.isEmpty() ? QStringLiteral("%1 CLI 可用").arg(target)
+                                               : QStringLiteral("%1 已就绪：%2").arg(target, firstLine));
+                } else {
+                    finish(QStringLiteral("failed"),
+                           QStringLiteral("%1 检测返回错误（退出码 %2）").arg(target).arg(exitCode));
+                }
+            });
+    proc->start(exe, {QStringLiteral("--version")});
+}
+
 QString EditorAiAssistantController::conversationFilePath() const {
     if (m_packagePath.isEmpty())
         return {};
@@ -624,7 +686,8 @@ void EditorAiAssistantController::sendRemoteCompletion(const QString &prompt, in
         "1) 如需先查询项目最新状态，可在回复中输出 ```json {\"query\":\"timeline\"} ```（或 \"project\"），系统会自动回传含 revision 的最新 JSON。\n"
         "2) 如需修改时间线，请在回复末尾输出 ```json {\"actions\":[...]} ```：\n"
         "支持 type：addSubtitle, importSrt, cleanSubtitles, setSubtitleStyle, addZoom, "
-        "addAnimation, splitSegment, setSegmentRate, setSegmentTransition, setSegmentStyle, "
+        "addAnimation, splitSegment, cutTimeline (支持 pauseGroups:[{id,keep}] 或 ranges:[{startTime,endTime}]), "
+        "setSegmentRate, setSegmentTransition, setSegmentStyle, "
         "setCanvasStyle, setAudioDucking, removeClips, seek, undo, redo。\n"
         "3) 字幕与风格保护：区分口播与操作演示；口播保留自然口语与停顿语感，不要过度书面化；保留已有手动字幕，除非用户明确要求否则不要清空或覆盖；调整字幕时间时优先对齐真实开口点并平滑填补合理语间短空隙。删除片段请用 removeClips 传入完整 ids 列表以保证相邻缩放/运镜正确恢复。\n"
         "4) 动效 addAnimation 的 template 可选：lowerThird, headline, calloutBadge, stepCounter, quoteCard, customHtml（当为 customHtml 时可传 htmlSource 字段编写任意 HTML/CSS/SVG/JS 透明动效，时间钩子为 window.__dogscSetTime(localTime, progress, duration)）。\n"

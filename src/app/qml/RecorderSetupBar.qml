@@ -190,11 +190,29 @@ Item {
                 id: recordButton
                 objectName: "recorder.record"
                 x: 4
-                title: "开始录制"
+                title: recorder.countingDown ? "点击取消倒计时" : "开始录制"
                 highlightOpacity: 0
                 Rectangle { anchors.centerIn: parent; width: 36; height: 36; radius: 18; color: theme.recording }
-                Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: 6; color: "white" }
-                onClicked: { root.popover.dismiss(); recorder.selectCaptureSource(root.mode) }
+                Rectangle {
+                    visible: !recorder.countingDown
+                    anchors.centerIn: parent; width: 12; height: 12; radius: 6; color: "white"
+                }
+                Text {
+                    visible: recorder.countingDown
+                    anchors.centerIn: parent
+                    text: String(recorder.countdownSeconds)
+                    color: "white"
+                    font.family: theme.fontFamily
+                    font.pointSize: 13
+                    font.weight: Font.Bold
+                }
+                onClicked: {
+                    root.popover.dismiss()
+                    if (recorder.countingDown)
+                        recorder.cancelCountdown()
+                    else
+                        recorder.selectCaptureSource(root.mode)
+                }
             }
         }
         RecorderDragGrip { window: root.window; anchors.verticalCenter: parent.verticalCenter }

@@ -1822,6 +1822,127 @@ class EditorWindowTests : public QObject {
         std::unique_ptr<QObject> aiPageObj(aiPageComp.create());
         QVERIFY(aiPageObj != nullptr);
     }
+
+    void phase3BCanvasPeerAlignmentReorderAndAiPauseGroupsContract() {
+        // 1. Canvas peer alignment (5px tighter snap) & equal-spacing detection.
+        const QSizeF canvasSize(1000.0, 600.0);
+        const QVector<QRectF> peers{
+            QRectF(0.10, 200.0 / 600.0, 0.10, 100.0 / 600.0), // [100..200] px
+            QRectF(0.40, 200.0 / 600.0, 0.10, 100.0 / 600.0), // [400..500] px
+        };
+        // Dragging a 100x100 box near center x=302 snaps to x=300 (equal 50px = 0.05 gaps).
+        const auto aligned = CanvasDirectMath::alignOverlayCenter(
+            CompositionPoint{0.302, 250.0 / 600.0}, QSizeF(0.10, 100.0 / 600.0), peers, canvasSize,
+            true);
+        QVERIFY(std::abs(aligned.point.x - 0.30) < 1e-6);
+        QVERIFY(aligned.x.gaps.has_value());
+        QVERIFY(std::abs((aligned.x.gaps->beforeEnd - aligned.x.gaps->beforeStart) - 0.05) < 1e-5);
+        QVERIFY(std::abs((aligned.x.gaps->afterEnd - aligned.x.gaps->afterStart) - 0.05) < 1e-5);
+
+        // Peer leading edge snap within 5px (peer left=100, moving width=80 -> center=140).
+        const auto edgeSnap = CanvasDirectMath::alignOverlayCenter(
+            CompositionPoint{0.143, 360.0 / 600.0}, QSizeF(0.08, 60.0 / 600.0), peers, canvasSize,
+            true);
+        QVERIFY(std::abs(edgeSnap.point.x - 0.14) < 1e-6);
+        QVERIFY(edgeSnap.x.guide.has_value());
+        QVERIFY(std::abs(*edgeSnap.x.guide - 0.10) < 1e-6);
+
+        // 2. Primary segment leading/trailing edge reorder calculation.
+        auto makeResolved = [](const QString &id, double start, double dur) {
+            ResolvedSegment s;
+            s.id = id;
+            s.sourceStart = start;
+            s.sourceDuration = dur;
+            s.playbackRate = 1.0;
+            s.outputStart = start;
+            return s;
+        };
+        QVector<ResolvedSegment> segs{
+            makeResolved(QStringLiteral("s0"), 0.0, 4.0),
+            makeResolved(QStringLiteral("s1"), 4.0, 4.0),
+            makeResolved(QStringLiteral("s2"), 8.0, 4.0),
+        };
+        // Dragging s0 right: trailing edge 4.0 + 2.5 = 6.5 > s1 midpoint (6.0) -> index 1.
+        QCOMPARE(EditorTimelineController::computePrimaryReorderTargetIndex(segs, QStringLiteral("s0"), 2.5), 1);
+        // Dragging s0 right slightly: trailing edge 4.0 + 1.5 = 5.5 < s1 midpoint (6.0) -> stays 0.
+        QCOMPARE(EditorTimelineController::computePrimaryReorderTargetIndex(segs, QStringLiteral("s0"), 1.5), 0);
+        // Dragging s2 left: leading edge 8.0 - 2.5 = 5.5 < s1 midpoint (6.0) -> index 1.
+        QCOMPARE(EditorTimelineController::computePrimaryReorderTargetIndex(segs, QStringLiteral("s2"), -2.5), 1);
+
+        // 3. AI pauseGroups direct cutting & CLI update inline feedback.
+        QTemporaryDir root;
+        const QString savedDir = root.filePath(QStringLiteral("saved"));
+        const QString workDir = root.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString packagePath = createTestProjectPackage(savedDir, QStringLiteral("停顿剪辑测试"), false);
+        QSettings store(root.filePath(QStringLiteral("prefs.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(packagePath);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        auto *ai = editor.aiAssistant();
+        auto *bridge = ai->bridge();
+        QVERIFY(bridge != nullptr);
+        {
+            ProjectTimeline tl = editor.editorStore()->project().timeline;
+            SubtitleCue c1;
+            c1.id = QStringLiteral("c1");
+            c1.timing = {0.2, 1.8}; // 0.2 .. 2.0
+            c1.text = QStringLiteral("第一句");
+            SubtitleCue c2;
+            c2.id = QStringLiteral("c2");
+            c2.timing = {5.0, 2.0}; // 5.0 .. 7.0
+            c2.text = QStringLiteral("第二句");
+            tl.subtitleCues = {c1, c2};
+            if (const auto cmd = ProjectCommand::replacing(editor.editorStore()->project().timeline, tl))
+                editor.editorStore()->perform(*cmd, QStringLiteral("写入字幕"));
+        }
+
+        const QJsonObject analyzed = bridge->analyzePauseGroupsJson(0.6);
+        const QJsonArray groups = analyzed.value(QStringLiteral("pauseGroups")).toArray();
+        QVERIFY(groups.size() >= 1);
+        QCOMPARE(groups.at(0).toObject().value(QStringLiteral("id")).toInt(), 1);
+        QVERIFY(std::abs(groups.at(0).toObject().value(QStringLiteral("startTime")).toDouble() - 2.0) < 1e-6);
+        QVERIFY(std::abs(groups.at(0).toObject().value(QStringLiteral("endTime")).toDouble() - 5.0) < 1e-6);
+        QVERIFY(analyzed.value(QStringLiteral("programPauseSummary"))
+                    .toObject()
+                    .value(QStringLiteral("bySource"))
+                    .toObject()
+                    .contains(QStringLiteral("subtitleGap")));
+
+        const QJsonArray cutActions{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("cutTimeline")},
+            {QStringLiteral("pauseGroups"),
+             QJsonArray{QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("keep"), 0.4}}}},
+        }};
+        const QJsonObject cutRes = bridge->executeActions(cutActions, QStringLiteral("AI 剪除停顿"));
+        QVERIFY2(cutRes.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(QJsonDocument(cutRes).toJson(QJsonDocument::Compact)));
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(editor.timeline()->duration() - 7.4) < 0.1, 5000);
+
+        // CLI update inline feedback contract.
+        ai->cliUpdateRunner = [](const QString &prov,
+                                 std::function<void(const QString &, const QString &)> done) {
+            done(QStringLiteral("upToDate"), prov + QStringLiteral(" 已就绪：v1.2.3"));
+        };
+        ai->checkCliUpdate(QStringLiteral("codex"));
+        QCOMPARE(ai->cliUpdateState(), QStringLiteral("upToDate"));
+        QCOMPARE(ai->cliUpdateMessage(), QStringLiteral("codex 已就绪：v1.2.3"));
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

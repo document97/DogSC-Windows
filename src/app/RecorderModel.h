@@ -130,6 +130,13 @@ class RecorderModel : public QObject {
     Q_PROPERTY(QString destinationName READ destinationName NOTIFY changed)
     Q_PROPERTY(QString titleDraft READ titleDraft WRITE setTitleDraft NOTIFY changed)
     Q_PROPERTY(QString frameRateWarning READ frameRateWarning NOTIFY changed)
+    Q_PROPERTY(bool countdownEnabled READ countdownEnabled WRITE setCountdownEnabled NOTIFY changed)
+    Q_PROPERTY(bool countingDown READ countingDown NOTIFY changed)
+    Q_PROPERTY(int countdownSeconds READ countdownSeconds NOTIFY changed)
+    Q_PROPERTY(bool floatingCameraPreviewEnabled READ floatingCameraPreviewEnabled WRITE setFloatingCameraPreviewEnabled NOTIFY changed)
+    Q_PROPERTY(qint64 estimatedOneMinuteBytes READ estimatedOneMinuteBytes NOTIFY changed)
+    Q_PROPERTY(qint64 availableDiskBytes READ availableDiskBytes NOTIFY changed)
+    Q_PROPERTY(QString storageEstimateText READ storageEstimateText NOTIFY changed)
     Q_PROPERTY(bool paused READ paused NOTIFY changed)
     Q_PROPERTY(bool pauseTransitioning READ pauseTransitioning NOTIFY changed)
     Q_PROPERTY(QString elapsedText READ elapsedText NOTIFY elapsedChanged)
@@ -166,6 +173,7 @@ class RecorderModel : public QObject {
         CameraPreviewController::Dependencies cameraPreview;
         QVector<int> deviceRefreshDelaysMs = {0, 250, 500, 1000, 2000, 3000, 5000};
         bool registersMarkerHotKey = true;
+        int countdownTickMs = 1000;
         // Off the main thread: the take's first frame (at most 960 × 540), its
         // duration and its pixel size, for the completion card.
         std::function<CompletionPreview(const QString &recordingPath)> completionPreview;
@@ -233,6 +241,23 @@ class RecorderModel : public QObject {
     }
     void setTitleDraft(const QString &);
     QString frameRateWarning() const;
+    bool countdownEnabled() const;
+    void setCountdownEnabled(bool enabled);
+    bool countingDown() const {
+        return m_countdownSeconds > 0;
+    }
+    int countdownSeconds() const {
+        return m_countdownSeconds;
+    }
+    bool floatingCameraPreviewEnabled() const;
+    void setFloatingCameraPreviewEnabled(bool enabled);
+    qint64 estimatedOneMinuteBytes() const {
+        return m_setup.readiness().estimatedOneMinuteBytes;
+    }
+    qint64 availableDiskBytes() const {
+        return m_setup.readiness().availableDiskBytes.value_or(0);
+    }
+    QString storageEstimateText() const;
     bool paused() const {
         return m_paused;
     }
@@ -284,6 +309,7 @@ class RecorderModel : public QObject {
     Q_INVOKABLE void refreshCaptureDevices();
     Q_INVOKABLE void refreshCaptureReadiness();
     Q_INVOKABLE void startRecording();
+    Q_INVOKABLE void cancelCountdown();
     Q_INVOKABLE void stopRecording();
     Q_INVOKABLE void refreshAudioApps();
     Q_INVOKABLE void selectSystemAudioApp(quint32 processId, const QString &appName,
@@ -369,6 +395,7 @@ class RecorderModel : public QObject {
     void updateCameraPreview();
     void applySavedSystemAudioPreference();
     void applyBeauty(const CameraBeautySettings &);
+    void beginCaptureNow();
     std::optional<CaptureInputDeviceInfo> preferredStudioCamera() const;
     void finishRecording(RecordingSessionController::Finished);
     void handleUnexpectedStop(const QUuid &runId, const QString &message);
@@ -396,7 +423,8 @@ class RecorderModel : public QObject {
     CaptureDeviceLifecycle m_deviceLifecycle;
     RecordingMarkerHotKey m_markerHotKey;
     QThreadPool m_pool;
-    QTimer m_heartbeat, m_clock, m_levelTimer, m_qualityTimer;
+    QTimer m_heartbeat, m_clock, m_levelTimer, m_qualityTimer, m_countdownTimer;
+    int m_countdownSeconds = 0;
     Phase m_phase = Phase::setup;
     RecorderTransitionStage m_stage = RecorderTransitionStage::idle;
     QString m_mode = QStringLiteral("display");

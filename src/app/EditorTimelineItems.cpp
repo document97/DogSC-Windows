@@ -127,10 +127,15 @@ void TimelineWaveformItem::setRevision(int r) {
 void TimelineWaveformItem::paint(QPainter *painter) {
     if (!m_controller || width() <= 0.0 || height() <= 0.0 || m_outputDuration <= 0.0)
         return;
-    const auto samples =
+    auto samples =
         m_controller->sampleMergedWaveform(width(), m_outputStart, m_outputDuration);
-    if (samples.isEmpty())
+    if (!samples.isEmpty()) {
+        m_fallbackSamples = samples;
+    } else if (!m_fallbackSamples.isEmpty()) {
+        samples = m_fallbackSamples;
+    } else {
         return;
+    }
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setPen(Qt::NoPen);
     painter->setBrush(m_waveColor);
@@ -186,18 +191,42 @@ void TimelineFilmstripItem::paint(QPainter *painter) {
         m_controller->sourceDisplaySize());
     if (tiles.isEmpty())
         return;
-    const auto frames = m_controller->filmstripFrames(m_sourceStart, m_sourceDuration);
+    const auto liveFrames = m_controller->filmstripFrames(m_sourceStart, m_sourceDuration);
+    for (auto it = liveFrames.cbegin(); it != liveFrames.cend(); ++it) {
+        if (!it.value().isNull())
+            m_fallbackFrames.insert(it.key(), it.value());
+    }
+    // Keep fallback cache bounded while preserving nearby decoded frames across zoom/reorder.
+    if (m_fallbackFrames.size() > 96 && !liveFrames.isEmpty()) {
+        m_fallbackFrames.clear();
+        for (auto it = liveFrames.cbegin(); it != liveFrames.cend(); ++it) {
+            if (!it.value().isNull())
+                m_fallbackFrames.insert(it.key(), it.value());
+        }
+    }
+    const auto &frames = liveFrames.isEmpty() ? m_fallbackFrames : liveFrames;
     const auto keys = frames.keys();
+    const auto fallbackKeys = m_fallbackFrames.keys();
     painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
     for (const auto &tile : tiles) {
         const QRectF target(tile.origin, 0.0, tile.width + 0.5, height());
-        const auto nearest = TimelineFilmstrip::nearestTime(tile.sample.timeValue, keys);
-        if (!nearest)
+        auto nearest = TimelineFilmstrip::nearestTime(tile.sample.timeValue, keys);
+        const QImage *imgPtr = nullptr;
+        if (nearest) {
+            if (auto it = frames.constFind(*nearest); it != frames.cend() && !it.value().isNull())
+                imgPtr = &it.value();
+        }
+        if (!imgPtr) {
+            if (auto fb = TimelineFilmstrip::nearestTime(tile.sample.timeValue, fallbackKeys)) {
+                if (auto it = m_fallbackFrames.constFind(*fb);
+                    it != m_fallbackFrames.cend() && !it.value().isNull()) {
+                    imgPtr = &it.value();
+                }
+            }
+        }
+        if (!imgPtr)
             continue;
-        const QImage &img = frames[*nearest];
-        if (img.isNull())
-            continue;
-        painter->drawImage(target, img);
+        painter->drawImage(target, *imgPtr);
     }
 }
 

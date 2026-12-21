@@ -314,6 +314,11 @@ void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray 
         writeJsonResponse(socket, 200, QStringLiteral("OK"), timelineSnapshotJson());
         return;
     }
+    if ((method == QLatin1String("GET") && path == QLatin1String("/audio/pause-groups")) ||
+        (method == QLatin1String("POST") && path == QLatin1String("/audio/analyze-edits"))) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), analyzePauseGroupsJson());
+        return;
+    }
     if (method == QLatin1String("POST") && path == QLatin1String("/actions")) {
         if (m_store->hasInteraction()) {
             writeJsonResponse(
@@ -433,6 +438,76 @@ QJsonObject EditorAgentBridge::timelineSnapshotJson() const {
         {QStringLiteral("zoomClips"), zooms},
         {QStringLiteral("subtitleCues"), subs},
         {QStringLiteral("animationClips"), anims},
+    };
+}
+
+QJsonObject EditorAgentBridge::analyzePauseGroupsJson(double minPauseDuration) const {
+    if (!m_store)
+        return {{QStringLiteral("pauseGroups"), QJsonArray{}},
+                {QStringLiteral("programPauseSummary"), QJsonObject{}}};
+    const double threshold = std::clamp(minPauseDuration, 0.1, 30.0);
+    const auto &p = m_store->project();
+    const auto &tl = p.timeline;
+    double dur = m_timeline ? m_timeline->duration() : 0.0;
+    if (dur <= 0.0 && tl.sourceSequence.segments && !tl.sourceSequence.segments->isEmpty()) {
+        double maxEnd = 0.0;
+        for (const auto &seg : *tl.sourceSequence.segments)
+            maxEnd = std::max(maxEnd, seg.sourceStart + seg.sourceDuration);
+        dur = TimelineMap(std::max(maxEnd, 1.0), tl.sourceSequence.segments).duration();
+    }
+    QVector<QPair<double, double>> speechRanges;
+    speechRanges.reserve(tl.subtitleCues.size());
+    for (const auto &cue : tl.subtitleCues) {
+        const double s = std::max(0.0, cue.timing.startTime);
+        const double e = s + std::max(0.0, cue.timing.duration);
+        if (e > s)
+            speechRanges.push_back({s, e});
+    }
+    std::sort(speechRanges.begin(), speechRanges.end(),
+              [](const auto &a, const auto &b) { return a.first < b.first; });
+    QVector<QPair<double, double>> merged;
+    for (const auto &r : speechRanges) {
+        if (merged.isEmpty() || r.first > merged.back().second)
+            merged.push_back(r);
+        else
+            merged.back().second = std::max(merged.back().second, r.second);
+    }
+    QJsonArray groups;
+    int nextId = 1;
+    double totalDur = 0.0;
+    auto pushGap = [&](double s, double e, const QString &source) {
+        const double d = e - s;
+        if (d + 1e-6 < threshold)
+            return;
+        totalDur += d;
+        groups.append(QJsonObject{
+            {QStringLiteral("id"), nextId++},
+            {QStringLiteral("startTime"), s},
+            {QStringLiteral("endTime"), e},
+            {QStringLiteral("duration"), d},
+            {QStringLiteral("source"), source},
+        });
+    };
+    if (!merged.isEmpty()) {
+        pushGap(0.0, merged.first().first, QStringLiteral("subtitleGap"));
+        for (qsizetype i = 0; i + 1 < merged.size(); ++i)
+            pushGap(merged[i].second, merged[i + 1].first, QStringLiteral("subtitleGap"));
+        if (dur > merged.last().second)
+            pushGap(merged.last().second, dur, QStringLiteral("subtitleGap"));
+    }
+    const QJsonObject bySource{
+        {QStringLiteral("subtitleGap"),
+         QJsonObject{{QStringLiteral("count"), int(groups.size())},
+                     {QStringLiteral("duration"), totalDur}}},
+    };
+    return {
+        {QStringLiteral("revision"), qint64(m_store->revision())},
+        {QStringLiteral("minPauseDuration"), threshold},
+        {QStringLiteral("pauseGroups"), groups},
+        {QStringLiteral("programPauseSummary"),
+         QJsonObject{{QStringLiteral("totalCount"), int(groups.size())},
+                     {QStringLiteral("totalDuration"), totalDur},
+                     {QStringLiteral("bySource"), bySource}}},
     };
 }
 
@@ -699,6 +774,119 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
         tl.subtitleCues.removeIf([&](const auto &c) { return wanted.contains(c.id); });
         notes.push_back(QStringLiteral("删除 %1 个片段并恢复相邻运镜").arg(wanted.size()));
         return {{QStringLiteral("type"), type}, {QStringLiteral("removed"), int(wanted.size())}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("cutTimeline") || type == QLatin1String("timeline.cut")) {
+        QVector<QPair<double, double>> rawCuts;
+        if (action.value(QStringLiteral("ranges")).isArray()) {
+            for (const auto &v : action.value(QStringLiteral("ranges")).toArray()) {
+                const auto obj = v.toObject();
+                const double s = obj.contains(QStringLiteral("startTime"))
+                                     ? obj.value(QStringLiteral("startTime")).toDouble(-1.0)
+                                     : obj.value(QStringLiteral("start")).toDouble(-1.0);
+                const double e = obj.contains(QStringLiteral("endTime"))
+                                     ? obj.value(QStringLiteral("endTime")).toDouble(-1.0)
+                                     : obj.value(QStringLiteral("end")).toDouble(-1.0);
+                if (e > s && s >= 0.0)
+                    rawCuts.push_back({s, e});
+            }
+        }
+        if (action.value(QStringLiteral("pauseGroups")).isArray()) {
+            const QJsonObject analyzed =
+                analyzePauseGroupsJson(action.value(QStringLiteral("minPauseDuration")).toDouble(0.6));
+            QHash<int, QPair<double, double>> groupLookup;
+            for (const auto &gVal : analyzed.value(QStringLiteral("pauseGroups")).toArray()) {
+                const auto g = gVal.toObject();
+                groupLookup.insert(g.value(QStringLiteral("id")).toInt(),
+                                   {g.value(QStringLiteral("startTime")).toDouble(),
+                                    g.value(QStringLiteral("endTime")).toDouble()});
+            }
+            for (const auto &reqVal : action.value(QStringLiteral("pauseGroups")).toArray()) {
+                const auto req = reqVal.toObject();
+                const int id = req.value(QStringLiteral("id")).toInt(-1);
+                if (!groupLookup.contains(id)) {
+                    return {{QStringLiteral("type"), type},
+                            {QStringLiteral("ok"), false},
+                            {QStringLiteral("error"),
+                             QStringLiteral("未找到停顿分组 id=%1，请先调用停顿分析").arg(id)}};
+                }
+                const auto [gs, ge] = groupLookup.value(id);
+                const double keep = std::max(0.0, req.value(QStringLiteral("keep")).toDouble(0.0));
+                const double cutStart = gs + keep * 0.5;
+                const double cutEnd = ge - keep * 0.5;
+                if (cutEnd - cutStart >= 0.05)
+                    rawCuts.push_back({cutStart, cutEnd});
+            }
+        }
+        if (rawCuts.isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("未提供有效的剪除区间或 pauseGroups")}};
+        }
+        // Clamp, sort ascending, merge overlaps, then apply right-to-left.
+        double resolvedFullSrc = fullSrc;
+        if (working.timeline.sourceSequence.segments && !working.timeline.sourceSequence.segments->isEmpty()) {
+            for (const auto &seg : *working.timeline.sourceSequence.segments)
+                resolvedFullSrc = std::max(resolvedFullSrc, seg.sourceStart + seg.sourceDuration);
+        }
+        const double currentDur = TimelineMap(resolvedFullSrc, working.timeline.sourceSequence.segments).duration();
+        QVector<QPair<double, double>> clamped;
+        for (const auto &[s, e] : rawCuts) {
+            const double cs = std::clamp(s, 0.0, currentDur);
+            const double ce = std::clamp(e, 0.0, currentDur);
+            if (ce - cs >= 0.05)
+                clamped.push_back({cs, ce});
+        }
+        std::sort(clamped.begin(), clamped.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        QVector<QPair<double, double>> merged;
+        for (const auto &c : clamped) {
+            if (merged.isEmpty() || c.first > merged.back().second + 0.02)
+                merged.push_back(c);
+            else
+                merged.back().second = std::max(merged.back().second, c.second);
+        }
+        double totalCut = 0.0;
+        QJsonArray cutRangesJson;
+        for (qsizetype i = merged.size() - 1; i >= 0; --i) {
+            const double cs = merged[i].first;
+            const double ce = merged[i].second;
+            const double liveDur = TimelineMap(resolvedFullSrc, working.timeline.sourceSequence.segments).duration();
+            if (cs <= 0.02 && ce >= liveDur - 0.02) {
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("不能剪除整个主轨")}};
+            }
+            if (ce < liveDur - 0.02) {
+                working.timeline = splitPrimarySegment(
+                    working.timeline, ce, QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper(),
+                    resolvedFullSrc);
+            }
+            if (cs > 0.02) {
+                working.timeline = splitPrimarySegment(
+                    working.timeline, cs, QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper(),
+                    resolvedFullSrc);
+            }
+            const auto mapAfterSplit = TimelineMap(resolvedFullSrc, working.timeline.sourceSequence.segments);
+            QStringList idsToRemove;
+            for (const auto &seg : mapAfterSplit.segments()) {
+                const double mid = 0.5 * (seg.outputStart + seg.outputEnd());
+                if (mid >= cs - 0.01 && mid <= ce + 0.01)
+                    idsToRemove.push_back(seg.id);
+            }
+            for (qsizetype r = idsToRemove.size() - 1; r >= 0; --r) {
+                working.timeline = removePrimarySegment(
+                    working.timeline, idsToRemove[r], resolvedFullSrc,
+                    working.motion.defaultZoomTransitionDuration);
+            }
+            totalCut += (ce - cs);
+            cutRangesJson.prepend(QJsonObject{{QStringLiteral("startTime"), cs}, {QStringLiteral("endTime"), ce}});
+        }
+        notes.push_back(QStringLiteral("剪除 %1 处区间（共 %2s）").arg(merged.size()).arg(totalCut, 0, 'f', 2));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("cutCount"), int(merged.size())},
+                {QStringLiteral("cutDuration"), totalCut},
+                {QStringLiteral("cutRanges"), cutRangesJson}};
     }
     return {{QStringLiteral("type"), type},
             {QStringLiteral("ok"), false},

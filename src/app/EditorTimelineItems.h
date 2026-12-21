@@ -74,6 +74,7 @@ class TimelineWaveformItem : public QQuickPaintedItem {
     double m_outputStart = 0.0, m_outputDuration = 0.0, m_expansion = 0.0;
     QColor m_waveColor = QColor(255, 255, 255, 102);
     int m_revision = 0;
+    QVector<double> m_fallbackSamples;
 };
 
 class TimelineFilmstripItem : public QQuickPaintedItem {
@@ -108,6 +109,7 @@ class TimelineFilmstripItem : public QQuickPaintedItem {
     double m_sourceStart = 0.0, m_sourceDuration = 0.0;
     double m_visibleLower = 0.0, m_visibleUpper = 1000.0;
     int m_revision = 0;
+    QHash<qint64, QImage> m_fallbackFrames;
 };
 
 class TimelineOverviewItem : public QQuickPaintedItem {

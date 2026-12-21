@@ -2283,6 +2283,60 @@ void EditorTimelineController::removePrimarySegmentById(const QString &segmentId
     }
 }
 
+int EditorTimelineController::computePrimaryReorderTargetIndex(
+    const QVector<ResolvedSegment> &segments, const QString &segmentId,
+    double translationSeconds) {
+    if (!std::isfinite(translationSeconds) || segments.size() <= 1)
+        return 0;
+    int originalSlot = -1;
+    ResolvedSegment moving;
+    QVector<ResolvedSegment> others;
+    others.reserve(segments.size());
+    for (int i = 0; i < segments.size(); ++i) {
+        if (segments[i].id == segmentId) {
+            originalSlot = i;
+            moving = segments[i];
+        } else {
+            others.push_back(segments[i]);
+        }
+    }
+    if (originalSlot < 0)
+        return 0;
+    // Match upstream d9d9bdd5: use leading edge when dragging left and trailing
+    // edge when dragging right against fixed pre-drag midpoints so long clips
+    // crossing short clips swap cleanly without oscillation.
+    if (translationSeconds < 0.0) {
+        const double leadingEdge = moving.outputStart + translationSeconds;
+        int next = 0;
+        for (int i = 0; i < std::min(originalSlot, int(others.size())); ++i) {
+            const double mid = others[i].outputStart + others[i].outputDuration() * 0.5;
+            if (mid < leadingEdge)
+                ++next;
+        }
+        return next;
+    }
+    if (translationSeconds > 0.0) {
+        const double trailingEdge = moving.outputEnd() + translationSeconds;
+        int passedRight = 0;
+        for (int i = originalSlot; i < others.size(); ++i) {
+            const double mid = others[i].outputStart + others[i].outputDuration() * 0.5;
+            if (mid < trailingEdge)
+                ++passedRight;
+        }
+        return originalSlot + passedRight;
+    }
+    return originalSlot;
+}
+
+int EditorTimelineController::previewPrimaryReorderIndex(const QString &segmentId,
+                                                         double translationSeconds) const {
+    if (!m_store || fullSourceDuration() <= 0.0)
+        return 0;
+    const TimelineMap map(fullSourceDuration(),
+                          m_store->project().timeline.sourceSequence.segments);
+    return computePrimaryReorderTargetIndex(map.segments(), segmentId, translationSeconds);
+}
+
 void EditorTimelineController::reorderPrimarySegment(const QString &segmentId, int targetIndex) {
     if (!m_store || fullSourceDuration() <= 0.0)
         return;
