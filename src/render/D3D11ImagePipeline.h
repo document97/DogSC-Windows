@@ -1,9 +1,13 @@
 // Windows lowering infrastructure for DogSC's shared renderer. MIT; see LICENSE.
 #pragma once
+#include "core/CameraBeauty.h"
 #include "core/Geometry.h"
 #include <QColor>
 #include <QImage>
 #include <QTransform>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <d3d11.h>
 #include <memory>
 #include <optional>
@@ -122,6 +126,11 @@ class D3D11ImagePipeline {
     // on a reduced-resolution copy that keeps the source extent. Edges either
     // continue (clampedToExtent) or fade to transparent.
     GpuImage blur(const GpuImage &, double sigma, bool clampEdges);
+    // Single-pass GPU natural camera beauty (upstream 609e0917 formula +
+    // optional soft face+neck region mask). Returns `source` unchanged if
+    // !settings.isEnabled().
+    GpuImage applyCameraBeauty(const GpuImage &source, const CameraBeautySettings &settings,
+                               const QVector<CameraBeautyFaceRegion> &faceRegions = {});
     // Resample `source` into a new pooled surface covering `extent`.
     GpuImage resample(const GpuImage &source, QSize pixels, CompositionRect extent);
     // Encodes the linear premultiplied image into an 8-bit RGBA texture.

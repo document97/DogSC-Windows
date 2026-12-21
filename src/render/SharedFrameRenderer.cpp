@@ -316,8 +316,8 @@ GpuImage SharedFrameRenderer::render(const FrameScene &scene,
             if (!scene.camera || scene.camera->opacity <= 0 || !resources.camera ||
                 !resources.camera->isValid())
                 continue;
-            const auto layer =
-                renderCamera(*scene.camera, *resources.camera, pixels, cameraVisibility);
+            const auto layer = renderCamera(*scene.camera, *resources.camera, pixels,
+                                            cameraVisibility, resources.cameraFaceRegions);
             if (!layer.isValid())
                 continue;
             visibleCameraLayer = layer;
@@ -450,7 +450,10 @@ bool SharedFrameRenderer::renderScreen(GpuImage &target, const FrameScene &frame
     const auto &scene = frame.screen;
     if (!resources.screen.isValid())
         return false;
-    const auto source = applyingMosaics(scene.mosaics, resources.screen);
+    GpuImage screenBase = resources.screen;
+    if (scene.beauty.isEnabled())
+        screenBase = m_gpu.applyCameraBeauty(screenBase, scene.beauty, resources.cameraFaceRegions);
+    const auto source = applyingMosaics(scene.mosaics, screenBase);
     const QSizeF sourceSize(source.size);
     const auto crop = sourceCropRect(sourceSize, scene.sourceCrop);
     if (crop.width <= 1 || crop.height <= 1)
@@ -1034,7 +1037,8 @@ void SharedFrameRenderer::applyingSpotlights(GpuImage &result, const FrameScene 
 // MARK: - Camera and stickers
 
 GpuImage SharedFrameRenderer::renderCamera(const FrameCameraScene &scene, const GpuImage &source,
-                                           QSize pixels, double visibility) {
+                                           QSize pixels, double visibility,
+                                           const QVector<CameraBeautyFaceRegion> &faceRegions) {
     const CompositionRect canvas{0, 0, double(pixels.width()), double(pixels.height())};
     const auto contentRect = scene.rect;
     const auto cameraMask = roundedMask(contentRect, scene.cornerRadius);
@@ -1066,7 +1070,11 @@ GpuImage SharedFrameRenderer::renderCamera(const FrameCameraScene &scene, const 
         border.cutout = cameraMask;
         m_gpu.draw(layer, border);
     }
-    GpuLayer placed = imageLayer(source);
+    const GpuImage cameraSource =
+        scene.beauty.isEnabled()
+            ? m_gpu.applyCameraBeauty(source, scene.beauty, faceRegions)
+            : source;
+    GpuLayer placed = imageLayer(cameraSource);
     placed.destination = contentRect;
     placed.normalizedSource = normalizedIn(*sourceCrop, size);
     placed.clampsSource = true;

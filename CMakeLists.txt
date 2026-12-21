@@ -116,7 +116,8 @@ if(WIN32)
         src/platform/windows/VideoReader.cpp src/platform/windows/VideoReader.h
         src/platform/windows/PointerEventRecorder.cpp src/platform/windows/PointerEventRecorder.h
         src/platform/windows/MediaAnalyzer.cpp src/platform/windows/MediaAnalyzer.h
-        src/platform/windows/CursorAssetLibrary.cpp src/platform/windows/CursorAssetLibrary.h)
+        src/platform/windows/CursorAssetLibrary.cpp src/platform/windows/CursorAssetLibrary.h
+        src/platform/windows/WindowsFaceRegionTracker.cpp src/platform/windows/WindowsFaceRegionTracker.h)
     target_compile_definitions(dogsc_capture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_capture PUBLIC src)
     target_link_libraries(dogsc_capture PUBLIC Qt6::Gui dogsc_core PRIVATE d3d11 dxgi windowsapp mfplat mfreadwrite mfuuid strmiids ole32 user32 gdi32 advapi32 dwmapi)

@@ -214,7 +214,10 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                             evaluateFocusScene(activeZoom, screenTrack->activeClip(time),
                                                geometry.screen.zoom.focus, p.canvas.crop,
                                                pointerPosition, time, p.motion),
-                            std::clamp(opening.opacity, 0.0, 1.0)};
+                            std::clamp(opening.opacity, 0.0, 1.0),
+                            p.capture.source == CaptureSource::cameraOnly
+                                ? p.camera.beauty.clamped()
+                                : CameraBeautySettings{}};
     std::optional<FrameCameraScene> camera;
     if (geometry.camera) {
         const auto &evaluation = *geometry.camera;
@@ -243,7 +246,8 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
             cameraShadow,
             p.camera.isHidden ? 0
                               : std::clamp(evaluation.opacity * cameraOpening.opacity, 0.0, 1.0),
-            p.camera.isMirrored};
+            p.camera.isMirrored,
+            p.camera.beauty.clamped()};
     }
     const QSizeF canvas(width, height);
     const auto cursor =

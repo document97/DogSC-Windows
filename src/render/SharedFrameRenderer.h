@@ -18,6 +18,7 @@ struct SharedFrameRenderResources {
     // playback frames (the editor's prepared wallpaper or pattern).
     std::optional<GpuImage> preparedBackground;
     QHash<QString, GpuImage> videoOverlays; // keyed by VideoClip::id
+    QVector<CameraBeautyFaceRegion> cameraFaceRegions;
 };
 // The cursor layer as drawable parts plus its footprint, so a screen-attached
 // cursor can travel through the same homography as the screen.
@@ -109,7 +110,8 @@ class SharedFrameRenderer {
     void applyingFocusEffect(GpuImage &result, const FrameScene &, const GpuImage &source);
     void applyingSpotlights(GpuImage &result, const FrameScene &, const GpuImage &source);
     GpuImage renderCamera(const FrameCameraScene &, const GpuImage &source, QSize canvas,
-                          double visibility);
+                          double visibility,
+                          const QVector<CameraBeautyFaceRegion> &faceRegions);
     void renderSticker(GpuImage &target, const GpuImage &source, const FrameStickerScene &,
                        CompositionRect canvas);
     void renderSubtitle(GpuImage &target, const FrameSubtitleScene &, CompositionRect canvas,
