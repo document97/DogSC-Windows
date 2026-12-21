@@ -407,6 +407,11 @@ void EditorCanvasInteractionController::refreshScene() {
         m_videoOverlayTargets.clear();
         m_animationTargets.clear();
         m_linearFocusTarget = {{QStringLiteral("visible"), false}};
+        m_focusPuckTarget = {{QStringLiteral("visible"), false}};
+        if (m_cameraFramingMode) {
+            m_cameraFramingMode = false;
+            emit cameraFramingModeChanged();
+        }
         m_dragReadout = {{QStringLiteral("visible"), false}};
         m_quickBar = {{QStringLiteral("kind"), QStringLiteral("")}};
         emit overlayChanged();
@@ -456,6 +461,10 @@ void EditorCanvasInteractionController::refreshScene() {
         const auto &cr = scene.camera->rect;
         const bool camSel = sel && (sel->kind == EditorSelection::Kind::camera ||
                                     sel->kind == EditorSelection::Kind::cameraMotion);
+        if (m_cameraFramingMode && !camSel) {
+            m_cameraFramingMode = false;
+            emit cameraFramingModeChanged();
+        }
         m_cameraTarget = QVariantMap{
             {QStringLiteral("visible"), true},
             {QStringLiteral("x"), cr.x},
@@ -464,8 +473,14 @@ void EditorCanvasInteractionController::refreshScene() {
             {QStringLiteral("height"), cr.height},
             {QStringLiteral("cornerRadius"), scene.camera->cornerRadius},
             {QStringLiteral("selected"), camSel},
+            {QStringLiteral("framingMode"), m_cameraFramingMode},
+            {QStringLiteral("contentScale"), project.camera.contentScale},
         };
     } else {
+        if (m_cameraFramingMode) {
+            m_cameraFramingMode = false;
+            emit cameraFramingModeChanged();
+        }
         m_cameraTarget = {{QStringLiteral("visible"), false}};
     }
 
@@ -706,6 +721,60 @@ void EditorCanvasInteractionController::refreshScene() {
         }
     }
 
+    // 3D Screen Anchor & Zoom Focus Puck overlay
+    m_focusPuckTarget = {{QStringLiteral("visible"), false}};
+    auto projectSourcePoint = [&](CompositionPoint normPt) -> CompositionPoint {
+        const auto &crop = scene.screen.sourceCrop;
+        const double u = std::clamp((normPt.x - crop.x) / std::max(crop.width, 1e-6), 0.0, 1.0);
+        const double v = std::clamp((normPt.y - crop.y) / std::max(crop.height, 1e-6), 0.0, 1.0);
+        const auto &q = scene.screen.projectedQuad;
+        const double topX = q.topLeft.x + (q.topRight.x - q.topLeft.x) * u;
+        const double topY = q.topLeft.y + (q.topRight.y - q.topLeft.y) * u;
+        const double botX = q.bottomLeft.x + (q.bottomRight.x - q.bottomLeft.x) * u;
+        const double botY = q.bottomLeft.y + (q.bottomRight.y - q.bottomLeft.y) * u;
+        return {
+            std::clamp(topX + (botX - topX) * v, 14.0, std::max(m_canvasSize.width() - 14.0, 14.0)),
+            std::clamp(topY + (botY - topY) * v, 14.0, std::max(m_canvasSize.height() - 14.0, 14.0)),
+        };
+    };
+    if (sel && sel->kind == EditorSelection::Kind::screenMotion) {
+        for (const auto &clip : project.timeline.screenMotionClips) {
+            if (clip.id == sel->id) {
+                const auto pt = projectSourcePoint(clip.target.position);
+                m_focusPuckTarget = QVariantMap{
+                    {QStringLiteral("visible"), true},
+                    {QStringLiteral("kind"), QStringLiteral("screenMotion")},
+                    {QStringLiteral("clipId"), clip.id},
+                    {QStringLiteral("x"), pt.x},
+                    {QStringLiteral("y"), pt.y},
+                    {QStringLiteral("normX"), clip.target.position.x},
+                    {QStringLiteral("normY"), clip.target.position.y},
+                    {QStringLiteral("automatic"), clip.origin == ZoomOrigin::automatic},
+                    {QStringLiteral("label"), QStringLiteral("3D 锚点")},
+                };
+                break;
+            }
+        }
+    } else if (sel && sel->kind == EditorSelection::Kind::zoom) {
+        for (const auto &clip : project.timeline.zoomClips) {
+            if (clip.id == sel->id) {
+                const auto pt = projectSourcePoint(clip.focus);
+                m_focusPuckTarget = QVariantMap{
+                    {QStringLiteral("visible"), true},
+                    {QStringLiteral("kind"), QStringLiteral("zoom")},
+                    {QStringLiteral("clipId"), clip.id},
+                    {QStringLiteral("x"), pt.x},
+                    {QStringLiteral("y"), pt.y},
+                    {QStringLiteral("normX"), clip.focus.x},
+                    {QStringLiteral("normY"), clip.focus.y},
+                    {QStringLiteral("automatic"), clip.origin == ZoomOrigin::automatic},
+                    {QStringLiteral("label"), QStringLiteral("缩放焦点")},
+                };
+                break;
+            }
+        }
+    }
+
     // Live drag readout HUD pill (EditorCanvasDragFeedback.swift)
     m_dragReadout = {{QStringLiteral("visible"), false}};
     auto pct = [](double v) { return QStringLiteral("%1%").arg(int(std::lround(v * 100.0))); };
@@ -732,6 +801,36 @@ void EditorCanvasInteractionController::refreshScene() {
         if (const auto pos = m_activeScope.position(project);
             pos && m_activeScope.scale(project)) {
             setReadout(QStringLiteral("摄像头大小"), pct(*m_activeScope.scale(project)), pos->y);
+        }
+        break;
+    case ActiveDragKind::cameraFramingPan:
+        setReadout(QStringLiteral("蒙版取景"),
+                   QStringLiteral("X %1 · Y %2 · %3%")
+                       .arg(pct(project.camera.contentPosition.x),
+                            pct(project.camera.contentPosition.y),
+                            QString::number(int(std::lround(project.camera.contentScale * 100.0)))),
+                   project.camera.position.y);
+        break;
+    case ActiveDragKind::focusPuckMove:
+        if (m_focusPuckKind == QLatin1String("screenMotion")) {
+            for (const auto &c : project.timeline.screenMotionClips) {
+                if (c.id == m_activeOverlayId) {
+                    setReadout(QStringLiteral("3D 锚点"),
+                               QStringLiteral("X %1 · Y %2")
+                                   .arg(pct(c.target.position.x), pct(c.target.position.y)),
+                               c.target.position.y);
+                    break;
+                }
+            }
+        } else if (m_focusPuckKind == QLatin1String("zoom")) {
+            for (const auto &c : project.timeline.zoomClips) {
+                if (c.id == m_activeOverlayId) {
+                    setReadout(QStringLiteral("缩放焦点"),
+                               QStringLiteral("X %1 · Y %2").arg(pct(c.focus.x), pct(c.focus.y)),
+                               c.focus.y);
+                    break;
+                }
+            }
         }
         break;
     case ActiveDragKind::mosaicMove:
@@ -1743,6 +1842,183 @@ void EditorCanvasInteractionController::endLinearFocusDrag(bool commit) {
         }
     } else {
         m_store->cancelInteraction();
+    }
+}
+
+// MARK: - 3D Screen Anchor & Zoom Focus Puck Drag
+
+void EditorCanvasInteractionController::beginFocusPuckDrag() {
+    if (!m_store || !m_focusPuckTarget.value(QStringLiteral("visible")).toBool())
+        return;
+    const QString kind = m_focusPuckTarget.value(QStringLiteral("kind")).toString();
+    const QString clipId = m_focusPuckTarget.value(QStringLiteral("clipId")).toString();
+    clearDragState();
+    const auto &p = m_store->project();
+    if (kind == QLatin1String("screenMotion")) {
+        for (const auto &c : p.timeline.screenMotionClips) {
+            if (c.id == clipId) {
+                m_focusPuckKind = kind;
+                m_activeOverlayId = clipId;
+                m_posOrigin = c.target.position;
+                m_activeDragKind = ActiveDragKind::focusPuckMove;
+                m_store->beginInteraction(
+                    EditorTool::editScreenMotion,
+                    EditorSelection{EditorSelection::Kind::screenMotion, clipId},
+                    EditorInteractionCommandScope::selection);
+                return;
+            }
+        }
+    } else if (kind == QLatin1String("zoom")) {
+        for (const auto &c : p.timeline.zoomClips) {
+            if (c.id == clipId) {
+                m_focusPuckKind = kind;
+                m_activeOverlayId = clipId;
+                m_posOrigin = c.focus;
+                m_activeDragKind = ActiveDragKind::focusPuckMove;
+                m_store->beginInteraction(
+                    EditorTool::select,
+                    EditorSelection{EditorSelection::Kind::zoom, clipId},
+                    EditorInteractionCommandScope::selection);
+                return;
+            }
+        }
+    }
+}
+
+void EditorCanvasInteractionController::updateFocusPuckDrag(double dx, double dy) {
+    if (!m_store || !m_posOrigin || !m_scene || m_activeDragKind != ActiveDragKind::focusPuckMove)
+        return;
+    const auto delta = CanvasDirectMath::mosaicSourceDelta(dx, dy, m_scene->screen);
+    const CompositionPoint next{
+        std::clamp(m_posOrigin->x + delta.x, 0.0, 1.0),
+        std::clamp(m_posOrigin->y + delta.y, 0.0, 1.0),
+    };
+    const QString kind = m_focusPuckKind;
+    const QString clipId = m_activeOverlayId;
+    m_store->updateInteraction([kind, clipId, next](RecorderProject &p) {
+        if (kind == QLatin1String("screenMotion")) {
+            for (auto &c : p.timeline.screenMotionClips) {
+                if (c.id == clipId) {
+                    c.origin = ZoomOrigin::manual;
+                    c.target.position = next;
+                    break;
+                }
+            }
+        } else if (kind == QLatin1String("zoom")) {
+            for (auto &c : p.timeline.zoomClips) {
+                if (c.id == clipId) {
+                    c.origin = ZoomOrigin::manual;
+                    c.focus = next;
+                    break;
+                }
+            }
+        }
+    });
+}
+
+void EditorCanvasInteractionController::endFocusPuckDrag(bool commit) {
+    if (!m_store || m_activeDragKind != ActiveDragKind::focusPuckMove) {
+        clearDragState();
+        return;
+    }
+    const bool isScreenMotion = (m_focusPuckKind == QLatin1String("screenMotion"));
+    clearDragState();
+    if (commit) {
+        try {
+            m_store->commitInteraction(isScreenMotion ? QStringLiteral("调整 3D 锚点")
+                                                      : QStringLiteral("调整缩放焦点"));
+        } catch (const std::exception &e) {
+            m_store->cancelInteraction();
+            emit errorOccurred(QString::fromUtf8(e.what()));
+        }
+    } else {
+        m_store->cancelInteraction();
+    }
+}
+
+// MARK: - Camera Mask Live Framing
+
+void EditorCanvasInteractionController::enterCameraFramingMode() {
+    if (!m_store || !m_cameraTarget.value(QStringLiteral("visible")).toBool())
+        return;
+    m_store->setSelection(EditorSelection{EditorSelection::Kind::camera, {}});
+    if (!m_cameraFramingMode) {
+        m_cameraFramingMode = true;
+        emit cameraFramingModeChanged();
+    }
+    refreshScene();
+}
+
+void EditorCanvasInteractionController::exitCameraFramingMode() {
+    if (!m_cameraFramingMode)
+        return;
+    m_cameraFramingMode = false;
+    emit cameraFramingModeChanged();
+    refreshScene();
+}
+
+void EditorCanvasInteractionController::beginCameraFramingPan() {
+    if (!m_store || !m_cameraFramingMode)
+        return;
+    clearDragState();
+    m_posOrigin = m_store->project().camera.contentPosition;
+    m_activeDragKind = ActiveDragKind::cameraFramingPan;
+    m_store->beginInteraction(EditorTool::select,
+                              EditorSelection{EditorSelection::Kind::camera, {}},
+                              EditorInteractionCommandScope::camera);
+}
+
+void EditorCanvasInteractionController::updateCameraFramingPan(double dx, double dy) {
+    if (!m_store || !m_posOrigin || m_activeDragKind != ActiveDragKind::cameraFramingPan)
+        return;
+    const double camW = std::max(m_cameraTarget.value(QStringLiteral("width")).toDouble(), 24.0);
+    const double camH = std::max(m_cameraTarget.value(QStringLiteral("height")).toDouble(), 24.0);
+    const auto &cam = m_store->project().camera;
+    const double scale = std::max(cam.contentScale, 1.0);
+    const double mirrorSign = cam.isMirrored ? 1.0 : -1.0;
+    const CompositionPoint next{
+        std::clamp(m_posOrigin->x + (dx / camW) * mirrorSign / scale, 0.0, 1.0),
+        std::clamp(m_posOrigin->y - (dy / camH) / scale, 0.0, 1.0),
+    };
+    m_store->updateInteraction([next](RecorderProject &p) {
+        p.camera.contentPosition = next;
+    });
+}
+
+void EditorCanvasInteractionController::endCameraFramingPan(bool commit) {
+    if (!m_store || m_activeDragKind != ActiveDragKind::cameraFramingPan) {
+        clearDragState();
+        return;
+    }
+    clearDragState();
+    if (commit) {
+        try {
+            m_store->commitInteraction(QStringLiteral("调整摄像头蒙版取景"));
+        } catch (const std::exception &e) {
+            m_store->cancelInteraction();
+            emit errorOccurred(QString::fromUtf8(e.what()));
+        }
+    } else {
+        m_store->cancelInteraction();
+    }
+}
+
+void EditorCanvasInteractionController::adjustCameraFramingScale(double wheelDeltaSteps) {
+    if (!m_store || !m_cameraFramingMode || !std::isfinite(wheelDeltaSteps))
+        return;
+    const double next =
+        std::clamp(m_store->project().camera.contentScale + wheelDeltaSteps * 0.12, 1.0, 3.0);
+    if (std::abs(next - m_store->project().camera.contentScale) < 1e-4)
+        return;
+    try {
+        m_store->beginInteraction(EditorTool::select,
+                                  EditorSelection{EditorSelection::Kind::camera, {}},
+                                  EditorInteractionCommandScope::camera);
+        m_store->updateInteraction([next](RecorderProject &p) { p.camera.contentScale = next; });
+        m_store->commitInteraction(QStringLiteral("调整摄像头取景缩放"));
+    } catch (const std::exception &e) {
+        m_store->cancelInteraction();
+        emit errorOccurred(QString::fromUtf8(e.what()));
     }
 }
 

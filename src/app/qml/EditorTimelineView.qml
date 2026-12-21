@@ -209,6 +209,28 @@ Item {
                     AppLineIcon { anchors.centerIn: parent; width: 15; height: 15; kind: "scissors"; color: theme.secondaryText }
                     MouseArea { id: splitArea; anchors.fill: parent; hoverEnabled: true; enabled: tl.canSplit; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: tl.splitAtPlayhead() }
                 }
+                // Freeze frame at playhead.
+                Item {
+                    objectName: "editor.timeline.freeze"
+                    width: 28; height: 28; opacity: tl.canFreeze ? 1.0 : 0.35
+                    Rectangle { anchors.fill: parent; radius: 7; color: Qt.alpha(theme.chrome, freezeArea.pressed ? 0.12 : freezeArea.containsMouse ? 0.07 : 0) }
+                    Rectangle {
+                        anchors.centerIn: parent; width: 13; height: 13; radius: 3
+                        color: "transparent"; border.width: 1.5; border.color: theme.secondaryText
+                        Row {
+                            anchors.centerIn: parent; spacing: 2
+                            Rectangle { width: 2; height: 6; radius: 1; color: theme.secondaryText }
+                            Rectangle { width: 2; height: 6; radius: 1; color: theme.secondaryText }
+                        }
+                    }
+                    MouseArea {
+                        id: freezeArea; anchors.fill: parent; hoverEnabled: true; enabled: tl.canFreeze
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: tl.freezeAtPlayhead()
+                    }
+                    ToolTip.visible: freezeArea.containsMouse
+                    ToolTip.text: qsTr("在播放头处定格")
+                }
                 // Trim before (Q).
                 Item {
                     objectName: "editor.timeline.trim-left"
@@ -934,6 +956,7 @@ Item {
                                     Menu {
                                         id: segMenu
                                         MenuItem { text: qsTr("在播放头处分割"); onTriggered: tl.splitAtPlayhead() }
+                                        MenuItem { text: qsTr("在播放头处定格"); enabled: tl.canFreeze; onTriggered: tl.freezePrimarySegmentAtPlayhead(segItem.modelData.id) }
                                         MenuItem {
                                             text: qsTr("分离音频")
                                             visible: !segItem.modelData.audioDetached
@@ -1582,6 +1605,11 @@ Item {
                                 MenuItem { text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
                                 MenuItem { text: qsTr("粘贴片段"); enabled: tl.hasCopiedClip; onTriggered: tl.pasteClipAtPlayhead() }
                                 MenuItem { text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
+                                MenuItem {
+                                    visible: ovLaneMa.menuClipKind === "video"
+                                    text: qsTr("在播放头处定格")
+                                    onTriggered: tl.freezeVideoOverlayAtPlayhead(ovLaneMa.menuClipId)
+                                }
                                 MenuSeparator { visible: ovLaneMa.menuClipKind === "sticker" || ovLaneMa.menuClipKind === "video" || ovLaneMa.menuClipKind === "animation" }
                                 MenuItem {
                                     visible: ovLaneMa.menuClipKind === "sticker" || ovLaneMa.menuClipKind === "video" || ovLaneMa.menuClipKind === "animation"

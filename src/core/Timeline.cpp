@@ -48,22 +48,28 @@ TimelineMap::TimelineMap(const QHash<QString, double> &sourceDurations,
         }
         require(std::isfinite(segSourceDuration) && segSourceDuration > 0,
                 "invalidFullSourceDuration");
-        require(segment.sourceStart < segSourceDuration &&
-                    segment.sourceStart + segment.sourceDuration <= segSourceDuration + epsilon,
-                "segmentOutsideSource");
+        if (segment.isFreezeFrame) {
+            require(segment.sourceStart <= segSourceDuration + epsilon, "segmentOutsideSource");
+        } else {
+            require(segment.sourceStart < segSourceDuration &&
+                        segment.sourceStart + segment.sourceDuration <= segSourceDuration + epsilon,
+                    "segmentOutsideSource");
+        }
         ResolvedSegment resolved;
         static_cast<Segment &>(resolved) = segment;
-        resolved.sourceDuration =
-            std::min(segment.sourceDuration, segSourceDuration - segment.sourceStart);
+        if (!segment.isFreezeFrame) {
+            resolved.sourceDuration =
+                std::min(segment.sourceDuration, segSourceDuration - segment.sourceStart);
+        }
         resolved.outputStart = outputStart;
         outputStart += resolved.outputDuration();
         require(std::isfinite(outputStart), "outputDurationOverflow");
         m_segments.push_back(resolved);
     }
-    // Check non-overlapping source spans per recording source (external media can be reused).
+    // Check non-overlapping source spans per recording source (external media and freeze frames can reuse source frames).
     QHash<QString, QVector<ResolvedSegment>> bySourceMap;
     for (const auto &s : m_segments) {
-        if (!s.isExternalMedia())
+        if (!s.isExternalMedia() && !s.isFreezeFrame)
             bySourceMap[s.resolvedSourceId()].push_back(s);
     }
     for (auto it = bySourceMap.begin(); it != bySourceMap.end(); ++it) {
@@ -89,8 +95,11 @@ std::optional<ResolvedSegment> TimelineMap::segmentAt(double time) const {
 }
 std::optional<double> TimelineMap::sourceTime(double t) const {
     const auto s = segmentAt(t);
-    return s ? std::optional{s->sourceStart + (t - s->outputStart) * s->playbackRate}
-             : std::nullopt;
+    if (!s)
+        return std::nullopt;
+    if (s->isFreezeFrame)
+        return s->sourceStart;
+    return s->sourceStart + (t - s->outputStart) * s->playbackRate;
 }
 std::optional<double> TimelineMap::outputTime(double t) const {
     if (!std::isfinite(t))
@@ -109,11 +118,28 @@ QVector<PointerGroup> TimelineMap::mapPointerEvents(QVector<PointerEvent> events
                      [](const auto &a, const auto &b) { return a.time < b.time; });
     QVector<PointerGroup> groups;
     for (const auto &s : m_segments) {
+        PointerGroup group{s.id, s.outputStart, s.outputDuration(), {}};
+        if (s.isFreezeFrame) {
+            auto upper = std::upper_bound(events.begin(), events.end(), s.sourceStart,
+                                          [](double t, const auto &e) { return t < e.time; });
+            if (upper != events.begin()) {
+                auto seed = *(upper - 1);
+                seed.time = s.outputStart;
+                seed.kind = "move";
+                group.events.push_back(seed);
+            } else if (!events.isEmpty()) {
+                auto seed = events.front();
+                seed.time = s.outputStart;
+                seed.kind = "move";
+                group.events.push_back(seed);
+            }
+            groups.push_back(group);
+            continue;
+        }
         auto lower = std::lower_bound(events.begin(), events.end(), s.sourceStart,
                                       [](const auto &e, double t) { return e.time < t; });
         auto upper = std::lower_bound(events.begin(), events.end(), s.sourceEnd(),
                                       [](const auto &e, double t) { return e.time < t; });
-        PointerGroup group{s.id, s.outputStart, s.outputDuration(), {}};
         if ((lower == upper || std::abs(lower->time - s.sourceStart) >= 0.000001) &&
             lower != events.begin()) {
             auto seed = *(lower - 1);

@@ -232,6 +232,7 @@ class EditorInspectorController : public QObject {
 
     // Zoom & Screen 3D inspector
     Q_INVOKABLE void setZoomOrigin(const QString &origin);
+    Q_INVOKABLE void setZoomPaceMode(const QString &mode);
     Q_INVOKABLE void setZoomNumber(const QString &field, double value, bool live,
                                    const QString &actionName);
     Q_INVOKABLE void setZoomFocus(double x, double y, bool live);
@@ -243,6 +244,9 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE void setFocusEffectCenter(double x, double y, bool live);
     Q_INVOKABLE void setFocusEffectNumber(const QString &field, double value, bool live);
     Q_INVOKABLE void addScreenMotionAtPlayhead();
+    Q_INVOKABLE void setScreenMotionOrigin(const QString &origin);
+    Q_INVOKABLE void setScreenMotionDynamicTilt(bool enabled);
+    Q_INVOKABLE void setScreenMotionPaceMode(const QString &mode);
     Q_INVOKABLE void setScreenMotionPosition(double x, double y, bool live);
     Q_INVOKABLE void setScreenMotionTilt(double rotX, double rotY, bool live);
     Q_INVOKABLE void setScreenMotionNumber(const QString &field, double value, bool live,

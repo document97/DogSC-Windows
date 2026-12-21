@@ -885,6 +885,7 @@ QVariantList EditorTimelineController::primarySegments() const {
             {QStringLiteral("selected"), isSelected},
             {QStringLiteral("multiSelected"), isMulti},
             {QStringLiteral("muted"), muted},
+            {QStringLiteral("isFreezeFrame"), seg.isFreezeFrame},
         });
     }
     return result;
@@ -1027,8 +1028,9 @@ QVariantList EditorTimelineController::overlayClips() const {
         const QString speedTag = std::abs(v.playbackRate - 1.0) > 0.01
                                      ? QStringLiteral(" · %1×").arg(compactNumber(v.playbackRate, 1))
                                      : QString{};
+        const QString baseName = v.name.isEmpty() ? QStringLiteral("画中画视频") : v.name;
         const QString title =
-            (v.name.isEmpty() ? QStringLiteral("画中画视频") : v.name) + speedTag;
+            v.isFreezeFrame ? QStringLiteral("定格 · %1").arg(baseName) : (baseName + speedTag);
         result.push_back(QVariantMap{
             {QStringLiteral("id"), v.id},
             {QStringLiteral("kind"), QStringLiteral("video")},
@@ -1041,6 +1043,7 @@ QVariantList EditorTimelineController::overlayClips() const {
             {QStringLiteral("playbackRate"), v.playbackRate},
             {QStringLiteral("cornerRadius"), v.cornerRadius},
             {QStringLiteral("volume"), v.volume},
+            {QStringLiteral("isFreezeFrame"), v.isFreezeFrame},
             {QStringLiteral("label"), title},
         });
     }
@@ -1766,6 +1769,86 @@ void EditorTimelineController::splitPrimaryAt(double outputTime) {
                                               fullSourceDuration());
         m_store->replaceTimeline(next, QStringLiteral("分割主片段"));
         selectPrimarySegment(newRightId);
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+}
+
+bool EditorTimelineController::canFreeze() const {
+    if (!m_store || !m_playback)
+        return false;
+    const double t = m_playback->outputTime();
+    const auto sel = m_store->selection();
+    if (sel && sel->kind == EditorSelection::Kind::videoClip) {
+        for (const auto &v : m_store->previewProject().timeline.videoClips) {
+            if (v.id == sel->id)
+                return t >= v.timing.startTime - 0.002 && t <= v.timing.endTime() + 0.002;
+        }
+    }
+    if (const auto map = currentTimelineMap()) {
+        if (map->segmentAt(t).has_value())
+            return true;
+        if (!map->segments().isEmpty() && std::abs(t - map->duration()) <= 0.002)
+            return true;
+    }
+    return false;
+}
+
+void EditorTimelineController::freezeAtPlayhead(double durationSeconds) {
+    if (!m_store || !m_playback)
+        return;
+    const double t = m_playback->outputTime();
+    const auto sel = m_store->selection();
+    if (sel && sel->kind == EditorSelection::Kind::videoClip) {
+        freezeVideoOverlayAtPlayhead(sel->id, durationSeconds);
+        return;
+    }
+    if (const auto map = currentTimelineMap()) {
+        if (const auto seg = map->segmentAt(t)) {
+            freezePrimarySegmentAtPlayhead(seg->id, durationSeconds);
+            return;
+        }
+        if (!map->segments().isEmpty() && std::abs(t - map->duration()) <= 0.002) {
+            freezePrimarySegmentAtPlayhead(map->segments().back().id, durationSeconds);
+            return;
+        }
+    }
+}
+
+void EditorTimelineController::freezePrimarySegmentAtPlayhead(const QString &segmentId,
+                                                              double durationSeconds) {
+    if (!m_store || !m_playback)
+        return;
+    const double t = m_playback->outputTime();
+    const double fullSrc = fullSourceDuration();
+    if (fullSrc <= 0.0)
+        return;
+    const double dur = std::clamp(std::isfinite(durationSeconds) ? durationSeconds : 2.0, 0.2, 30.0);
+    const QString freezeId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    const QString rightId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    try {
+        const auto updated = freezePrimarySegment(m_store->project().timeline, segmentId, t, dur,
+                                                  freezeId, rightId, fullSrc);
+        m_store->replaceTimeline(updated, QStringLiteral("插入定格帧"));
+        m_store->setSelection(EditorSelection{EditorSelection::Kind::primarySegment, freezeId});
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+}
+
+void EditorTimelineController::freezeVideoOverlayAtPlayhead(const QString &clipId,
+                                                            double durationSeconds) {
+    if (!m_store || !m_playback)
+        return;
+    const double t = m_playback->outputTime();
+    const double dur = std::clamp(std::isfinite(durationSeconds) ? durationSeconds : 2.0, 0.2, 30.0);
+    const QString freezeId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    const QString rightId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    try {
+        const auto updated = freezeVideoOverlay(m_store->project().timeline, clipId, t, dur,
+                                                freezeId, rightId);
+        m_store->replaceTimeline(updated, QStringLiteral("插入画中画定格帧"));
+        m_store->setSelection(EditorSelection{EditorSelection::Kind::videoClip, freezeId});
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
     }

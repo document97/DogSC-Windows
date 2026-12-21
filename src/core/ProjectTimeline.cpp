@@ -62,6 +62,7 @@ SourceSequence SourceSequence::decode(const QJsonObject &o) {
             seg.mediaName = string(s, "mediaName");
         if (present(s, "mediaFileDuration"))
             seg.mediaFileDuration = number(s, "mediaFileDuration", 0);
+        seg.isFreezeFrame = boolean(s, "isFreezeFrame", false);
         segments.push_back(std::move(seg));
     }
     return {segments};
@@ -84,6 +85,8 @@ QJsonObject SourceSequence::encode() const {
             if (s.mediaFileDuration > 0)
                 obj["mediaFileDuration"] = s.mediaFileDuration;
         }
+        if (s.isFreezeFrame)
+            obj["isFreezeFrame"] = true;
         values.append(obj);
     }
     return {{"kind", "edited"}, {"segments", values}};
@@ -249,7 +252,50 @@ ScreenMotionClip ScreenMotionClip::decode(const QJsonObject &o) {
     c.groupID = optionalUUID(o, "groupID");
     if (present(o, "focusEffect"))
         c.focusEffect = FocusEffect::decode(object(o, "focusEffect"));
+    c.origin = enumeration(o, "origin", {"automatic", "manual"}, ZoomOrigin::manual);
+    c.dynamicTilt = boolean(o, "dynamicTilt", false);
+    const QString paceStr = string(o, "paceMode");
+    c.paceMode = (paceStr == QStringLiteral("缓缓推进") || paceStr == QLatin1String("slowPush"))
+                     ? MotionPaceMode::slowPush
+                     : MotionPaceMode::hold;
     return c;
+}
+ZoomClip ScreenMotionClip::automaticFocusProxyClip() const {
+    ZoomClip proxy;
+    proxy.id = id;
+    proxy.startTime = timing.startTime;
+    proxy.endTime = timing.startTime + std::max(timing.duration, 0.01);
+    proxy.scale = std::max(target.scale, 1.35);
+    proxy.focus = target.position;
+    proxy.origin = ZoomOrigin::automatic;
+    proxy.paceMode = paceMode;
+    proxy.easing = timing.easing;
+    proxy.customCurve = timing.customCurve;
+    proxy.enterDuration = paceMode == MotionPaceMode::slowPush ? timing.duration : timing.leadInDuration;
+    proxy.exitDuration = timing.returnDuration;
+    proxy.enterProgressOffset = timing.leadInProgressOffset;
+    proxy.exitProgressOffset = timing.returnProgressOffset;
+    return proxy;
+}
+std::pair<double, double> ScreenMotionClip::dynamicTiltDelta(CompositionPoint focus) {
+    const double cx = std::clamp(std::isfinite(focus.x) ? focus.x : 0.5, 0.0, 1.0);
+    const double cy = std::clamp(std::isfinite(focus.y) ? focus.y : 0.5, 0.0, 1.0);
+    return {(cy - 0.5) * 12.0, -(cx - 0.5) * 16.0};
+}
+ScreenMotionState ScreenMotionClip::resolvedTarget(std::optional<CompositionPoint> automaticFocus) const {
+    if (origin != ZoomOrigin::automatic)
+        return target;
+    const auto f = automaticFocus.value_or(target.position);
+    const CompositionPoint clamped{std::clamp(std::isfinite(f.x) ? f.x : 0.5, 0.0, 1.0),
+                                   std::clamp(std::isfinite(f.y) ? f.y : 0.5, 0.0, 1.0)};
+    ScreenMotionState s = target;
+    s.position = clamped;
+    if (dynamicTilt) {
+        const auto [dx, dy] = dynamicTiltDelta(clamped);
+        s.rotationX = std::clamp(s.rotationX + dx, -35.0, 35.0);
+        s.rotationY = std::clamp(s.rotationY + dy, -45.0, 45.0);
+    }
+    return s;
 }
 QJsonObject ScreenMotionClip::encode() const {
     QJsonObject o{{"id", id}, {"timing", timing.encode()}, {"target", target.encode()}};
@@ -257,6 +303,12 @@ QJsonObject ScreenMotionClip::encode() const {
         o["groupID"] = *groupID;
     if (focusEffect)
         o["focusEffect"] = focusEffect->encode();
+    if (origin == ZoomOrigin::automatic)
+        o["origin"] = QStringLiteral("automatic");
+    if (dynamicTilt)
+        o["dynamicTilt"] = true;
+    if (paceMode == MotionPaceMode::slowPush)
+        o["paceMode"] = QStringLiteral("缓缓推进");
     return o;
 }
 CameraLayoutMode CameraLayoutMode::decode(const QJsonObject &o) {
@@ -491,6 +543,7 @@ VideoClip VideoClip::decode(const QJsonObject &o) {
     c.name = string(o, "name");
     if (present(o, "videoAudio"))
         c.videoAudio = VideoAudioAttachment::decode(object(o, "videoAudio"));
+    c.isFreezeFrame = boolean(o, "isFreezeFrame", false);
     return c;
 }
 QJsonObject VideoClip::encode() const {
@@ -512,6 +565,8 @@ QJsonObject VideoClip::encode() const {
         o["name"] = name;
     if (videoAudio)
         o["videoAudio"] = videoAudio->encode();
+    if (isFreezeFrame)
+        o["isFreezeFrame"] = true;
     return o;
 }
 ProjectMediaAsset ProjectMediaAsset::decode(const QJsonObject &o) {

@@ -99,6 +99,12 @@ struct ScreenMotionClip {
     ScreenMotionState target;
     std::optional<QString> groupID;
     std::optional<FocusEffect> focusEffect;
+    ZoomOrigin origin = ZoomOrigin::manual;
+    bool dynamicTilt = false;
+    MotionPaceMode paceMode = MotionPaceMode::hold;
+    ZoomClip automaticFocusProxyClip() const;
+    static std::pair<double, double> dynamicTiltDelta(CompositionPoint focus);
+    ScreenMotionState resolvedTarget(std::optional<CompositionPoint> automaticFocus) const;
     static ScreenMotionClip decode(const QJsonObject &);
     QJsonObject encode() const;
 };
@@ -229,6 +235,7 @@ struct VideoClip {
     qint64 layerIndex = 0;
     QString name;
     std::optional<VideoAudioAttachment> videoAudio;
+    bool isFreezeFrame = false;
     static VideoClip decode(const QJsonObject &);
     QJsonObject encode() const;
 };

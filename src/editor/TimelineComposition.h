@@ -36,6 +36,7 @@ struct TimelineCompositionSegment {
     double sourceStart = 0, sourceDuration = 0; // the media file's own clock
     double sourceTimeScale = 1;
     QString sourcePathOverride; // empty = track's default source file
+    bool isFreezeFrame = false;
     bool operator==(const TimelineCompositionSegment &) const = default;
 };
 class TimelineCompositionTrack {

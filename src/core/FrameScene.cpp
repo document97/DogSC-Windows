@@ -122,6 +122,25 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                 inheritedFocus = r.pointerTrack ? r.pointerTrack->automaticCameraFocus(
                                                       previous->endTime, *previous, p.motion)
                                                 : previous->focus;
+    std::optional<CompositionPoint> screenAutomaticFocus, screenInheritedFocus;
+    if (const auto activeScreen = screenTrack->activeClip(time)) {
+        if (activeScreen->origin == ZoomOrigin::automatic) {
+            const auto proxy = activeScreen->automaticFocusProxyClip();
+            screenAutomaticFocus =
+                r.pointerTrack ? r.pointerTrack->automaticCameraFocus(time, proxy, p.motion)
+                               : activeScreen->target.position;
+        }
+        if (const auto prevScreen = screenTrack->adjacentPrevious(*activeScreen)) {
+            if (prevScreen->origin == ZoomOrigin::automatic) {
+                const auto prevProxy = prevScreen->automaticFocusProxyClip();
+                screenInheritedFocus =
+                    r.pointerTrack
+                        ? r.pointerTrack->automaticCameraFocus(prevScreen->timing.endTime(),
+                                                               prevProxy, p.motion)
+                        : prevScreen->target.position;
+            }
+        }
+    }
     std::optional<double> cameraAspect;
     if (r.cameraSourceSize)
         cameraAspect = std::max(r.cameraSourceSize->width(), 1.0) /
@@ -129,7 +148,8 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
     const double styleScale = canonicalStyleScale(width, height);
     const auto geometry = evaluateComposition(
         p, time, width, height, r.sourceAspectRatio, cameraAspect, styleScale, automaticFocus,
-        inheritedFocus, reanchor, &zoom, screenTrack, r.cameraMotionTrack);
+        inheritedFocus, reanchor, &zoom, screenTrack, r.cameraMotionTrack, screenAutomaticFocus,
+        screenInheritedFocus);
     const bool hasSticker = std::any_of(
         p.timeline.stickerClips.cbegin(), p.timeline.stickerClips.cend(),
         [](const auto &c) { return c.timing.startTime <= .0001 && c.timing.endTime() > .0001; });
@@ -253,7 +273,9 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
         if (!vc.timing.contains(time))
             continue;
         const double elapsed = std::max(time - vc.timing.startTime, 0.0);
-        const double srcTime = std::max(vc.sourceStart + elapsed * vc.playbackRate, 0.0);
+        const double srcTime = vc.isFreezeFrame
+                                   ? std::max(vc.sourceStart, 0.0)
+                                   : std::max(vc.sourceStart + elapsed * vc.playbackRate, 0.0);
         videoOverlays.push_back({vc.id,
                                  vc.sourcePath,
                                  srcTime,

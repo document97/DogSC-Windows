@@ -171,6 +171,15 @@ Column {
                 onSelected: id => insp.setZoomOrigin(id)
             }
 
+            EditorSegmentedControl {
+                currentId: insp.zoom.paceMode || "hold"
+                options: [
+                    { id: "hold", title: qsTr("定格聚焦") },
+                    { id: "slowPush", title: qsTr("缓缓推进") }
+                ]
+                onSelected: id => insp.setZoomPaceMode(id)
+            }
+
             EditorSectionCard {
                 title: qsTr("缩放焦点")
                 EditorPositionPad {
@@ -446,8 +455,32 @@ Column {
             width: parent.width
             spacing: 12
 
+            EditorSegmentedControl {
+                currentId: insp.screenMotion.origin || "manual"
+                options: [
+                    { id: "automatic", title: qsTr("自动跟随") },
+                    { id: "manual", title: qsTr("手动定位") }
+                ]
+                onSelected: id => insp.setScreenMotionOrigin(id)
+            }
+
+            EditorSegmentedControl {
+                currentId: insp.screenMotion.paceMode || "hold"
+                options: [
+                    { id: "hold", title: qsTr("定格姿态") },
+                    { id: "slowPush", title: qsTr("缓缓推进") }
+                ]
+                onSelected: id => insp.setScreenMotionPaceMode(id)
+            }
+
             EditorSectionCard {
                 title: qsTr("构图")
+                EditorToggleSwitch {
+                    visible: insp.screenMotion.origin === "automatic"
+                    title: qsTr("动态视差倾斜")
+                    checked: !!insp.screenMotion.dynamicTilt
+                    onToggled: v => insp.setScreenMotionDynamicTilt(v)
+                }
                 EditorPositionPad {
                     title: qsTr("缩放锚点")
                     valueX: insp.screenMotion.x !== undefined ? insp.screenMotion.x : 0.5

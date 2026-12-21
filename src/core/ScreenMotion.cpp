@@ -83,20 +83,24 @@ ScreenMotionSample interpolate(const ScreenMotionState &from, const ScreenMotion
         anchor = {mix(inheritedAnchor->x, anchor.x, t), mix(inheritedAnchor->y, anchor.y, t)};
     return {state, offset, anchor};
 }
-ScreenMotionSample entering(const ScreenMotionClip &c, const ScreenMotionState &inherited,
-                            Framing inheritedFraming, double time, const MotionStyle &motion,
+ScreenMotionSample entering(const ScreenMotionClip &c, const ScreenMotionState &clipTarget,
+                            const ScreenMotionState &inherited, Framing inheritedFraming,
+                            double time, const MotionStyle &motion,
                             std::optional<ScreenAnchorViewport> v) {
     const auto &t = c.timing;
-    const double lead = std::min(t.leadInDuration, t.duration);
+    const bool isSlowPush = c.paceMode == MotionPaceMode::slowPush;
+    const double lead = isSlowPush ? t.duration : std::min(t.leadInDuration, t.duration);
     if (lead <= .0001)
-        return layout(c.target, v, Framing::focus);
-    const double local = std::min((time - t.startTime) / lead, 1.0);
+        return layout(clipTarget, v, Framing::focus);
+    const double local = std::clamp((time - t.startTime) / lead, 0.0, 1.0);
     const double linear = t.leadInProgressOffset + (1 - t.leadInProgressOffset) * local;
-    const double progress = zoomEasedProgress(linear, t.easing, t.customCurve, motion);
-    return interpolate(inherited, c.target, progress, v, inheritedFraming, Framing::focus,
+    const double progress = isSlowPush
+                                ? ZoomBezierCurve(.28, .08, .72, .92).value(linear)
+                                : zoomEasedProgress(linear, t.easing, t.customCurve, motion);
+    return interpolate(inherited, clipTarget, progress, v, inheritedFraming, Framing::focus,
                        inheritedFraming == Framing::focus ? std::optional{inherited.position}
                                                           : std::nullopt,
-                       c.target.position);
+                       clipTarget.position);
 }
 } // namespace
 ScreenMotionTrack::ScreenMotionTrack(QVector<ScreenMotionClip> clips) : m_clips(std::move(clips)) {
@@ -137,28 +141,45 @@ std::optional<ScreenMotionClip> ScreenMotionTrack::activeClip(double time) const
     return c.timing.returnDuration > 0 && time >= c.timing.effectEndTime() ? std::nullopt
                                                                            : std::optional{c};
 }
+std::optional<ScreenMotionClip>
+ScreenMotionTrack::adjacentPrevious(const ScreenMotionClip &clip) const {
+    for (qsizetype i = 1; i < m_clips.size(); ++i) {
+        if (m_clips[i].id == clip.id) {
+            const auto &prev = m_clips[i - 1];
+            return std::abs(prev.timing.endTime() - clip.timing.startTime) <= zoomAdjacencyTolerance
+                       ? std::optional{prev}
+                       : std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
 std::optional<ScreenMotionSample>
 ScreenMotionTrack::returnFalloff(qsizetype i, const ScreenMotionState &base, double time,
                                  const MotionStyle &motion,
-                                 std::optional<ScreenAnchorViewport> v) const {
+                                 std::optional<ScreenAnchorViewport> v,
+                                 std::optional<CompositionPoint> automaticFocus) const {
     const auto &c = m_clips[i];
     const auto &t = c.timing;
     if (t.returnDuration <= .0001 || touchesNext(i) || !(time <= t.effectEndTime()))
         return std::nullopt;
+    const auto clipTarget = c.resolvedTarget(automaticFocus);
     const double local = std::clamp((time - t.endTime()) / t.returnDuration, 0.0, 1.0);
     const double linear = t.returnProgressOffset + (1 - t.returnProgressOffset) * local;
-    return interpolate(c.target, base, zoomEasedProgress(linear, t.easing, t.customCurve, motion),
-                       v, Framing::focus, Framing::placement, std::nullopt, c.target.position);
+    return interpolate(clipTarget, base, zoomEasedProgress(linear, t.easing, t.customCurve, motion),
+                       v, Framing::focus, Framing::placement, std::nullopt, clipTarget.position);
 }
-ScreenMotionSample ScreenMotionTrack::sampleLayout(double time, const ScreenMotionState &base,
-                                                   const MotionStyle &motion,
-                                                   std::optional<ScreenAnchorViewport> v) const {
+ScreenMotionSample
+ScreenMotionTrack::sampleLayout(double time, const ScreenMotionState &base,
+                                const MotionStyle &motion, std::optional<ScreenAnchorViewport> v,
+                                std::optional<CompositionPoint> automaticFocus,
+                                std::optional<CompositionPoint> inheritedAutomaticFocus) const {
     if (!m_indexed || !std::isfinite(time))
-        return scanningSample(time, base, motion, v);
+        return scanningSample(time, base, motion, v, automaticFocus, inheritedAutomaticFocus);
     const auto i = lastStarted(time);
     if (!i)
         return layout(base, v, Framing::placement);
     const auto &c = m_clips[*i];
+    const auto clipTarget = c.resolvedTarget(automaticFocus);
     if (time < c.timing.endTime()) {
         auto inherited = base;
         auto framing = Framing::placement;
@@ -167,22 +188,24 @@ ScreenMotionSample ScreenMotionTrack::sampleLayout(double time, const ScreenMoti
             const bool touches =
                 std::abs(p.timing.endTime() - c.timing.startTime) <= zoomAdjacencyTolerance;
             if (touches || p.timing.returnDuration <= .0001) {
-                inherited = p.target;
+                inherited = p.resolvedTarget(touches ? inheritedAutomaticFocus : std::nullopt);
                 framing = Framing::focus;
             }
         }
-        return entering(c, inherited, framing, time, motion, v);
+        return entering(c, clipTarget, inherited, framing, time, motion, v);
     }
     if (touchesNext(*i))
-        return layout(c.target, v, Framing::focus);
-    if (auto falling = returnFalloff(*i, base, time, motion, v))
+        return layout(clipTarget, v, Framing::focus);
+    if (auto falling = returnFalloff(*i, base, time, motion, v, automaticFocus))
         return *falling;
     return c.timing.returnDuration > .0001 ? layout(base, v, Framing::placement)
-                                           : layout(c.target, v, Framing::focus);
+                                           : layout(clipTarget, v, Framing::focus);
 }
-ScreenMotionSample ScreenMotionTrack::scanningSample(double time, const ScreenMotionState &base,
-                                                     const MotionStyle &motion,
-                                                     std::optional<ScreenAnchorViewport> v) const {
+ScreenMotionSample
+ScreenMotionTrack::scanningSample(double time, const ScreenMotionState &base,
+                                  const MotionStyle &motion, std::optional<ScreenAnchorViewport> v,
+                                  std::optional<CompositionPoint> automaticFocus,
+                                  std::optional<CompositionPoint> inheritedAutomaticFocus) const {
     auto inherited = base;
     auto framing = Framing::placement;
     std::optional<qsizetype> previous;
@@ -190,25 +213,26 @@ ScreenMotionSample ScreenMotionTrack::scanningSample(double time, const ScreenMo
         const auto &c = m_clips[i];
         if (!valid(c.timing))
             continue;
+        const auto clipTarget = c.resolvedTarget(automaticFocus);
         if (time < c.timing.startTime) {
             if (previous)
-                if (auto falling = returnFalloff(*previous, base, time, motion, v))
+                if (auto falling = returnFalloff(*previous, base, time, motion, v, automaticFocus))
                     return *falling;
             return layout(inherited, v, framing);
         }
         if (time < c.timing.endTime())
-            return entering(c, inherited, framing, time, motion, v);
+            return entering(c, clipTarget, inherited, framing, time, motion, v);
         if (!touchesNext(i) && c.timing.returnDuration > .0001) {
             inherited = base;
             framing = Framing::placement;
         } else {
-            inherited = c.target;
+            inherited = c.resolvedTarget(inheritedAutomaticFocus);
             framing = Framing::focus;
         }
         previous = i;
     }
     if (previous) {
-        if (auto falling = returnFalloff(*previous, base, time, motion, v))
+        if (auto falling = returnFalloff(*previous, base, time, motion, v, automaticFocus))
             return *falling;
         if (m_clips[*previous].timing.returnDuration > .0001)
             return layout(base, v, Framing::placement);
@@ -220,6 +244,9 @@ ScreenMotionCreationStyle ScreenMotionCreationStyle::fromClip(const ScreenMotion
     ScreenMotionCreationStyle s;
     s.target = clip.target;
     s.focusEffect = clip.focusEffect;
+    s.origin = clip.origin;
+    s.dynamicTilt = clip.dynamicTilt;
+    s.paceMode = clip.paceMode;
     s.easing = clip.timing.easing;
     s.customCurve = clip.timing.customCurve;
     s.leadInDuration = clip.timing.requestedLeadInDuration();
@@ -255,6 +282,9 @@ ScreenMotionClip ScreenMotionCreationStyle::makeClip(TransitionTiming timing) co
     clip.timing = timing;
     clip.target = target;
     clip.focusEffect = focusEffect;
+    clip.origin = origin;
+    clip.dynamicTilt = dynamicTilt;
+    clip.paceMode = paceMode;
     return clip;
 }
 
@@ -268,6 +298,13 @@ ScreenMotionCreationStyle::decode(const QJsonObject &o) {
         s.target = ScreenMotionState::decode(json::requiredObject(o, "target"));
         if (json::present(o, "focusEffect"))
             s.focusEffect = FocusEffect::decode(json::requiredObject(o, "focusEffect"));
+        s.origin = json::enumeration<ZoomOrigin>(o, "origin", {"automatic", "manual"},
+                                                 ZoomOrigin::manual);
+        s.dynamicTilt = json::boolean(o, "dynamicTilt", false);
+        const QString paceStr = json::string(o, "paceMode");
+        s.paceMode = (paceStr == QStringLiteral("缓缓推进") || paceStr == QLatin1String("slowPush"))
+                         ? MotionPaceMode::slowPush
+                         : MotionPaceMode::hold;
         s.easing = json::enumeration<ZoomEasingPreset>(o, "easing", kEasings,
                                                        ZoomEasingPreset::cubic);
         if (json::present(o, "customCurve")) {
@@ -299,6 +336,12 @@ QJsonObject ScreenMotionCreationStyle::encode() const {
     };
     if (focusEffect)
         o.insert("focusEffect", focusEffect->encode());
+    if (origin == ZoomOrigin::automatic)
+        o.insert("origin", QStringLiteral("automatic"));
+    if (dynamicTilt)
+        o.insert("dynamicTilt", true);
+    if (paceMode == MotionPaceMode::slowPush)
+        o.insert("paceMode", QStringLiteral("缓缓推进"));
     return o;
 }
 } // namespace dogsc

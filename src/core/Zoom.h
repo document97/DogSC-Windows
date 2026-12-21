@@ -27,12 +27,14 @@ struct FocusEffect {
     QJsonObject encode() const;
 };
 enum class ZoomOrigin { automatic, manual };
+enum class MotionPaceMode { hold, slowPush };
 struct ZoomClip {
     bool operator==(const ZoomClip &) const = default;
     QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
     double startTime = 0, endTime = 0, scale = 1.6;
     CompositionPoint focus{.5, .5};
     ZoomOrigin origin = ZoomOrigin::manual;
+    MotionPaceMode paceMode = MotionPaceMode::hold;
     ZoomEasingPreset easing = ZoomEasingPreset::cubic;
     ZoomBezierCurve customCurve{.65, 0, .35, 1};
     double enterDuration = .7, exitDuration = .7, enterProgressOffset = 0, exitProgressOffset = 0;

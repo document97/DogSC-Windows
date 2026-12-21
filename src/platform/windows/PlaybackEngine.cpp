@@ -472,6 +472,14 @@ class VideoStream {
             }
             switchReaderForSegment(m_segment);
             const auto &segment = segments[m_segment];
+            // Freeze-frame segment: emit the exact frozen source frame once and hold until the next segment.
+            if (segment.isFreezeFrame || segment.sourceTimeScale <= 1e-6) {
+                if (const auto frame = decodeAt(segment.sourceStart, 0))
+                    push(*frame, segment.outputStart);
+                if (++m_segment >= segments.size())
+                    m_exhausted = true;
+                return;
+            }
             // For high-FPS recordings (90/120/165 fps) played in 60 Hz preview, skip
             // GPU->CPU pixel readback for intermediate frames already behind the clock.
             for (int skipped = 0; skipped < 8; ++skipped) {
@@ -512,6 +520,13 @@ class VideoStream {
                 const QString prevPath = m_activePath;
                 switchReaderForSegment(m_segment);
                 const auto &following = segments[m_segment];
+                if (following.isFreezeFrame || following.sourceTimeScale <= 1e-6) {
+                    if (const auto frame = decodeAt(following.sourceStart, 0))
+                        push(*frame, following.outputStart);
+                    if (++m_segment >= segments.size())
+                        m_exhausted = true;
+                    return;
+                }
                 // Same-source contiguous split: reuse the already-decoded frame directly
                 // instead of triggering a backward MF keyframe seek at the cut seam.
                 if (m_activePath == prevPath && fileTime >= following.sourceStart - 1e-4 &&

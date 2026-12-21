@@ -101,12 +101,12 @@ void validateTimeline(const ProjectTimeline &t, std::optional<double> fullSource
                         std::isfinite(s.sourceStart + s.sourceDuration),
                     "主录屏片段必须有效、不重复使用源素材且至少保留一段。");
         }
-        // Validate every pair within the same recording source (external media can repeat).
+        // Validate every pair within the same recording source (external media and freeze frames can repeat).
         for (qsizetype i = 0; i < segments.size(); ++i) {
-            if (segments[i].isExternalMedia())
+            if (segments[i].isExternalMedia() || segments[i].isFreezeFrame)
                 continue;
             for (qsizetype j = 0; j < i; ++j) {
-                if (segments[j].isExternalMedia())
+                if (segments[j].isExternalMedia() || segments[j].isFreezeFrame)
                     continue;
                 const auto &a = segments[i], &b = segments[j];
                 if (a.resolvedSourceId() != b.resolvedSourceId())

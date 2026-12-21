@@ -56,6 +56,8 @@ class EditorCanvasInteractionController : public QObject {
     Q_PROPERTY(QVariantList videoOverlayTargets READ videoOverlayTargets NOTIFY overlayChanged)
     Q_PROPERTY(QVariantList animationTargets READ animationTargets NOTIFY overlayChanged)
     Q_PROPERTY(QVariantMap linearFocusTarget READ linearFocusTarget NOTIFY overlayChanged)
+    Q_PROPERTY(QVariantMap focusPuckTarget READ focusPuckTarget NOTIFY overlayChanged)
+    Q_PROPERTY(bool cameraFramingMode READ cameraFramingMode NOTIFY cameraFramingModeChanged)
     Q_PROPERTY(QVariantMap dragReadout READ dragReadout NOTIFY overlayChanged)
     Q_PROPERTY(QVariantMap selectedQuickBar READ selectedQuickBar NOTIFY overlayChanged)
     Q_PROPERTY(double snapGuideX READ snapGuideX NOTIFY snapChanged)
@@ -92,6 +94,12 @@ class EditorCanvasInteractionController : public QObject {
     }
     QVariantMap linearFocusTarget() const {
         return m_linearFocusTarget;
+    }
+    QVariantMap focusPuckTarget() const {
+        return m_focusPuckTarget;
+    }
+    bool cameraFramingMode() const {
+        return m_cameraFramingMode;
     }
     QVariantMap dragReadout() const {
         return m_dragReadout;
@@ -170,8 +178,22 @@ class EditorCanvasInteractionController : public QObject {
     Q_INVOKABLE void updateLinearFocusDrag(double currentX, double currentY);
     Q_INVOKABLE void endLinearFocusDrag(bool commit);
 
+    // 3D screen anchor & Zoom focus puck direct canvas drag
+    Q_INVOKABLE void beginFocusPuckDrag();
+    Q_INVOKABLE void updateFocusPuckDrag(double dx, double dy);
+    Q_INVOKABLE void endFocusPuckDrag(bool commit);
+
+    // Camera mask live framing (double-click camera to pan/wheel-zoom inside mask)
+    Q_INVOKABLE void enterCameraFramingMode();
+    Q_INVOKABLE void exitCameraFramingMode();
+    Q_INVOKABLE void beginCameraFramingPan();
+    Q_INVOKABLE void updateCameraFramingPan(double dx, double dy);
+    Q_INVOKABLE void endCameraFramingPan(bool commit);
+    Q_INVOKABLE void adjustCameraFramingScale(double wheelDeltaSteps);
+
   signals:
     void overlayChanged();
+    void cameraFramingModeChanged();
     void snapChanged();
     void errorOccurred(const QString &message);
 
@@ -197,6 +219,8 @@ class EditorCanvasInteractionController : public QObject {
     QVariantList m_videoOverlayTargets;
     QVariantList m_animationTargets;
     QVariantMap m_linearFocusTarget;
+    QVariantMap m_focusPuckTarget;
+    bool m_cameraFramingMode = false;
     QVariantMap m_dragReadout;
     QVariantMap m_quickBar;
 
@@ -205,6 +229,8 @@ class EditorCanvasInteractionController : public QObject {
         screenMove,
         cameraMove,
         cameraResize,
+        cameraFramingPan,
+        focusPuckMove,
         mosaicMove,
         mosaicResize,
         stickerMove,
@@ -218,6 +244,7 @@ class EditorCanvasInteractionController : public QObject {
         animationRotate
     };
     ActiveDragKind m_activeDragKind = ActiveDragKind::none;
+    QString m_focusPuckKind;
 
     std::optional<double> m_snapGuideX;
     std::optional<double> m_snapGuideY;

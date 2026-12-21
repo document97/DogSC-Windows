@@ -43,4 +43,13 @@ ProjectTimeline replacingCameraMotion(const ProjectTimeline &, const QString &id
                                       const CameraMotionClip &);
 ProjectTimeline appendPrimarySegment(const ProjectTimeline &, const Segment &newSegment,
                                      double fullSourceDuration);
+ProjectTimeline freezePrimarySegment(const ProjectTimeline &, const QString &segmentId,
+                                     double outputTime, double freezeDuration,
+                                     const QString &freezeId, const QString &rightId,
+                                     double fullSourceDuration);
+ProjectTimeline freezeVideoOverlay(const ProjectTimeline &, const QString &clipId,
+                                   double outputTime, double freezeDuration,
+                                   const QString &freezeId, const QString &rightId);
+ProjectTimeline resizeVideoOverlayFreeze(const ProjectTimeline &, const QString &clipId,
+                                         double newDuration);
 } // namespace dogsc

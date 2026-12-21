@@ -102,7 +102,9 @@ evaluateComposition(const RecorderProject &p, double time, double canvasWidth, d
                     std::optional<CompositionPoint> automaticFocus,
                     std::optional<CompositionPoint> inheritedFocus, bool reanchor,
                     const ZoomTrack *zoomTrack, const ScreenMotionTrack *screenTrack,
-                    const CameraMotionTrack *cameraTrack) {
+                    const CameraMotionTrack *cameraTrack,
+                    std::optional<CompositionPoint> screenAutomaticFocus,
+                    std::optional<CompositionPoint> screenInheritedFocus) {
     const double w = std::max(canvasWidth, 2.0), h = std::max(canvasHeight, 2.0),
                  scale = std::max(styleScale, .0001);
     const auto crop = p.canvas.crop.clamped();
@@ -130,10 +132,11 @@ evaluateComposition(const RecorderProject &p, double time, double canvasWidth, d
         localScreen = screenCache.value(p.timeline.screenMotionClips);
         screenTrack = &*localScreen;
     }
-    const auto motion =
-        screenTrack->sampleLayout(sampleTime, base, p.motion,
-                                  ScreenAnchorViewport{w, h, fitW, fitH, border, insets.top,
-                                                       insets.right, insets.bottom, insets.left});
+    const auto motion = screenTrack->sampleLayout(
+        sampleTime, base, p.motion,
+        ScreenAnchorViewport{w, h, fitW, fitH, border, insets.top, insets.right, insets.bottom,
+                             insets.left},
+        screenAutomaticFocus, screenInheritedFocus);
     const double manualScale = std::clamp(motion.state.scale, .2, 4.0),
                  px = std::isfinite(motion.state.position.x) ? motion.state.position.x : .5,
                  py = std::isfinite(motion.state.position.y) ? motion.state.position.y : .5,
