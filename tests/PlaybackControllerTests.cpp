@@ -430,6 +430,8 @@ class PlaybackControllerTests : public QObject {
         // Camera drift beyond 1.5 frames is repaired with a tolerant seek.
         rig.controller.seek(1, false);
         QVERIFY(rig.screen().land());
+        if (!rig.camera().pending.isEmpty())
+            QVERIFY(rig.camera().land());
         QTest::qWait(1);
         rig.screen().time = 1.0;
         rig.camera().time = 1.2;

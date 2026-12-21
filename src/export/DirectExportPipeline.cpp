@@ -13,10 +13,13 @@
 #include "storage/ProjectMediaExchange.h"
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
+#include <QPair>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <mutex>
@@ -851,6 +854,46 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         QHash<QString, GpuImage> stickers;
         for (auto it = job.stickerImages.cbegin(); it != job.stickerImages.cend(); ++it)
             stickers.insert(it.key(), gpu.upload(*it));
+
+        struct AnimatedStickerSequence {
+            struct Frame {
+                GpuImage image;
+                int cumulativeEndMs = 0;
+            };
+            QVector<Frame> frames;
+            int totalDurationMs = 0;
+        };
+        QHash<QString, AnimatedStickerSequence> animatedStickers;
+        QHash<QString, QString> stickerLoadErrors;
+        for (auto it = job.stickerPaths.cbegin(); it != job.stickerPaths.cend(); ++it) {
+            const QString &path = it.value();
+            QImageReader reader(path);
+            if (!reader.canRead()) {
+                if (!job.stickerImages.contains(it.key())) {
+                    const QString reason = reader.errorString().isEmpty()
+                                               ? QStringLiteral("贴纸文件缺失或无法读取")
+                                               : reader.errorString();
+                    stickerLoadErrors.insert(it.key(), reason);
+                }
+                continue;
+            }
+            if (reader.supportsAnimation() && reader.imageCount() > 1) {
+                AnimatedStickerSequence seq;
+                int cumulativeMs = 0;
+                QImage frameImg;
+                while (reader.read(&frameImg)) {
+                    if (frameImg.isNull())
+                        continue;
+                    const int delayMs = std::max(reader.nextImageDelay(), 20);
+                    cumulativeMs += delayMs;
+                    seq.frames.push_back({gpu.upload(frameImg), cumulativeMs});
+                }
+                seq.totalDurationMs = cumulativeMs;
+                if (!seq.frames.isEmpty())
+                    animatedStickers.insert(it.key(), std::move(seq));
+            }
+        }
+
         QString cursorAssetId;
         std::optional<GpuImage> cursorImage;
         struct PreparedBackground {
@@ -858,6 +901,18 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             GpuImage image;
         };
         std::optional<PreparedBackground> prepared;
+        struct StaticFrameKey {
+            qint64 screenKey = 0;
+            qint64 cameraKey = 0;
+            bool hasCamera = false;
+            qint64 wallpaperKey = 0;
+            bool hasWallpaper = false;
+            QVector<QPair<QString, int>> animatedStickerFrames;
+            FrameScene normalizedScene;
+            bool operator==(const StaticFrameKey &) const = default;
+        };
+        std::optional<StaticFrameKey> lastStaticKey;
+        std::vector<uchar> lastStaticNv12;
 
         for (;;) {
             DecodedFramePacket pkt;
@@ -882,42 +937,31 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             state.decodeCv.notify_one();
 
             checkStop();
-            gpu.beginFrame();
-            SharedFrameRenderResources resources;
-            // Zero-copy direct BGRA/RGBA upload (no CPU convertToFormat).
-            resources.screen = gpu.uploadFrame(pkt.screenImage);
-            if (pkt.cameraImage)
-                resources.camera = gpu.uploadFrame(*pkt.cameraImage);
-            if (job.wallpaperVideoPath) {
-                if (pkt.wallpaperFrame)
-                    resources.wallpaper = gpu.uploadFrame(*pkt.wallpaperFrame);
-            } else {
-                resources.wallpaper = wallpaperImage;
-            }
-            if (pkt.plan.scene.cursor) {
-                if (pkt.plan.scene.cursor->assetId != cursorAssetId) {
-                    cursorAssetId = pkt.plan.scene.cursor->assetId;
-                    const auto source = job.cursorSources.constFind(cursorAssetId);
-                    cursorImage = source != job.cursorSources.cend()
-                                      ? std::optional(gpu.upload(source->image))
-                                      : std::nullopt;
-                }
-                resources.cursor = cursorImage;
-            }
-            resources.stickers = stickers;
-            for (auto it = pkt.videoOverlays.cbegin(); it != pkt.videoOverlays.cend(); ++it)
-                resources.videoOverlays.insert(it.key(), gpu.uploadFrame(it.value()));
 
-            const auto &background = pkt.plan.scene.background;
-            if (background.source.kind != BackgroundSource::Kind::dynamicFlow &&
-                !background.source.isVideo()) {
-                if (!prepared || !(prepared->scene == background)) {
-                    const auto lowered = renderer.backgroundImage(
-                        background, SharedFrameRenderer::canvasPixels(pkt.plan.scene.canvasSize),
-                        resources.wallpaper ? &*resources.wallpaper : nullptr, pkt.plan.scene.time);
-                    prepared = PreparedBackground{background, gpu.persistentCopy(lowered)};
+            // Validate active stickers and resolve animated GIF frames before static reuse check.
+            QVector<QPair<QString, int>> activeAnimatedFrames;
+            for (const auto &st : pkt.plan.scene.stickers) {
+                const auto animIt = animatedStickers.constFind(st.relativePath);
+                if (animIt != animatedStickers.cend() && animIt->totalDurationMs > 0) {
+                    const int timeMs =
+                        int(std::llround(std::max(pkt.plan.scene.time, 0.0) * 1000.0)) %
+                        animIt->totalDurationMs;
+                    int frameIdx = int(animIt->frames.size()) - 1;
+                    for (int fi = 0; fi < animIt->frames.size(); ++fi) {
+                        if (timeMs < animIt->frames[fi].cumulativeEndMs) {
+                            frameIdx = fi;
+                            break;
+                        }
+                    }
+                    activeAnimatedFrames.push_back({st.relativePath, frameIdx});
+                } else if (!stickers.contains(st.relativePath)) {
+                    const QString path = job.stickerPaths.value(st.relativePath, st.relativePath);
+                    const QString reason = stickerLoadErrors.value(
+                        st.relativePath, QStringLiteral("贴纸文件缺失或无法读取"));
+                    throw ExportError(ExportError::Kind::unreadableAsset,
+                                      ExportAssetRole::sticker, ExportMediaKind::video,
+                                      path, reason);
                 }
-                resources.preparedBackground = prepared->image;
             }
 
             std::vector<uchar> nv12Buf;
@@ -931,12 +975,89 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             if (nv12Buf.size() != nv12Bytes)
                 nv12Buf.resize(nv12Bytes);
 
-            try {
-                const auto composed = renderer.composite(pkt.plan, resources);
-                gpu.readbackNv12(composed, encodedSize, nv12Buf.data());
-            } catch (const std::exception &error) {
-                throw ExportError::failed(
-                    QString("无法合成输出帧：%1").arg(QString::fromUtf8(error.what())));
+            const auto &background = pkt.plan.scene.background;
+            const bool isStaticReusable =
+                background.source.kind != BackgroundSource::Kind::dynamicFlow &&
+                !background.source.isVideo() && pkt.plan.scene.videoOverlays.isEmpty() &&
+                pkt.plan.scene.animations.isEmpty();
+            std::optional<StaticFrameKey> currentStaticKey;
+            if (isStaticReusable) {
+                StaticFrameKey key;
+                key.screenKey = pkt.screenImage.cacheKey();
+                key.hasCamera = pkt.cameraImage.has_value();
+                key.cameraKey = pkt.cameraImage ? pkt.cameraImage->cacheKey() : 0;
+                key.hasWallpaper = pkt.wallpaperFrame.has_value();
+                key.wallpaperKey = pkt.wallpaperFrame ? pkt.wallpaperFrame->cacheKey() : 0;
+                key.animatedStickerFrames = activeAnimatedFrames;
+                key.normalizedScene = pkt.plan.scene;
+                key.normalizedScene.time = 0.0;
+                currentStaticKey = std::move(key);
+            }
+
+            if (currentStaticKey && lastStaticKey && *currentStaticKey == *lastStaticKey &&
+                lastStaticNv12.size() == nv12Bytes) {
+                std::memcpy(nv12Buf.data(), lastStaticNv12.data(), nv12Bytes);
+            } else {
+                gpu.beginFrame();
+                SharedFrameRenderResources resources;
+                // Zero-copy direct BGRA/RGBA upload (no CPU convertToFormat).
+                resources.screen = gpu.uploadFrame(pkt.screenImage);
+                if (pkt.cameraImage)
+                    resources.camera = gpu.uploadFrame(*pkt.cameraImage);
+                if (job.wallpaperVideoPath) {
+                    if (pkt.wallpaperFrame)
+                        resources.wallpaper = gpu.uploadFrame(*pkt.wallpaperFrame);
+                } else {
+                    resources.wallpaper = wallpaperImage;
+                }
+                if (pkt.plan.scene.cursor) {
+                    if (pkt.plan.scene.cursor->assetId != cursorAssetId) {
+                        cursorAssetId = pkt.plan.scene.cursor->assetId;
+                        const auto source = job.cursorSources.constFind(cursorAssetId);
+                        cursorImage = source != job.cursorSources.cend()
+                                          ? std::optional(gpu.upload(source->image))
+                                          : std::nullopt;
+                    }
+                    resources.cursor = cursorImage;
+                }
+                resources.stickers = stickers;
+                for (const auto &af : activeAnimatedFrames) {
+                    const auto animIt = animatedStickers.constFind(af.first);
+                    if (animIt != animatedStickers.cend() && af.second >= 0 &&
+                        af.second < animIt->frames.size()) {
+                        resources.stickers.insert(af.first, animIt->frames[af.second].image);
+                    }
+                }
+                for (auto it = pkt.videoOverlays.cbegin(); it != pkt.videoOverlays.cend(); ++it)
+                    resources.videoOverlays.insert(it.key(), gpu.uploadFrame(it.value()));
+
+                if (background.source.kind != BackgroundSource::Kind::dynamicFlow &&
+                    !background.source.isVideo()) {
+                    if (!prepared || !(prepared->scene == background)) {
+                        const auto lowered = renderer.backgroundImage(
+                            background,
+                            SharedFrameRenderer::canvasPixels(pkt.plan.scene.canvasSize),
+                            resources.wallpaper ? &*resources.wallpaper : nullptr,
+                            pkt.plan.scene.time);
+                        prepared = PreparedBackground{background, gpu.persistentCopy(lowered)};
+                    }
+                    resources.preparedBackground = prepared->image;
+                }
+
+                try {
+                    const auto composed = renderer.composite(pkt.plan, resources);
+                    gpu.readbackNv12(composed, encodedSize, nv12Buf.data());
+                } catch (const std::exception &error) {
+                    throw ExportError::failed(
+                        QString("无法合成输出帧：%1").arg(QString::fromUtf8(error.what())));
+                }
+                if (currentStaticKey) {
+                    lastStaticKey = std::move(currentStaticKey);
+                    lastStaticNv12 = nv12Buf;
+                } else {
+                    lastStaticKey.reset();
+                    lastStaticNv12.clear();
+                }
             }
             activity();
 

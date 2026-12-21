@@ -96,12 +96,20 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
     const auto activeZoom = zoom.activeClip(time);
     const auto activeAutomatic =
         activeZoom && activeZoom->origin == ZoomOrigin::automatic ? activeZoom : std::nullopt;
+    const auto hardCutAutomatic =
+        (activeAutomatic && activeAutomatic->enterDuration <= 0.001 &&
+         !zoom.adjacentPrevious(*activeAutomatic))
+            ? activeAutomatic
+            : std::nullopt;
     const bool reanchor = activeAutomatic && r.pointerTrack &&
                           r.pointerTrack->automaticEntryStartsAfterCut(*activeAutomatic);
-    auto pointer = (!reanchor && r.pointerEvaluation)
+    const bool suppressesBridgeForHardCut =
+        hardCutAutomatic && r.pointerTrack &&
+        r.pointerTrack->automaticEntryStartsAfterCut(*hardCutAutomatic);
+    auto pointer = (!suppressesBridgeForHardCut && r.pointerEvaluation)
                        ? *r.pointerEvaluation
                        : (r.pointerTrack ? r.pointerTrack->evaluation(time, p.motion, p.cursorStyle,
-                                                                      activeAutomatic)
+                                                                      hardCutAutomatic)
                                          : PointerTrackEvaluation{});
     std::optional<CompositionPoint> automaticFocus, inheritedFocus;
     if (activeAutomatic)

@@ -476,7 +476,10 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
     const QString bridgeHint =
         QStringLiteral("[DogSC Agent Bridge 已连接]\n"
                        "环境变量已注入 DOGSC_BRIDGE_URL=%1、DOGSC_BRIDGE_TOKEN、DOGSC_BRIDGE_FILE=%2%3\n"
-                       "请直接通过 dogsc-cli（project / timeline / action）或 HTTP Bridge 协助用户完成以下视频剪辑需求：\n\n%4")
+                       "请先区分用户是在咨询讨论还是明确要求修改时间线；仅咨询时只给建议不要直接改动项目。"
+                       "写入动作前先读取最新 timeline（含 revision），并在 POST /action 时透传 revision；删除片段统一使用 removeClips 并核对全部 ID，避免局部删除。"
+                       "处理字幕时：保留用户已有的手动字幕且不要无故清空；口播内容保留自然口语与表达节奏、不要过度书面化；时间轴对齐真实开口点并平滑填补合理语间小空隙。\n"
+                       "请通过 dogsc-cli（project / timeline / action）或 HTTP Bridge 协助用户完成以下需求：\n\n%4")
             .arg(m_bridge ? m_bridge->endpointUrl() : QString{},
                  m_bridge ? m_bridge->discoveryFilePath() : QString{},
                  cliExe.isEmpty() ? QString{} : QStringLiteral("、DOGSC_CLI_PATH=%1").arg(cliExe),
@@ -617,12 +620,14 @@ void EditorAiAssistantController::sendRemoteCompletion(const QString &prompt, in
         QString::fromUtf8(QJsonDocument(m_bridge->timelineSnapshotJson()).toJson(QJsonDocument::Compact));
     const QString sysPrompt = QStringLiteral(
         "你是 DogSC 视频剪辑助手。请用中文简洁回复用户。\n"
-        "1) 如需先查询项目最新状态，可在回复中输出 ```json {\"query\":\"timeline\"} ```（或 \"project\"），系统会自动回传最新 JSON。\n"
+        "0) 先判断意图：若用户只是咨询、评估或讨论剪辑方案，直接给出建议，不要输出修改动作；仅在用户明确要求剪辑时才输出 actions。\n"
+        "1) 如需先查询项目最新状态，可在回复中输出 ```json {\"query\":\"timeline\"} ```（或 \"project\"），系统会自动回传含 revision 的最新 JSON。\n"
         "2) 如需修改时间线，请在回复末尾输出 ```json {\"actions\":[...]} ```：\n"
         "支持 type：addSubtitle, importSrt, cleanSubtitles, setSubtitleStyle, addZoom, "
         "addAnimation, splitSegment, setSegmentRate, setSegmentTransition, setSegmentStyle, "
-        "setCanvasStyle, setAudioDucking, seek, undo, redo。\n"
-        "动效 addAnimation 的 template 可选：lowerThird, headline, calloutBadge, stepCounter, quoteCard, customHtml（当为 customHtml 时可传 htmlSource 字段编写任意 HTML/CSS/SVG/JS 透明动效，时间钩子为 window.__dogscSetTime(localTime, progress, duration)）。\n"
+        "setCanvasStyle, setAudioDucking, removeClips, seek, undo, redo。\n"
+        "3) 字幕与风格保护：区分口播与操作演示；口播保留自然口语与停顿语感，不要过度书面化；保留已有手动字幕，除非用户明确要求否则不要清空或覆盖；调整字幕时间时优先对齐真实开口点并平滑填补合理语间短空隙。删除片段请用 removeClips 传入完整 ids 列表以保证相邻缩放/运镜正确恢复。\n"
+        "4) 动效 addAnimation 的 template 可选：lowerThird, headline, calloutBadge, stepCounter, quoteCard, customHtml（当为 customHtml 时可传 htmlSource 字段编写任意 HTML/CSS/SVG/JS 透明动效，时间钩子为 window.__dogscSetTime(localTime, progress, duration)）。\n"
         "当前时间线快照：%1")
                                   .arg(snapshot);
 

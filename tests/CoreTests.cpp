@@ -907,11 +907,14 @@ class CoreTests : public QObject {
                                         {3.8, {.8, .8}}});
         MotionStyle motion;
         motion.cursor = CursorMotionStyle::none;
-        const auto atCut = track.evaluation(1, motion), half = track.evaluation(1.05, motion),
+        const auto beforeBridge = track.evaluation(.5, motion),
+                   atCut = track.evaluation(1, motion), half = track.evaluation(1.05, motion),
                    atClick = track.evaluation(1.1, motion);
-        QVERIFY(atCut.position && half.position && atClick.position);
-        QVERIFY(std::abs(atCut.position->x() - .1) < 1e-9);
-        QVERIFY(half.position->x() > .1 && half.position->x() < .8);
+        QVERIFY(beforeBridge.position && atCut.position && half.position && atClick.position);
+        QVERIFY(std::abs(beforeBridge.position->x() - .1) < 1e-9);
+        // C1 Hermite bridge borrows pre-cut lead time so the cursor glides smoothly across t=1.
+        QVERIFY(atCut.position->x() > .1 && atCut.position->x() < .8);
+        QVERIFY(half.position->x() > atCut.position->x() && half.position->x() < .8);
         QVERIFY(std::abs(atClick.position->x() - .8) < 1e-9);
         QVERIFY(atClick.cursor && atClick.cursor->isClicking);
         ZoomClip automatic;
@@ -919,7 +922,9 @@ class CoreTests : public QObject {
         automatic.startTime = 1;
         automatic.endTime = 2;
         QVERIFY(track.automaticEntryStartsAfterCut(automatic));
-        const auto unbridged = track.evaluation(1, motion, {}, automatic);
+        ZoomClip hardCut = automatic;
+        hardCut.enterDuration = 0;
+        const auto unbridged = track.evaluation(1, motion, {}, hardCut);
         QVERIFY(unbridged.position && unbridged.position->x() > .8);
         const auto entry = track.automaticCameraFocus(1, automatic);
         QVERIFY(std::abs(entry.x - .8) < 1e-9);

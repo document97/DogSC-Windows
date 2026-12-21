@@ -180,32 +180,52 @@ ProjectCommand ProjectCommand::insertingZoom(const RecorderProject &project, con
         throw ProjectCommandError(ProjectCommandErrorKind::duplicateZoom, clip.id);
     return {InsertZoomCommand{clip}};
 }
-ProjectCommand ProjectCommand::removingZoom(const RecorderProject &project, const QString &id) {
-    auto ordered = project.timeline.zoomClips;
+void removeZoomClipsFromTimeline(ProjectTimeline &timeline, const QSet<QString> &ids,
+                                 double defaultReturn) {
+    if (ids.isEmpty())
+        return;
+    auto ordered = timeline.zoomClips;
     sortZoom(ordered);
-    const auto it =
-        std::find_if(ordered.cbegin(), ordered.cend(), [&](const auto &c) { return c.id == id; });
-    if (it == ordered.cend())
-        throw ProjectCommandError(ProjectCommandErrorKind::missingZoom, id);
-    const qsizetype index = it - ordered.cbegin();
-    auto timeline = project.timeline;
-    timeline.zoomClips.removeIf([&](const auto &c) { return c.id == id; });
-    if (index > 0) {
-        const auto predecessor =
-            std::find_if(timeline.zoomClips.begin(), timeline.zoomClips.end(),
-                         [&](const auto &c) { return c.id == ordered[index - 1].id; });
-        if (predecessor != timeline.zoomClips.end() && predecessor->exitDuration <= .0001) {
-            const qsizetype position = predecessor - timeline.zoomClips.begin();
-            const double available =
-                position + 1 < timeline.zoomClips.size()
-                    ? timeline.zoomClips[position + 1].startTime - predecessor->endTime
-                    : project.motion.defaultZoomTransitionDuration;
-            if (available > zoomAdjacencyTolerance)
-                predecessor->exitDuration =
-                    std::min(std::max(project.motion.defaultZoomTransitionDuration, 0.0),
-                             std::max(available, 0.0));
-        }
+    QSet<QString> predecessors;
+    for (qsizetype i = 0; i + 1 < ordered.size(); ++i) {
+        if (ids.contains(ordered[i + 1].id))
+            predecessors.insert(ordered[i].id);
     }
+    QVector<ZoomClip> remaining;
+    remaining.reserve(ordered.size());
+    for (const auto &clip : ordered) {
+        if (!ids.contains(clip.id))
+            remaining.push_back(clip);
+    }
+    for (qsizetype i = 0; i < remaining.size(); ++i) {
+        if (!predecessors.contains(remaining[i].id))
+            continue;
+        auto clip = remaining[i];
+        const double gap = (i + 1 < remaining.size())
+                               ? (remaining[i + 1].startTime - clip.endTime)
+                               : std::numeric_limits<double>::infinity();
+        if (!(gap > zoomAdjacencyTolerance))
+            continue;
+        const double requested = clip.requestedExitDuration(defaultReturn);
+        const double fitted = std::min(requested, gap);
+        if (std::abs(fitted - clip.exitDuration) <= 1e-6)
+            continue;
+        clip.preserveTransitionIntent(defaultReturn);
+        if (fitted > clip.exitDuration)
+            clip.exitProgressOffset = 0;
+        clip.exitDuration = fitted;
+        remaining[i] = clip;
+    }
+    timeline.zoomClips = std::move(remaining);
+}
+ProjectCommand ProjectCommand::removingZoom(const RecorderProject &project, const QString &id) {
+    const auto it = std::find_if(project.timeline.zoomClips.cbegin(),
+                                 project.timeline.zoomClips.cend(),
+                                 [&](const auto &c) { return c.id == id; });
+    if (it == project.timeline.zoomClips.cend())
+        throw ProjectCommandError(ProjectCommandErrorKind::missingZoom, id);
+    auto timeline = project.timeline;
+    removeZoomClipsFromTimeline(timeline, {id}, project.motion.defaultZoomTransitionDuration);
     return replacing(project.timeline, timeline).value_or(ProjectCommand{RemoveZoomCommand{*it}});
 }
 std::optional<ProjectCommand> ProjectCommand::replacingZoom(const RecorderProject &project,

@@ -509,8 +509,19 @@ class VideoStream {
                     m_exhausted = true;
                     return;
                 }
+                const QString prevPath = m_activePath;
                 switchReaderForSegment(m_segment);
                 const auto &following = segments[m_segment];
+                // Same-source contiguous split: reuse the already-decoded frame directly
+                // instead of triggering a backward MF keyframe seek at the cut seam.
+                if (m_activePath == prevPath && fileTime >= following.sourceStart - 1e-4 &&
+                    fileTime < following.sourceStart + following.sourceDuration - 1e-6) {
+                    const double mappedOut =
+                        following.outputStart +
+                        std::max(fileTime - following.sourceStart, 0.0) / following.sourceTimeScale;
+                    push(*next, mappedOut);
+                    return;
+                }
                 if (const auto frame = decodeAt(following.sourceStart, 0))
                     push(*frame, following.outputStart);
                 return;

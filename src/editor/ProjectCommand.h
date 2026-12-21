@@ -2,6 +2,7 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #pragma once
 #include "core/ProjectEditing.h"
+#include <QSet>
 #include <variant>
 namespace dogsc {
 template <class Value> struct DomainReplacement {
@@ -54,5 +55,7 @@ class ProjectCommandError : public std::invalid_argument {
     ProjectCommandErrorKind kind;
     QString domain, reason;
 };
+void removeZoomClipsFromTimeline(ProjectTimeline &timeline, const QSet<QString> &ids,
+                                 double defaultReturn);
 void applyProjectCommand(const ProjectCommand &, RecorderProject &);
 } // namespace dogsc

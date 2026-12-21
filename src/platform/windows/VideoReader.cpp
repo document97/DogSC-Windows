@@ -643,9 +643,20 @@ std::optional<DecodedVideoFrame> VideoReader::frameAt(double time, double tolera
         std::clamp<qint64>(static_cast<qint64>(time * 10000000), 0, std::max<qint64>(s.duration - 1, 0));
     const qint64 slack =
         std::isfinite(tolerance) && tolerance > 0 ? std::llround(tolerance * 1e7) : 0;
-    if (s.exhausted && (s.current || s.currentRaw) && time >= s.lastRequest - 1e-4) {
-        s.lastRequest = time;
-        return s.ensureCurrent();
+    // Reuse the active VFR/long frame when `target` falls within [curPts, nextPts),
+    // even if stepping backward from a later timestamp inside the same held frame.
+    const auto activePts = s.currentRaw ? std::optional(s.currentRaw->presentationTime100ns)
+                                        : (s.current ? std::optional(s.current->presentationTime100ns)
+                                                     : std::nullopt);
+    if (activePts && target >= *activePts - 5000) {
+        if (s.nextRaw && s.nextRaw->presentationTime100ns > target + 5000) {
+            s.lastRequest = time;
+            return s.ensureCurrent();
+        }
+        if (!s.nextRaw && s.exhausted) {
+            s.lastRequest = time;
+            return s.ensureCurrent();
+        }
     }
     // Backward requests reseek; far-forward ones (thumbnails, filmstrips, large cuts)
     // seek instead of decoding every intermediate frame.
@@ -655,13 +666,14 @@ std::optional<DecodedVideoFrame> VideoReader::frameAt(double time, double tolera
         (!s.current && !s.currentRaw && !s.nextRaw && s.exhausted);
     if (needSeek) {
         s.seek(target);
-        // Seeking past the last keyframe on Windows MF can land directly at EOF.
-        // Step back progressively so cut boundaries near EOF always yield a valid frame.
-        if (!s.nextRaw) {
-            for (const qint64 back : {qint64(5000000), qint64(20000000), target}) {
+        // Seeking past the last keyframe on Windows MF can land at EOF, or seeking
+        // into a long VFR frame can land on the NEXT keyframe after `target`.
+        // Step back progressively so backward steps always yield the prior frame.
+        if (!s.nextRaw || (s.nextRaw->presentationTime100ns > target + 5000 && target > 0)) {
+            for (const qint64 back : {qint64(5000000), qint64(20000000), qint64(60000000), target}) {
                 const qint64 fallbackPos = std::max<qint64>(target - back, 0);
                 s.seek(fallbackPos);
-                if (s.nextRaw)
+                if (s.nextRaw && s.nextRaw->presentationTime100ns <= target + 5000)
                     break;
                 if (fallbackPos == 0)
                     break;
