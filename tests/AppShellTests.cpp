@@ -506,7 +506,7 @@ class AppShellTests : public QObject {
 
         // Already up to date.
         settings->updateFetcher = [](std::function<void(QByteArray, QString)> done) {
-            done(QByteArrayLiteral("{\"tag_name\":\"v0.2.1\",\"body\":\"当前版本\",\"html_url\":\"https://example.com/cur\"}"),
+            done(QByteArrayLiteral("{\"tag_name\":\"v0.3.1\",\"body\":\"当前版本\",\"html_url\":\"https://example.com/cur\"}"),
                  {});
         };
         settings->checkForUpdates();

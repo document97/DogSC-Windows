@@ -3,7 +3,7 @@
 ;   ISCC.exe /DAppVersion=0.2.1 /DSourceDir=..\dist\DogSC /DOutputDir=..\dist\release installer\DogSC.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.2.1"
+  #define AppVersion "0.3.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\DogSC"

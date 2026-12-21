@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DogSCWindows VERSION 0.2.1 LANGUAGES CXX)
+project(DogSCWindows VERSION 0.3.1 LANGUAGES CXX)
 # cl.exe localizes its /showIncludes prefix (e.g. "注意: 包含文件:") and prints
 # it as UTF-8, while CMake's own detection decodes it with the console code
 # page. A mismatched prefix makes Ninja silently drop every header dependency,
@@ -177,7 +177,7 @@ if(WIN32)
         src/app/SingleInstanceGuard.h src/app/SingleInstanceGuard.cpp
         src/app/AppShell.h src/app/AppShell.cpp)
     set(DOGSC_UPDATE_REPO "document97/DogSC-Windows" CACHE STRING "GitHub owner/repo used for in-app update checks")
-    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="20"
+    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="31"
         DOGSC_UPDATE_REPO="${DOGSC_UPDATE_REPO}"
         PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_media winmm shell32 ole32 user32)
