@@ -357,8 +357,10 @@ void VideoExporter::performExport(const EditorExportRequest &request,
         job.wallpaperVideoPath = request.assets.wallpaper->path;
     }
     if (video)
-        for (auto it = request.assets.stickers.cbegin(); it != request.assets.stickers.cend(); ++it)
+        for (auto it = request.assets.stickers.cbegin(); it != request.assets.stickers.cend(); ++it) {
             job.stickerImages.insert(it.key(), loadRequiredImage(it->path, ExportAssetRole::sticker));
+            job.stickerPaths.insert(it.key(), it->path);
+        }
 
     const auto &plan = *request.mediaPlan;
     const bool hasTimelineCuts =

@@ -618,6 +618,7 @@ void EditorPlaybackController::startPlaybackFromCurrentPosition() {
         resetPlaybackAnchor(target);
         m_primaryPlayer->play();
         synchronizeCamera(target, true);
+        notifyTimeline();
         return;
     }
     m_primaryPlayer->pause();
@@ -656,6 +657,7 @@ void EditorPlaybackController::startPlaybackFromCurrentPosition() {
             c.m_primaryPlayer->play(target, hostTime, 1);
         if (c.m_cameraPlayer)
             c.m_cameraPlayer->play(target, hostTime, 1);
+        c.notifyTimeline();
     });
 }
 
@@ -769,7 +771,10 @@ void EditorPlaybackController::seek(double requestedTime, bool pausing, bool res
                                                           : std::nullopt;
                               if (c.m_seekToken != requestedSeek || generation != requestedGeneration)
                                   return;
+                              const bool wasPending = c.m_primarySeekIsPending;
                               c.m_primarySeekIsPending = false;
+                              if (wasPending)
+                                  emit c.framesChanged();
                               if (!finished)
                                   return;
                               c.setLatestOutputTime(target);
@@ -784,6 +789,9 @@ void EditorPlaybackController::seek(double requestedTime, bool pausing, bool res
                                       // A throttled scrub seek is already decoded by the
                                       // transport; publish once it lands.
                                       c.advanceDiscontinuity();
+                              } else {
+                                  c.synchronizeCamera(target, true);
+                                  c.notifyTimeline();
                               }
                           });
 }

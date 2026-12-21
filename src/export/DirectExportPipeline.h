@@ -77,6 +77,7 @@ struct DirectExportJob {
     std::optional<QImage> wallpaperImage;
     std::optional<QString> wallpaperVideoPath;
     QHash<QString, QImage> stickerImages;
+    QHash<QString, QString> stickerPaths;
     QHash<QString, CursorRenderSource> cursorSources;
     QSize canvasSize;
     int frameRate = 60;

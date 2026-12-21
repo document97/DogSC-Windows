@@ -8,6 +8,7 @@ struct ProjectPointerTrackSegment {
     MediaTimeRange outputRange;
     PointerTrack track;
     std::optional<double> firstClickTime;
+    std::optional<double> lastClickTime;
     bool startsAfterSourceDiscontinuity = false;
 };
 class ProjectPointerTrack {

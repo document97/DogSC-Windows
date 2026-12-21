@@ -4,6 +4,7 @@
 #include "EditorWindowController.h"
 #include "core/ProjectEditing.h"
 #include "core/SubtitleSrt.h"
+#include "editor/ProjectCommand.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -11,6 +12,7 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QUuid>
@@ -313,6 +315,14 @@ void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray 
         return;
     }
     if (method == QLatin1String("POST") && path == QLatin1String("/actions")) {
+        if (m_store->hasInteraction()) {
+            writeJsonResponse(
+                socket, 409, QStringLiteral("Conflict"),
+                {{QStringLiteral("ok"), false},
+                 {QStringLiteral("error"),
+                  QStringLiteral("编辑器正在进行交互操作，请等待完成后重新读取时间线")}});
+            return;
+        }
         const QByteArray bodyBytes = raw.mid(headerEnd + 4);
         QJsonParseError err{};
         const QJsonDocument doc = QJsonDocument::fromJson(bodyBytes, &err);
@@ -322,6 +332,18 @@ void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray 
             return;
         }
         const QJsonObject obj = doc.object();
+        if (obj.contains(QStringLiteral("revision"))) {
+            const qint64 supplied = obj.value(QStringLiteral("revision")).toInteger(-1);
+            if (supplied < 0 || quint64(supplied) != m_store->revision()) {
+                writeJsonResponse(
+                    socket, 409, QStringLiteral("Conflict"),
+                    {{QStringLiteral("ok"), false},
+                     {QStringLiteral("revision"), qint64(m_store->revision())},
+                     {QStringLiteral("error"),
+                      QStringLiteral("工程版本已过期，未执行任何修改，请重新读取时间线")}});
+                return;
+            }
+        }
         QJsonArray actions;
         if (obj.contains(QStringLiteral("actions")) && obj.value(QStringLiteral("actions")).isArray())
             actions = obj.value(QStringLiteral("actions")).toArray();
@@ -347,6 +369,7 @@ QJsonObject EditorAgentBridge::projectSummaryJson() const {
     const auto &tl = p.timeline;
     return {
         {QStringLiteral("open"), true},
+        {QStringLiteral("revision"), qint64(m_store->revision())},
         {QStringLiteral("title"), p.title},
         {QStringLiteral("packagePath"), m_packagePath},
         {QStringLiteral("duration"), m_timeline ? m_timeline->duration() : 0.0},
@@ -403,6 +426,7 @@ QJsonObject EditorAgentBridge::timelineSnapshotJson() const {
                                  {QStringLiteral("subtitle"), a.subtitle}});
     }
     return {
+        {QStringLiteral("revision"), qint64(m_store->revision())},
         {QStringLiteral("duration"), m_timeline ? m_timeline->duration() : 0.0},
         {QStringLiteral("playhead"), m_playback ? m_playback->outputTime() : 0.0},
         {QStringLiteral("segments"), segs},
@@ -629,6 +653,52 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
         }
         notes.push_back(ducks ? QStringLiteral("开启音频人声自动避让") : QStringLiteral("关闭音频人声避让"));
         return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("removeClips")) {
+        QSet<QString> wanted;
+        for (const auto &v : action.value(QStringLiteral("ids")).toArray()) {
+            const QString id = v.toString().trimmed();
+            if (!id.isEmpty())
+                wanted.insert(id);
+        }
+        if (wanted.isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("ids 列表不能为空")}};
+        }
+        // Verify every requested ID exists before mutating to prevent partial deletion.
+        auto &tl = working.timeline;
+        QSet<QString> zoomIds, screenMotionIds, cameraMotionIds;
+        int foundCount = 0;
+        for (const auto &c : tl.zoomClips) if (wanted.contains(c.id)) { zoomIds.insert(c.id); ++foundCount; }
+        for (const auto &c : tl.screenMotionClips) if (wanted.contains(c.id)) { screenMotionIds.insert(c.id); ++foundCount; }
+        for (const auto &c : tl.cameraMotionClips) if (wanted.contains(c.id)) { cameraMotionIds.insert(c.id); ++foundCount; }
+        for (const auto &c : tl.mosaicClips) if (wanted.contains(c.id)) ++foundCount;
+        for (const auto &c : tl.animationClips) if (wanted.contains(c.id)) ++foundCount;
+        for (const auto &c : tl.stickerClips) if (wanted.contains(c.id)) ++foundCount;
+        for (const auto &c : tl.videoClips) if (wanted.contains(c.id)) ++foundCount;
+        for (const auto &c : tl.audioClips) if (wanted.contains(c.id)) ++foundCount;
+        for (const auto &c : tl.subtitleCues) if (wanted.contains(c.id)) ++foundCount;
+        if (foundCount != wanted.size()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"),
+                     QStringLiteral("部分片段不存在或已被修改，未执行删除，请重新读取时间线")}};
+        }
+        const double defaultReturn = working.motion.defaultZoomTransitionDuration;
+        removeZoomClipsFromTimeline(tl, zoomIds, defaultReturn);
+        for (const QString &id : screenMotionIds)
+            tl = removingScreenMotion(tl, id, defaultReturn);
+        for (const QString &id : cameraMotionIds)
+            tl = removingCameraMotion(tl, id, defaultReturn);
+        tl.mosaicClips.removeIf([&](const auto &c) { return wanted.contains(c.id); });
+        tl.animationClips.removeIf([&](const auto &c) { return wanted.contains(c.id); });
+        tl.stickerClips.removeIf([&](const auto &c) { return wanted.contains(c.id); });
+        tl.videoClips.removeIf([&](const auto &c) { return wanted.contains(c.id); });
+        tl.audioClips.removeIf([&](const auto &c) { return wanted.contains(c.id); });
+        tl.subtitleCues.removeIf([&](const auto &c) { return wanted.contains(c.id); });
+        notes.push_back(QStringLiteral("删除 %1 个片段并恢复相邻运镜").arg(wanted.size()));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("removed"), int(wanted.size())}, {QStringLiteral("ok"), true}};
     }
     return {{QStringLiteral("type"), type},
             {QStringLiteral("ok"), false},

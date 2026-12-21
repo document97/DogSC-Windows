@@ -145,15 +145,26 @@ struct WindowsMicrophoneRecorder::State {
     }
     void failRecording(const QString &message) {
         UnexpectedStop handler;
+        std::shared_ptr<ExportMediaWriter> writerToFinish;
+        bool hadAudio = false;
         {
             QMutexLocker lock(&mutex);
             if (!ownsRecording()) return;
             lastCompleted = diagnosticsLocked();
             const bool wasStarting = activity == Activity::starting;
+            hadAudio = appended > 0;
+            writerToFinish = writer;
             if (auto pending = std::exchange(firstSample, nullptr))
                 pending->set_exception(std::make_exception_ptr(failed(message)));
             resetRecordingLocked();
             if (!wasStarting) handler = unexpectedStop;
+        }
+        // Preserve all audio already captured before the unrecoverable disconnect.
+        if (writerToFinish && hadAudio) {
+            try {
+                writerToFinish->finish();
+            } catch (...) {
+            }
         }
         if (handler) handler(failed(message).what());
     }
@@ -162,162 +173,185 @@ struct WindowsMicrophoneRecorder::State {
         bool signaled = false;
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            com_ptr<IMMDeviceEnumerator> enumerator;
-            check_hresult(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                           __uuidof(IMMDeviceEnumerator), enumerator.put_void()));
-            com_ptr<IMMDevice> device;
-            if (endpoint.isEmpty())
-                check_hresult(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.put()));
-            else
-                check_hresult(enumerator->GetDevice(reinterpret_cast<LPCWSTR>(endpoint.utf16()),
-                                                    device.put()));
-            com_ptr<IAudioClient> client;
-            check_hresult(
-                device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void()));
-            WAVEFORMATEX wave{};
-            wave.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
-            wave.nChannels = channels;
-            wave.nSamplesPerSec = sampleRate;
-            wave.wBitsPerSample = 32;
-            wave.nBlockAlign = WORD(channels * 4);
-            wave.nAvgBytesPerSec = sampleRate * wave.nBlockAlign;
-            int srcRate = sampleRate;
-            int srcChannels = channels;
-            int srcBits = 32;
-            bool srcIsFloat = true;
-            HRESULT initHr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
-                                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                                                    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                                                2000000, 0, &wave, nullptr);
-            if (FAILED(initHr)) {
-                // v0.2.1: Bluetooth HFP/voice headsets (e.g. AirPods 8/16 kHz mono)
-                // can reject stereo 48 kHz AUTOCONVERTPCM. Fall back to the device's
-                // native mix format and resample/upmix to 48 kHz stereo in software.
-                WAVEFORMATEX *mixFmt = nullptr;
-                check_hresult(client->GetMixFormat(&mixFmt));
-                struct FreeMix {
-                    WAVEFORMATEX *f;
-                    ~FreeMix() {
-                        CoTaskMemFree(f);
-                    }
-                } freeMix{mixFmt};
-                srcRate = int(std::max<DWORD>(mixFmt->nSamplesPerSec, 1));
-                srcChannels = int(std::max<WORD>(mixFmt->nChannels, 1));
-                srcBits = int(mixFmt->wBitsPerSample);
-                srcIsFloat = (mixFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) ||
-                             (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-                              reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mixFmt)->SubFormat ==
-                                  KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
-                check_hresult(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2000000, 0, mixFmt,
-                                                 nullptr));
-            }
-            com_ptr<IAudioCaptureClient> capture;
-            check_hresult(client->GetService(__uuidof(IAudioCaptureClient), capture.put_void()));
-            check_hresult(client->Start());
-            struct StopClient {
-                IAudioClient *client;
-                ~StopClient() {
-                    client->Stop();
+        } catch (const winrt::hresult_error &) {
+        }
+        int recoveryAttempts = 0;
+        while (!stopping) {
+            try {
+                com_ptr<IMMDeviceEnumerator> enumerator;
+                check_hresult(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                               __uuidof(IMMDeviceEnumerator), enumerator.put_void()));
+                com_ptr<IMMDevice> device;
+                if (endpoint.isEmpty())
+                    check_hresult(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.put()));
+                else
+                    check_hresult(enumerator->GetDevice(reinterpret_cast<LPCWSTR>(endpoint.utf16()),
+                                                        device.put()));
+                com_ptr<IAudioClient> client;
+                check_hresult(
+                    device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void()));
+                WAVEFORMATEX wave{};
+                wave.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+                wave.nChannels = channels;
+                wave.nSamplesPerSec = sampleRate;
+                wave.wBitsPerSample = 32;
+                wave.nBlockAlign = WORD(channels * 4);
+                wave.nAvgBytesPerSec = sampleRate * wave.nBlockAlign;
+                int srcRate = sampleRate;
+                int srcChannels = channels;
+                int srcBits = 32;
+                bool srcIsFloat = true;
+                HRESULT initHr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                                        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                                    2000000, 0, &wave, nullptr);
+                if (FAILED(initHr)) {
+                    // v0.2.1: Bluetooth HFP/voice headsets (e.g. AirPods 8/16 kHz mono)
+                    // can reject stereo 48 kHz AUTOCONVERTPCM. Fall back to the device's
+                    // native mix format and resample/upmix to 48 kHz stereo in software.
+                    WAVEFORMATEX *mixFmt = nullptr;
+                    check_hresult(client->GetMixFormat(&mixFmt));
+                    struct FreeMix {
+                        WAVEFORMATEX *f;
+                        ~FreeMix() {
+                            CoTaskMemFree(f);
+                        }
+                    } freeMix{mixFmt};
+                    srcRate = int(std::max<DWORD>(mixFmt->nSamplesPerSec, 1));
+                    srcChannels = int(std::max<WORD>(mixFmt->nChannels, 1));
+                    srcBits = int(mixFmt->wBitsPerSample);
+                    srcIsFloat = (mixFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) ||
+                                 (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+                                  reinterpret_cast<WAVEFORMATEXTENSIBLE *>(mixFmt)->SubFormat ==
+                                      KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+                    check_hresult(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2000000, 0, mixFmt,
+                                                     nullptr));
                 }
-            } stopClient{client.get()};
-            ready.set_value();
-            signaled = true;
-            std::vector<float> converted, resampled;
-            const bool needsConvert =
-                srcRate != sampleRate || srcChannels != channels || !srcIsFloat || srcBits != 32;
-            while (!stopping) {
-                UINT32 packet = 0;
-                check_hresult(capture->GetNextPacketSize(&packet));
-                if (packet == 0) {
-                    Sleep(5);
+                com_ptr<IAudioCaptureClient> capture;
+                check_hresult(client->GetService(__uuidof(IAudioCaptureClient), capture.put_void()));
+                check_hresult(client->Start());
+                struct StopClient {
+                    IAudioClient *client;
+                    ~StopClient() {
+                        client->Stop();
+                    }
+                } stopClient{client.get()};
+                if (!signaled) {
+                    ready.set_value();
+                    signaled = true;
+                }
+                recoveryAttempts = 0;
+                std::vector<float> converted, resampled;
+                const bool needsConvert =
+                    srcRate != sampleRate || srcChannels != channels || !srcIsFloat || srcBits != 32;
+                while (!stopping) {
+                    UINT32 packet = 0;
+                    check_hresult(capture->GetNextPacketSize(&packet));
+                    if (packet == 0) {
+                        Sleep(5);
+                        continue;
+                    }
+                    BYTE *data = nullptr;
+                    UINT32 frames = 0;
+                    DWORD flags = 0;
+                    UINT64 position = 0, qpc = 0;
+                    check_hresult(capture->GetBuffer(&data, &frames, &flags, &position, &qpc));
+                    struct Release {
+                        IAudioCaptureClient *capture;
+                        UINT32 frames;
+                        ~Release() {
+                            capture->ReleaseBuffer(frames);
+                        }
+                    } release{capture.get(), frames};
+                    const float *samples = nullptr;
+                    UINT32 outFrames = frames;
+                    if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                        outFrames = srcRate == sampleRate
+                                        ? frames
+                                        : UINT32(std::max<qint64>(
+                                              1, std::llround(double(frames) * sampleRate / srcRate)));
+                        resampled.assign(size_t(outFrames) * channels, 0.0f);
+                        samples = resampled.data();
+                    } else if (!needsConvert) {
+                        samples = reinterpret_cast<const float *>(data);
+                    } else {
+                        // Decode native mix format to interleaved stereo float32.
+                        converted.resize(size_t(frames) * channels);
+                        for (UINT32 f = 0; f < frames; ++f) {
+                            const auto readCh = [&](int ch) -> float {
+                                const int idx = int(f) * srcChannels + std::min(ch, srcChannels - 1);
+                                if (srcIsFloat && srcBits == 32)
+                                    return reinterpret_cast<const float *>(data)[idx];
+                                if (!srcIsFloat && srcBits == 16)
+                                    return float(reinterpret_cast<const qint16 *>(data)[idx]) / 32768.0f;
+                                if (!srcIsFloat && srcBits == 32)
+                                    return float(double(reinterpret_cast<const qint32 *>(data)[idx]) /
+                                                 2147483648.0);
+                                return 0.0f;
+                            };
+                            const float l = readCh(0);
+                            const float r = srcChannels >= 2 ? readCh(1) : l;
+                            converted[size_t(f) * 2] = std::isfinite(l) ? l : 0.0f;
+                            converted[size_t(f) * 2 + 1] = std::isfinite(r) ? r : 0.0f;
+                        }
+                        if (srcRate == sampleRate) {
+                            samples = converted.data();
+                        } else {
+                            outFrames = UINT32(std::max<qint64>(
+                                1, std::llround(double(frames) * sampleRate / srcRate)));
+                            resampled.resize(size_t(outFrames) * channels);
+                            const double ratio = double(frames) / double(outFrames);
+                            for (UINT32 o = 0; o < outFrames; ++o) {
+                                const double pos = o * ratio;
+                                const UINT32 i0 = std::min(UINT32(pos), frames > 0 ? frames - 1 : 0u);
+                                const UINT32 i1 = std::min(i0 + 1, frames > 0 ? frames - 1 : 0u);
+                                const float frac = float(pos - double(i0));
+                                resampled[size_t(o) * 2] =
+                                    converted[size_t(i0) * 2] * (1.0f - frac) +
+                                    converted[size_t(i1) * 2] * frac;
+                                resampled[size_t(o) * 2 + 1] =
+                                    converted[size_t(i0) * 2 + 1] * (1.0f - frac) +
+                                    converted[size_t(i1) * 2 + 1] * frac;
+                            }
+                            samples = resampled.data();
+                        }
+                    }
+                    level = inputLevel(samples, qsizetype(outFrames) * channels).value_or(0);
+                    const double raw = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || qpc == 0
+                                           ? qpcSeconds()
+                                           : double(qpc) / 1e7;
+                    std::optional<QString> failure;
+                    {
+                        QMutexLocker lock(&mutex);
+                        failure = appendLocked(samples, outFrames, raw);
+                    }
+                    if (failure) failRecording(*failure);
+                }
+            } catch (const winrt::hresult_error &error) {
+                // Attempt quick recovery when WASAPI invalidates the stream due to
+                // a sample-rate/format switch (e.g. Bluetooth HFP/A2DP mode change).
+                if (signaled && !stopping && error.code() == AUDCLNT_E_DEVICE_INVALIDATED &&
+                    recoveryAttempts < 3) {
+                    ++recoveryAttempts;
+                    {
+                        QMutexLocker lock(&mutex);
+                        skipsNextInterval = true;
+                    }
+                    level = 0;
+                    Sleep(DWORD(150 * recoveryAttempts));
                     continue;
                 }
-                BYTE *data = nullptr;
-                UINT32 frames = 0;
-                DWORD flags = 0;
-                UINT64 position = 0, qpc = 0;
-                check_hresult(capture->GetBuffer(&data, &frames, &flags, &position, &qpc));
-                struct Release {
-                    IAudioCaptureClient *capture;
-                    UINT32 frames;
-                    ~Release() {
-                        capture->ReleaseBuffer(frames);
-                    }
-                } release{capture.get(), frames};
-                const float *samples = nullptr;
-                UINT32 outFrames = frames;
-                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                    outFrames = srcRate == sampleRate
-                                    ? frames
-                                    : UINT32(std::max<qint64>(
-                                          1, std::llround(double(frames) * sampleRate / srcRate)));
-                    resampled.assign(size_t(outFrames) * channels, 0.0f);
-                    samples = resampled.data();
-                } else if (!needsConvert) {
-                    samples = reinterpret_cast<const float *>(data);
-                } else {
-                    // Decode native mix format to interleaved stereo float32.
-                    converted.resize(size_t(frames) * channels);
-                    for (UINT32 f = 0; f < frames; ++f) {
-                        const auto readCh = [&](int ch) -> float {
-                            const int idx = int(f) * srcChannels + std::min(ch, srcChannels - 1);
-                            if (srcIsFloat && srcBits == 32)
-                                return reinterpret_cast<const float *>(data)[idx];
-                            if (!srcIsFloat && srcBits == 16)
-                                return float(reinterpret_cast<const qint16 *>(data)[idx]) / 32768.0f;
-                            if (!srcIsFloat && srcBits == 32)
-                                return float(double(reinterpret_cast<const qint32 *>(data)[idx]) /
-                                             2147483648.0);
-                            return 0.0f;
-                        };
-                        const float l = readCh(0);
-                        const float r = srcChannels >= 2 ? readCh(1) : l;
-                        converted[size_t(f) * 2] = std::isfinite(l) ? l : 0.0f;
-                        converted[size_t(f) * 2 + 1] = std::isfinite(r) ? r : 0.0f;
-                    }
-                    if (srcRate == sampleRate) {
-                        samples = converted.data();
-                    } else {
-                        outFrames = UINT32(std::max<qint64>(
-                            1, std::llround(double(frames) * sampleRate / srcRate)));
-                        resampled.resize(size_t(outFrames) * channels);
-                        const double ratio = double(frames) / double(outFrames);
-                        for (UINT32 o = 0; o < outFrames; ++o) {
-                            const double pos = o * ratio;
-                            const UINT32 i0 = std::min(UINT32(pos), frames > 0 ? frames - 1 : 0u);
-                            const UINT32 i1 = std::min(i0 + 1, frames > 0 ? frames - 1 : 0u);
-                            const float frac = float(pos - double(i0));
-                            resampled[size_t(o) * 2] =
-                                converted[size_t(i0) * 2] * (1.0f - frac) +
-                                converted[size_t(i1) * 2] * frac;
-                            resampled[size_t(o) * 2 + 1] =
-                                converted[size_t(i0) * 2 + 1] * (1.0f - frac) +
-                                converted[size_t(i1) * 2 + 1] * frac;
-                        }
-                        samples = resampled.data();
-                    }
-                }
-                level = inputLevel(samples, qsizetype(outFrames) * channels).value_or(0);
-                const double raw = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || qpc == 0
-                                       ? qpcSeconds()
-                                       : double(qpc) / 1e7;
-                std::optional<QString> failure;
-                {
-                    QMutexLocker lock(&mutex);
-                    failure = appendLocked(samples, outFrames, raw);
-                }
-                if (failure) failRecording(*failure);
+                const QString message =
+                    error.code() == AUDCLNT_E_DEVICE_INVALIDATED
+                        ? QStringLiteral("麦克风已断开，已保留断连前录音")
+                        : QString::fromStdWString(std::wstring(error.message()));
+                if (!signaled)
+                    ready.set_exception(std::make_exception_ptr(failed(message)));
+                else
+                    failRecording(message);
+                signaled = true;
+                break;
             }
-        } catch (const winrt::hresult_error &error) {
-            const QString message =
-                error.code() == AUDCLNT_E_DEVICE_INVALIDATED
-                    ? QStringLiteral("麦克风已断开")
-                    : QString::fromStdWString(std::wstring(error.message()));
-            if (!signaled)
-                ready.set_exception(std::make_exception_ptr(failed(message)));
-            else
-                failRecording(message);
-            signaled = true;
         }
         level = 0;
         if (!signaled)
