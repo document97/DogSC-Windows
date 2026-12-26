@@ -530,6 +530,10 @@ EditorTimelineController::EditorTimelineController(AppPreferences *preferences, 
     m_voiceoverFactory = []() -> std::unique_ptr<VoiceoverRecorderBackend> {
         return std::make_unique<WindowsVoiceoverBackend>();
     };
+    m_agentFeedbackTimer = new QTimer(this);
+    m_agentFeedbackTimer->setSingleShot(true);
+    connect(m_agentFeedbackTimer, &QTimer::timeout, this,
+            &EditorTimelineController::clearAgentTimelineFeedback);
 }
 
 EditorTimelineController::~EditorTimelineController() {
@@ -558,6 +562,7 @@ void EditorTimelineController::bind(std::shared_ptr<const EditorSessionContext> 
 void EditorTimelineController::unbind() {
     cancelVoiceoverRecording();
     cancelActiveGesture();
+    clearAgentTimelineFeedback();
     m_context.reset();
     m_store = nullptr;
     m_mediaSession = nullptr;
@@ -4267,6 +4272,49 @@ void EditorTimelineController::requestFilmstripTiles(double sourceStart, double 
         watcher->setFuture(m_mediaSession->filmstripThumbnail(double(sample.timeValue) / 600.0,
                                                               double(sample.toleranceValue) / 600.0));
     }
+}
+
+QVector<float> EditorTimelineController::mergedWaveformPeaks() const {
+    const double dur = duration();
+    if (dur <= 0.0)
+        return {};
+    const double width = std::clamp(dur * 20.0, 64.0, 2400.0);
+    const QVector<double> merged = sampleMergedWaveform(width, 0.0, dur);
+    QVector<float> out;
+    out.reserve(merged.size());
+    for (double v : merged)
+        out.append(static_cast<float>(std::clamp(v, 0.0, 1.0)));
+    return out;
+}
+
+void EditorTimelineController::showAgentTimelineFeedback(double inspectionTime,
+                                                         const QString &activityLabel,
+                                                         const QVariantList &inkRanges,
+                                                         int autoClearMs) {
+    m_agentTimelineActive = true;
+    m_agentInspectionTime = inspectionTime;
+    m_agentActivityLabel = activityLabel;
+    m_agentInkRanges = inkRanges;
+    if (m_agentFeedbackTimer) {
+        m_agentFeedbackTimer->stop();
+        if (autoClearMs > 0)
+            m_agentFeedbackTimer->start(autoClearMs);
+    }
+    emit agentFeedbackChanged();
+}
+
+void EditorTimelineController::clearAgentTimelineFeedback() {
+    if (m_agentFeedbackTimer)
+        m_agentFeedbackTimer->stop();
+    if (!m_agentTimelineActive && m_agentInspectionTime < 0.0 && m_agentActivityLabel.isEmpty() &&
+        m_agentInkRanges.isEmpty()) {
+        return;
+    }
+    m_agentTimelineActive = false;
+    m_agentInspectionTime = -1.0;
+    m_agentActivityLabel.clear();
+    m_agentInkRanges.clear();
+    emit agentFeedbackChanged();
 }
 
 } // namespace dogsc

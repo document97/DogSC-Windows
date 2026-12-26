@@ -744,12 +744,16 @@ SubtitleCue SubtitleCue::decode(const QJsonObject &o) {
         if (!sec.isEmpty())
             c.secondaryText = sec;
     }
+    if (present(o, "manuallyEdited"))
+        c.manuallyEdited = boolean(o, "manuallyEdited", false);
     return c;
 }
 QJsonObject SubtitleCue::encode() const {
     QJsonObject o{{"id", id}, {"timing", timing.encode()}, {"text", text}};
     if (secondaryText && !secondaryText->isEmpty())
         o["secondaryText"] = *secondaryText;
+    if (manuallyEdited)
+        o["manuallyEdited"] = true;
     return o;
 }
 AnimationClip AnimationClip::decode(const QJsonObject &o) {

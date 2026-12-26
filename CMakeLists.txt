@@ -64,7 +64,9 @@ target_sources(dogsc_core PRIVATE src/core/MediaAnalysis.h src/core/MediaAnalysi
     src/core/InteractionSound.h src/core/InteractionSound.cpp
     src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp
     src/core/TitleArtworkRenderer.h src/core/TitleArtworkRenderer.cpp
-    src/core/HtmlMotionEditing.h src/core/HtmlMotionEditing.cpp)
+    src/core/HtmlMotionEditing.h src/core/HtmlMotionEditing.cpp
+    src/core/SpeechAnalysis.h src/core/SpeechAnalysis.cpp
+    src/core/SoundSynth.h src/core/SoundSynth.cpp)
 target_compile_definitions(dogsc_core PRIVATE DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(dogsc_core PUBLIC src)
 target_link_libraries(dogsc_core PUBLIC Qt6::Core Qt6::Gui)
@@ -204,11 +206,14 @@ if(WIN32)
         src/app/EditorCanvasInteractionController.h src/app/EditorCanvasInteractionController.cpp
         src/app/EditorClipClipboard.h src/app/EditorClipClipboard.cpp
         src/app/EditorLibraryController.h src/app/EditorLibraryController.cpp
+        src/app/WindowsSpeechTranscriber.h src/app/WindowsSpeechTranscriber.cpp
+        src/app/AgentMediaDownloader.h src/app/AgentMediaDownloader.cpp
         src/app/EditorAgentBridge.h src/app/EditorAgentBridge.cpp
         src/app/EditorAiAssistantController.h src/app/EditorAiAssistantController.cpp
         src/app/EditorVisualWidgets.h src/app/EditorVisualWidgets.cpp
         src/app/EditorWindowController.h src/app/EditorWindowController.cpp)
-    target_compile_definitions(dogsc_editor_ui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(dogsc_editor_ui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
+        DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_include_directories(dogsc_editor_ui PUBLIC src)
     target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_recording_win dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE winmm)
     set(DOGSC_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/dogsc.ico")

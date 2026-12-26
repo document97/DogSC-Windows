@@ -29,6 +29,10 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(QString aiModel READ aiModel WRITE setAiModel NOTIFY changed)
     Q_PROPERTY(QString aiProvider READ aiProvider WRITE setAiProvider NOTIFY changed)
     Q_PROPERTY(QString aiCustomCliCommand READ aiCustomCliCommand WRITE setAiCustomCliCommand NOTIFY changed)
+    Q_PROPERTY(QString asrBackend READ asrBackend WRITE setAsrBackend NOTIFY changed)
+    Q_PROPERTY(QString asrApiUrl READ asrApiUrl WRITE setAsrApiUrl NOTIFY changed)
+    Q_PROPERTY(QString asrModel READ asrModel WRITE setAsrModel NOTIFY changed)
+    Q_PROPERTY(QString whisperCliPath READ whisperCliPath WRITE setWhisperCliPath NOTIFY changed)
     Q_PROPERTY(bool agentBridgeEnabled READ agentBridgeEnabled WRITE setAgentBridgeEnabled NOTIFY changed)
     Q_PROPERTY(QString agentBridgeDiscoveryPath READ agentBridgeDiscoveryPath CONSTANT)
     Q_PROPERTY(QString appearance READ appearance WRITE setAppearance NOTIFY changed)
@@ -112,6 +116,22 @@ class AppSettingsController : public QObject {
         return m_preferences->aiCustomCliCommand();
     }
     void setAiCustomCliCommand(const QString &);
+    QString asrBackend() const {
+        return m_preferences->asrBackend();
+    }
+    void setAsrBackend(const QString &);
+    QString asrApiUrl() const {
+        return m_preferences->asrApiUrl();
+    }
+    void setAsrApiUrl(const QString &);
+    QString asrModel() const {
+        return m_preferences->asrModel();
+    }
+    void setAsrModel(const QString &);
+    QString whisperCliPath() const {
+        return m_preferences->whisperCliPath();
+    }
+    void setWhisperCliPath(const QString &);
     bool agentBridgeEnabled() const {
         return m_preferences->agentBridgeEnabled();
     }

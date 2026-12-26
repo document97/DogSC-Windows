@@ -121,24 +121,41 @@ Rectangle {
                     color: theme.secondaryText
                 }
             }
-            Rectangle {
-                visible: ai.bridgeRunning
+            Row {
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                height: 20; width: copyBridgeTxt.implicitWidth + 14; radius: 10
-                color: Qt.alpha(theme.chrome, copyBridgeMa.containsMouse ? 0.14 : 0.07)
-                Text {
-                    id: copyBridgeTxt
-                    anchors.centerIn: parent
-                    text: qsTr("复制连接")
-                    font.family: theme.fontFamily
-                    font.pointSize: 7.75
-                    color: theme.primaryText
+                spacing: 6
+                Rectangle {
+                    height: 20; width: asrBadgeTxt.implicitWidth + 12; radius: 10
+                    color: Qt.rgba(0.23, 0.51, 0.96, 0.16)
+                    border.width: 1
+                    border.color: Qt.rgba(0.23, 0.51, 0.96, 0.42)
+                    Text {
+                        id: asrBadgeTxt
+                        anchors.centerIn: parent
+                        text: ai.asrAvailabilityBadge
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: "#93C5FD"
+                    }
                 }
-                MouseArea {
-                    id: copyBridgeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: ai.copyBridgeInfo()
+                Rectangle {
+                    visible: ai.bridgeRunning
+                    height: 20; width: copyBridgeTxt.implicitWidth + 14; radius: 10
+                    color: Qt.alpha(theme.chrome, copyBridgeMa.containsMouse ? 0.14 : 0.07)
+                    Text {
+                        id: copyBridgeTxt
+                        anchors.centerIn: parent
+                        text: qsTr("复制连接")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: theme.primaryText
+                    }
+                    MouseArea {
+                        id: copyBridgeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: ai.copyBridgeInfo()
+                    }
                 }
             }
         }
@@ -206,6 +223,61 @@ Rectangle {
         }
 
         Rectangle { width: parent.width; height: 1; color: theme.hairline }
+
+        // 2c. Live turn step-progress pills
+        Item {
+            visible: ai.turnProgressSteps.length > 0
+            width: parent.width
+            height: visible ? (stepCol.implicitHeight + 12) : 0
+            Column {
+                id: stepCol
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.topMargin: 6
+                spacing: 4
+                Repeater {
+                    model: ai.turnProgressSteps
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: parent.width
+                        height: 24
+                        radius: 6
+                        color: Qt.rgba(0.23, 0.51, 0.96, modelData.state === "running" ? 0.16 : 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(0.23, 0.51, 0.96, modelData.state === "running" ? 0.45 : 0.22)
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8; anchors.rightMargin: 8
+                            spacing: 6
+                            Rectangle {
+                                width: 6; height: 6; radius: 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: modelData.state === "done" ? "#34D399"
+                                       : (modelData.state === "error" ? "#F87171" : "#3B82F6")
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.title || ""
+                                font.family: theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: theme.primaryText
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.max(0, parent.width - 120)
+                                text: modelData.detail || ""
+                                font.family: theme.fontFamily
+                                font.pixelSize: 10
+                                color: theme.secondaryText
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { visible: ai.turnProgressSteps.length > 0; width: parent.width; height: 1; color: theme.hairline }
 
         // 3. Quick-action chips
         Item {

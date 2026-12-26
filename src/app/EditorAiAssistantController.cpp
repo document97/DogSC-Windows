@@ -2,6 +2,7 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include "EditorAiAssistantController.h"
 #include "EditorWindowController.h"
+#include "WindowsSpeechTranscriber.h"
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -399,6 +400,38 @@ void EditorAiAssistantController::copyBridgeInfo() {
     emit stateChanged();
 }
 
+QString EditorAiAssistantController::asrAvailabilityBadge() const {
+    return WindowsSpeechTranscriber::probeAvailability(m_preferences).badgeLabel;
+}
+
+void EditorAiAssistantController::clearTurnProgress() {
+    if (m_turnProgressSteps.isEmpty())
+        return;
+    m_turnProgressSteps.clear();
+    emit turnProgressChanged();
+}
+
+void EditorAiAssistantController::setTurnStep(const QString &id, const QString &title,
+                                              const QString &detail, const QString &state) {
+    QVariantMap entry{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("detail"), detail},
+        {QStringLiteral("state"), state},
+    };
+    bool updated = false;
+    for (int i = 0; i < m_turnProgressSteps.size(); ++i) {
+        if (m_turnProgressSteps[i].toMap().value(QStringLiteral("id")).toString() == id) {
+            m_turnProgressSteps[i] = entry;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated)
+        m_turnProgressSteps.append(entry);
+    emit turnProgressChanged();
+}
+
 void EditorAiAssistantController::cancelRequest() {
     if (m_activeReply) {
         m_activeReply->abort();
@@ -414,6 +447,9 @@ void EditorAiAssistantController::cancelRequest() {
         m_cliProcess = nullptr;
     }
     m_streamingMessageIndex = -1;
+    if (m_timeline)
+        m_timeline->clearAgentTimelineFeedback();
+    clearTurnProgress();
     emit stateChanged();
 }
 
@@ -422,10 +458,24 @@ void EditorAiAssistantController::sendPrompt(const QString &prompt) {
     if (trimmed.isEmpty() || !m_store)
         return;
     m_lastUserPrompt = trimmed;
+    clearTurnProgress();
+    setTurnStep(QStringLiteral("inspect"), QStringLiteral("读取时间线与上下文"),
+                trimmed.left(32), QStringLiteral("running"));
+    if (m_timeline) {
+        const double inspectAt =
+            (m_owner && m_owner->playbackController()) ? m_owner->playbackController()->outputTime()
+                                                       : 0.0;
+        m_timeline->showAgentTimelineFeedback(
+            inspectAt, QStringLiteral("正在分析时间线与语音上下文"), {}, 4500);
+    }
     appendMessage(QStringLiteral("user"), trimmed);
     const QString prov = provider();
     if (prov == QLatin1String("claude") || prov == QLatin1String("codex") ||
         prov == QLatin1String("antigravity") || prov == QLatin1String("customCli")) {
+        setTurnStep(QStringLiteral("inspect"), QStringLiteral("读取时间线与上下文"),
+                    QStringLiteral("已就绪"), QStringLiteral("done"));
+        setTurnStep(QStringLiteral("exec"), QStringLiteral("调用本地托管 CLI"), prov,
+                    QStringLiteral("running"));
         sendCliPrompt(trimmed);
         return;
     }

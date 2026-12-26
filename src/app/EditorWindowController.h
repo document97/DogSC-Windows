@@ -278,6 +278,9 @@ class EditorWindowController : public QObject {
     QObject *libraryObject() const {
         return m_library.get();
     }
+    AppPreferences *preferences() const {
+        return m_preferences;
+    }
     EditorAiAssistantController *aiAssistant() const {
         return m_aiAssistant.get();
     }

@@ -162,6 +162,36 @@ QString AppPreferences::aiCustomCliCommand() const {
 void AppPreferences::setAiCustomCliCommand(const QString &cmd) {
     setValue("ai.custom-cli-command", cmd.trimmed());
 }
+QString AppPreferences::asrBackend() const {
+    const QString raw = value("ai.asr.backend", "auto").toString().trimmed();
+    if (raw == "whisperApi" || raw == "whisperCli")
+        return raw;
+    return QStringLiteral("auto");
+}
+void AppPreferences::setAsrBackend(const QString &backend) {
+    const QString b =
+        (backend == "whisperApi" || backend == "whisperCli") ? backend : QStringLiteral("auto");
+    setValue("ai.asr.backend", b);
+}
+QString AppPreferences::asrApiUrl() const {
+    return value("ai.asr.api-url", "").toString().trimmed();
+}
+void AppPreferences::setAsrApiUrl(const QString &url) {
+    setValue("ai.asr.api-url", url.trimmed());
+}
+QString AppPreferences::asrModel() const {
+    const QString stored = value("ai.asr.model", "whisper-1").toString().trimmed();
+    return stored.isEmpty() ? QStringLiteral("whisper-1") : stored;
+}
+void AppPreferences::setAsrModel(const QString &model) {
+    setValue("ai.asr.model", model.trimmed());
+}
+QString AppPreferences::whisperCliPath() const {
+    return value("ai.asr.whisper-cli-path", "").toString().trimmed();
+}
+void AppPreferences::setWhisperCliPath(const QString &path) {
+    setValue("ai.asr.whisper-cli-path", path.trimmed());
+}
 bool AppPreferences::autoCheckUpdatesEnabled() const {
     return value("app.updates.auto-check", true).toBool();
 }

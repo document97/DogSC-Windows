@@ -27,6 +27,8 @@
 #include "core/SubtitleSrt.h"
 #include "core/RecorderProject.h"
 #include "core/ScreenMotion.h"
+#include "core/SoundSynth.h"
+#include "core/SpeechAnalysis.h"
 #include "core/StickerTransition.h"
 #include "core/Timeline.h"
 #include "core/Zoom.h"
@@ -2794,6 +2796,98 @@ class CoreTests : public QObject {
         QVERIFY(recoloredHtml.contains(QStringLiteral("#22C55E")));
         QVERIFY(recoloredHtml.contains(QStringLiteral("rgba(34, 197, 94, 0.35)")));
         QVERIFY(recoloredHtml.contains(QStringLiteral("window.render = function(t){ return t * 2; };")));
+    }
+
+    void phase10SpeechAnalysisAndSoundSynthContract() {
+        // 1. SpeechAnalysis::analyzePausesFromWaveform detects silence between two spoken tones.
+        constexpr int kSampleRate = 16000;
+        QVector<float> pcm(kSampleRate * 3, 0.0f); // 3.0s total: [0..1s] tone, [1..2s] silence, [2..3s] tone
+        for (int i = 0; i < kSampleRate; ++i) {
+            const float s = 0.45f * std::sin(2.0f * 3.1415926f * 440.0f * i / kSampleRate);
+            pcm[i] = s;
+            pcm[kSampleRate * 2 + i] = s;
+        }
+        const auto pauses = SpeechAnalysis::analyzePausesFromWaveform(pcm, kSampleRate, 0.45, -38.0);
+        QCOMPARE(pauses.size(), 1);
+        QVERIFY(pauses.first().start >= 0.95 && pauses.first().start <= 1.15);
+        QVERIFY(pauses.first().end >= 1.85 && pauses.first().end <= 2.05);
+        QVERIFY(pauses.first().duration >= 0.80);
+        QVERIFY(pauses.first().confidence > 0.5);
+
+        // 2. SpeechAnalysis::detectRepeatedTakes flags both Chinese false starts and English retakes.
+        SubtitleCue zh1;
+        zh1.id = QStringLiteral("00000000-0000-4000-8000-000000001001");
+        zh1.timing = OverlayTiming{0.5, 1.2};
+        zh1.text = QStringLiteral("今天我们来演示");
+        SubtitleCue zh2;
+        zh2.id = QStringLiteral("00000000-0000-4000-8000-000000001002");
+        zh2.timing = OverlayTiming{2.0, 2.5};
+        zh2.text = QStringLiteral("今天我们来演示全新的语音剪辑功能");
+
+        SubtitleCue en1;
+        en1.id = QStringLiteral("00000000-0000-4000-8000-000000001003");
+        en1.timing = OverlayTiming{12.0, 1.5};
+        en1.text = QStringLiteral("Let us open the timeline editor now");
+        SubtitleCue en2;
+        en2.id = QStringLiteral("00000000-0000-4000-8000-000000001004");
+        en2.timing = OverlayTiming{14.0, 1.8};
+        en2.text = QStringLiteral("Let us open the timeline editor now!");
+
+        const auto repeats = SpeechAnalysis::detectRepeatedTakes({zh1, zh2, en1, en2});
+        QCOMPARE(repeats.size(), 2);
+        QCOMPARE(repeats[0].firstCueId, zh1.id);
+        QCOMPARE(repeats[0].secondCueId, zh2.id);
+        QCOMPARE(repeats[1].firstCueId, en1.id);
+        QCOMPARE(repeats[1].secondCueId, en2.id);
+
+        // 3. SpeechAnalysis::alignSubtitlesPreservingEdits keeps manuallyEdited cues verbatim.
+        SubtitleCue manual = zh2;
+        manual.text = QStringLiteral("手动精修字幕（不可覆盖）");
+        manual.manuallyEdited = true;
+        SubtitleCue unedited = zh1;
+        unedited.manuallyEdited = false;
+
+        SubtitleCue incomingOverlap = zh2;
+        incomingOverlap.text = QStringLiteral("ASR 自动识别版本");
+        SubtitleCue incomingFresh;
+        incomingFresh.id = QStringLiteral("00000000-0000-4000-8000-000000001005");
+        incomingFresh.timing = OverlayTiming{6.0, 1.5};
+        incomingFresh.text = QStringLiteral("新增字幕条");
+
+        const auto aligned = SpeechAnalysis::alignSubtitlesPreservingEdits(
+            {unedited, manual}, {incomingOverlap, incomingFresh});
+        QCOMPARE(aligned.size(), 2);
+        QCOMPARE(aligned[0].id, manual.id);
+        QCOMPARE(aligned[0].text, QStringLiteral("手动精修字幕（不可覆盖）"));
+        QCOMPARE(aligned[0].manuallyEdited, true);
+        QCOMPARE(aligned[1].id, incomingFresh.id);
+
+        // 4. SoundSynth::writeWavFile produces valid RIFF/WAVE headers & non-zero PCM for multiple presets.
+        QTemporaryDir tmpDir;
+        QVERIFY(tmpDir.isValid());
+        for (const QString &preset : {QStringLiteral("whoosh"), QStringLiteral("pop"), QStringLiteral("chime")}) {
+            SoundSynthParams params;
+            params.preset = preset;
+            const QString wavPath = tmpDir.filePath(preset + QStringLiteral(".wav"));
+            QString err;
+            QVERIFY2(SoundSynth::writeWavFile(wavPath, params, &err), qPrintable(err));
+            QFile f(wavPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray bytes = f.readAll();
+            QVERIFY(bytes.size() > 44);
+            QCOMPARE(bytes.mid(0, 4), QByteArray("RIFF"));
+            QCOMPARE(bytes.mid(8, 4), QByteArray("WAVE"));
+            QCOMPARE(bytes.mid(12, 4), QByteArray("fmt "));
+            QCOMPARE(bytes.mid(36, 4), QByteArray("data"));
+            bool hasNonZero = false;
+            for (qsizetype i = 44; i < bytes.size(); ++i) {
+                if (bytes[i] != 0) {
+                    hasNonZero = true;
+                    break;
+                }
+            }
+            QVERIFY(hasNonZero);
+        }
     }
 };
 QTEST_GUILESS_MAIN(CoreTests)

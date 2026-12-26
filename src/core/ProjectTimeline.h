@@ -313,6 +313,7 @@ struct SubtitleCue {
     OverlayTiming timing{0, 2.5};
     QString text;
     std::optional<QString> secondaryText;
+    bool manuallyEdited = false;
     static SubtitleCue decode(const QJsonObject &);
     QJsonObject encode() const;
 };

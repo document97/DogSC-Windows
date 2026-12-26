@@ -174,6 +174,10 @@ class EditorTimelineController : public QObject {
     Q_PROPERTY(double voiceoverStartTime READ voiceoverStartTime NOTIFY voiceoverChanged)
     Q_PROPERTY(double voiceoverDuration READ voiceoverDuration NOTIFY voiceoverChanged)
     Q_PROPERTY(QVariantList voiceoverLivePeaks READ voiceoverLivePeaks NOTIFY voiceoverChanged)
+    Q_PROPERTY(bool agentTimelineActive READ agentTimelineActive NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(double agentInspectionTime READ agentInspectionTime NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(QString agentActivityLabel READ agentActivityLabel NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(QVariantList agentInkRanges READ agentInkRanges NOTIFY agentFeedbackChanged)
 
   public:
     using VoiceoverRecorderFactory = std::function<std::unique_ptr<VoiceoverRecorderBackend>()>;
@@ -268,9 +272,21 @@ class EditorTimelineController : public QObject {
         return m_filmstripRevision;
     }
 
-    // Waveform sampling for TimelineWaveformItem.
+    // Waveform sampling for TimelineWaveformItem & SpeechAnalysis.
     QVector<double> sampleMergedWaveform(double width, double outputStart,
                                          double outputDuration) const;
+    QVector<float> mergedWaveformPeaks() const;
+
+    // Live AI timeline inspection pointer & blue ink overlay.
+    bool agentTimelineActive() const { return m_agentTimelineActive; }
+    double agentInspectionTime() const { return m_agentInspectionTime; }
+    QString agentActivityLabel() const { return m_agentActivityLabel; }
+    QVariantList agentInkRanges() const { return m_agentInkRanges; }
+    Q_INVOKABLE void showAgentTimelineFeedback(double inspectionTime,
+                                               const QString &activityLabel,
+                                               const QVariantList &inkRanges = {},
+                                               int autoClearMs = 2800);
+    Q_INVOKABLE void clearAgentTimelineFeedback();
     // Cached filmstrip frames for TimelineFilmstripItem + async trigger.
     QHash<qint64, QImage> filmstripFrames(double sourceStart, double sourceDuration) const;
     void requestFilmstripTiles(double sourceStart, double sourceDuration, QSizeF clipSize,
@@ -432,6 +448,7 @@ class EditorTimelineController : public QObject {
     void waveformChanged();
     void filmstripChanged();
     void voiceoverChanged();
+    void agentFeedbackChanged();
     void errorOccurred(const QString &message);
 
   private:
@@ -526,6 +543,13 @@ class EditorTimelineController : public QObject {
     QString m_voiceoverRelPath;
     QString m_voiceoverAbsPath;
     QVariantList m_voiceoverLivePeaks;
+
+    // Live AI timeline inspection pointer & ink overlay.
+    QTimer *m_agentFeedbackTimer = nullptr;
+    bool m_agentTimelineActive = false;
+    double m_agentInspectionTime = -1.0;
+    QString m_agentActivityLabel;
+    QVariantList m_agentInkRanges;
 };
 
 } // namespace dogsc

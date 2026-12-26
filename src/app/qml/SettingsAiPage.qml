@@ -256,4 +256,118 @@ Column {
             }
         }
     }
+
+    Rectangle {
+        width: page.innerWidth
+        height: asrCol.implicitHeight + 28
+        radius: 16
+        color: Qt.alpha(theme.chrome, 0.045)
+        border.width: 1
+        border.color: Qt.alpha(theme.chrome, 0.09)
+
+        Column {
+            id: asrCol
+            x: 14; y: 14
+            width: parent.width - 28
+            spacing: 10
+            Text {
+                text: qsTr("语音识别与字幕对齐（零臃肿 ASR）")
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                color: theme.ink
+            }
+            Text {
+                width: parent.width
+                text: qsTr("不内置大型模型权重：优先复用本机已安装的 whisper-cli / faster-whisper，或调用兼容 OpenAI /audio/transcriptions 的 Whisper API，并支持本地 SRT 导入。")
+                font.pixelSize: 11
+                color: theme.muted
+                wrapMode: Text.WordWrap
+            }
+            Row {
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "auto", label: qsTr("自动检测") },
+                        { id: "whisperApi", label: qsTr("Whisper API") },
+                        { id: "whisperCli", label: qsTr("本地 Whisper CLI") }
+                    ]
+                    SettingsPillButton {
+                        compact: true
+                        text: modelData.label
+                        prominent: settings.asrBackend === modelData.id
+                        onClicked: settings.asrBackend = modelData.id
+                    }
+                }
+            }
+            Column {
+                width: parent.width; spacing: 4
+                Text { text: qsTr("Whisper API 地址（留空则沿用上方 AI Base URL）"); font.pixelSize: 11; color: theme.muted }
+                Rectangle {
+                    width: parent.width; height: 32; radius: 8
+                    color: theme.thumb
+                    border.width: 1
+                    border.color: asrApiUrlInput.activeFocus ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.14)
+                    TextInput {
+                        id: asrApiUrlInput
+                        objectName: "settings.ai.asr-api-url"
+                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        text: settings.asrApiUrl
+                        onTextChanged: if (activeFocus && text !== settings.asrApiUrl) settings.asrApiUrl = text
+                        font.family: "Consolas"; font.pixelSize: 12
+                        color: theme.ink
+                        selectByMouse: true
+                        clip: true
+                    }
+                }
+            }
+            Row {
+                width: parent.width; spacing: 10
+                Column {
+                    width: (parent.width - 10) * 0.42; spacing: 4
+                    Text { text: qsTr("ASR 模型名"); font.pixelSize: 11; color: theme.muted }
+                    Rectangle {
+                        width: parent.width; height: 32; radius: 8
+                        color: theme.thumb
+                        border.width: 1
+                        border.color: asrModelInput.activeFocus ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.14)
+                        TextInput {
+                            id: asrModelInput
+                            objectName: "settings.ai.asr-model"
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            text: settings.asrModel
+                            onTextChanged: if (activeFocus && text !== settings.asrModel) settings.asrModel = text
+                            font.family: "Consolas"; font.pixelSize: 12
+                            color: theme.ink
+                            selectByMouse: true
+                            clip: true
+                        }
+                    }
+                }
+                Column {
+                    width: (parent.width - 10) * 0.58; spacing: 4
+                    Text { text: qsTr("本地 whisper-cli 路径（可选，留空自动探测 PATH）"); font.pixelSize: 11; color: theme.muted }
+                    Rectangle {
+                        width: parent.width; height: 32; radius: 8
+                        color: theme.thumb
+                        border.width: 1
+                        border.color: whisperCliInput.activeFocus ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.14)
+                        TextInput {
+                            id: whisperCliInput
+                            objectName: "settings.ai.whisper-cli-path"
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            verticalAlignment: TextInput.AlignVCenter
+                            text: settings.whisperCliPath
+                            onTextChanged: if (activeFocus && text !== settings.whisperCliPath) settings.whisperCliPath = text
+                            font.family: "Consolas"; font.pixelSize: 12
+                            color: theme.ink
+                            selectByMouse: true
+                            clip: true
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

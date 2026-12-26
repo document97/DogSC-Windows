@@ -2374,6 +2374,62 @@ Item {
                         color: Qt.alpha(theme.platinumAccent, 0.8)
                     }
 
+                    // Blue AI ink range overlays & vertical AI inspection pointer.
+                    Repeater {
+                        model: tl.agentTimelineActive ? tl.agentInkRanges : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property real startX: root.docXForTime(modelData.startTime || 0)
+                            readonly property real endX: root.docXForTime(modelData.endTime || 0)
+                            x: Math.round(Math.min(startX, endX))
+                            y: 26
+                            width: Math.max(4, Math.round(Math.abs(endX - startX)))
+                            height: Math.max(0, docCanvas.height - 26)
+                            radius: 4
+                            z: 42
+                            color: modelData.kind === "cut"
+                                   ? Qt.rgba(0.93, 0.27, 0.27, 0.16)
+                                   : Qt.rgba(0.23, 0.51, 0.96, 0.16)
+                            border.width: 1
+                            border.color: modelData.kind === "cut"
+                                          ? Qt.rgba(0.93, 0.27, 0.27, 0.55)
+                                          : Qt.rgba(0.23, 0.51, 0.96, 0.62)
+                        }
+                    }
+
+                    Item {
+                        visible: tl.agentTimelineActive && tl.agentInspectionTime >= 0 && tl.duration > 0
+                        x: Math.round(root.docXForTime(tl.agentInspectionTime))
+                        y: 0; width: 1; height: docCanvas.height; z: 46
+                        Rectangle { x: -1; y: 0; width: 2; height: parent.height; color: "#3B82F6" }
+                        Rectangle {
+                            x: -5; y: 2
+                            width: 10; height: 10; radius: 5
+                            color: "#3B82F6"
+                            border.width: 1; border.color: theme.base
+                        }
+                        Rectangle {
+                            visible: tl.agentActivityLabel.length > 0
+                            x: 8; y: 2
+                            height: 18
+                            width: Math.min(200, aiPtrLabel.implicitWidth + 12)
+                            radius: 9
+                            color: "#2563EB"
+                            Text {
+                                id: aiPtrLabel
+                                anchors.centerIn: parent
+                                width: parent.width - 10
+                                text: tl.agentActivityLabel
+                                font.family: theme.fontFamily
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                                color: "#FFFFFF"
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                        }
+                    }
+
                     // Vertical red Playhead spanning all lanes + top capsule grip.
                     Item {
                         visible: tl.duration > 0

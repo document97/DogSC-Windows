@@ -38,6 +38,8 @@ class EditorAiAssistantController : public QObject {
     Q_PROPERTY(QString cliUpdateState READ cliUpdateState NOTIFY cliUpdateChanged)
     Q_PROPERTY(QString cliUpdateMessage READ cliUpdateMessage NOTIFY cliUpdateChanged)
     Q_PROPERTY(QString cliPath READ cliPath CONSTANT)
+    Q_PROPERTY(QVariantList turnProgressSteps READ turnProgressSteps NOTIFY turnProgressChanged)
+    Q_PROPERTY(QString asrAvailabilityBadge READ asrAvailabilityBadge NOTIFY stateChanged)
 
   public:
     EditorAiAssistantController(EditorWindowController *owner, AppPreferences *preferences,
@@ -78,6 +80,10 @@ class EditorAiAssistantController : public QObject {
     QVariantList messages() const {
         return m_messages;
     }
+    QVariantList turnProgressSteps() const {
+        return m_turnProgressSteps;
+    }
+    QString asrAvailabilityBadge() const;
     bool hasApiConfigured() const;
     bool canUndoLastEdit() const {
         return m_lastEditCanUndo && m_store && m_store->canUndo() &&
@@ -108,6 +114,7 @@ class EditorAiAssistantController : public QObject {
     Q_INVOKABLE void copyBridgeInfo();
     Q_INVOKABLE void checkCliUpdate(const QString &providerId = QString());
     Q_INVOKABLE void refreshCliAvailability();
+    Q_INVOKABLE void clearTurnProgress();
 
   signals:
     void panelVisibleChanged();
@@ -115,6 +122,7 @@ class EditorAiAssistantController : public QObject {
     void stateChanged();
     void bridgeChanged();
     void cliUpdateChanged();
+    void turnProgressChanged();
 
   private:
     QString conversationFilePath() const;
@@ -124,6 +132,8 @@ class EditorAiAssistantController : public QObject {
                        const QString &actionSummary = QString{}, bool edited = false);
     void updateStreamingMessage(int index, const QString &text,
                                 const QString &actionSummary = QString{}, bool edited = false);
+    void setTurnStep(const QString &id, const QString &title, const QString &detail,
+                     const QString &state);
     void sendRemoteCompletion(const QString &prompt, int turnIndex = 0,
                               const QString &extraToolContext = QString{});
     void sendCliPrompt(const QString &prompt);
@@ -155,6 +165,7 @@ class EditorAiAssistantController : public QObject {
     QString m_cliUpdateState = QStringLiteral("idle");
     QString m_cliUpdateMessage;
     QVariantList m_messages;
+    QVariantList m_turnProgressSteps;
 };
 
 } // namespace dogsc

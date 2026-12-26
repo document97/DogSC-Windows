@@ -110,6 +110,18 @@ void AppSettingsController::setAiProvider(const QString &provider) {
 void AppSettingsController::setAiCustomCliCommand(const QString &cmd) {
     m_preferences->setAiCustomCliCommand(cmd);
 }
+void AppSettingsController::setAsrBackend(const QString &backend) {
+    m_preferences->setAsrBackend(backend);
+}
+void AppSettingsController::setAsrApiUrl(const QString &url) {
+    m_preferences->setAsrApiUrl(url);
+}
+void AppSettingsController::setAsrModel(const QString &model) {
+    m_preferences->setAsrModel(model);
+}
+void AppSettingsController::setWhisperCliPath(const QString &path) {
+    m_preferences->setWhisperCliPath(path);
+}
 void AppSettingsController::setAgentBridgeEnabled(bool enabled) {
     m_preferences->setAgentBridgeEnabled(enabled);
 }
