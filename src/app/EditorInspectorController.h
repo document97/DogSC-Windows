@@ -39,8 +39,9 @@ class EditorInspectorController : public QObject {
     // Crop inspector
     Q_PROPERTY(QVariantMap cropInfo READ cropInfo NOTIFY stateChanged)
 
-    // Frame: Background, Layout, Mockup
+    // Frame: Background, Layout, Mockup, Effects
     Q_PROPERTY(QVariantMap canvas READ canvasMap NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList builtInSceneLooks READ builtInSceneLooksList CONSTANT)
     Q_PROPERTY(QVariantList wallpaperGroups READ wallpaperGroups NOTIFY wallpapersChanged)
     Q_PROPERTY(QVariantList wallpaperVideoGroups READ wallpaperVideoGroups NOTIFY wallpapersChanged)
     Q_PROPERTY(bool wallpapersLoading READ wallpapersLoading NOTIFY wallpapersChanged)
@@ -125,6 +126,7 @@ class EditorInspectorController : public QObject {
     // Read models
     QVariantMap cropInfo() const;
     QVariantMap canvasMap() const;
+    QVariantList builtInSceneLooksList() const;
     QVariantList wallpaperGroups() const;
     QVariantList wallpaperVideoGroups() const;
     bool wallpapersLoading() const;
@@ -183,6 +185,21 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE void setScreenFrameStyle(const QString &styleId);
     Q_INVOKABLE void resetScreenFrameDefaults();
     Q_INVOKABLE void setScreenFrameText(const QString &field, const QString &text);
+
+    // Screen optics, lens textures, picture color & built-in scene looks
+    Q_INVOKABLE void applyBuiltInSceneLook(const QString &lookId);
+    Q_INVOKABLE void setPictureColorLook(const QString &lookId);
+    Q_INVOKABLE void setPictureColorNumber(const QString &field, double value, bool live,
+                                           const QString &actionName);
+    Q_INVOKABLE void resetPictureColor();
+    Q_INVOKABLE void setScreenLensScope(const QString &scopeId);
+    Q_INVOKABLE void setScreenLensTexture(const QString &textureId);
+    Q_INVOKABLE void setScreenLensBool(const QString &field, bool value, const QString &actionName);
+    Q_INVOKABLE void setScreenLensNumber(const QString &field, double value, bool live,
+                                         const QString &actionName);
+    Q_INVOKABLE void resetScreenLens();
+    Q_INVOKABLE void addScreenEffectClipAtPlayhead();
+    Q_INVOKABLE void deleteScreenEffectClip(const QString &clipId);
 
     // Crop numeric steppers
     Q_INVOKABLE void setCropEdgePixels(const QString &edge, int pixels);
@@ -263,7 +280,10 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE void setCursorAsset(const QString &assetId);
     Q_INVOKABLE void setCursorNumber(const QString &field, double value, bool live,
                                      const QString &actionName);
+    Q_INVOKABLE void setCursorVisible(bool visible);
+    Q_INVOKABLE void setCursorPressesOnClick(bool presses);
     Q_INVOKABLE void setCursorHideWhenIdle(bool hide);
+    Q_INVOKABLE void saveCursorStyleAsDefault();
     Q_INVOKABLE void adjustCursorTimingMs(int deltaMs);
     Q_INVOKABLE void resetCursorTiming();
     Q_INVOKABLE void setCursorClickStyle(const QString &style);

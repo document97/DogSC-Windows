@@ -19,18 +19,30 @@ Column {
 
         EditorSectionCard {
             title: qsTr("光标样式")
+            EditorToggleSwitch {
+                title: qsTr("显示光标")
+                checked: insp.cursor.isVisible !== undefined ? !!insp.cursor.isVisible : !insp.cursor.isHidden
+                onToggled: v => insp.setCursorVisible(v)
+            }
             EditorSegmentedControl {
+                visible: !insp.cursor.isHidden
                 currentId: insp.cursor.assetId || "system.automatic"
                 options: insp.cursorAssets
                 onSelected: id => insp.setCursorAsset(id)
             }
             EditorBarSlider {
                 visible: !insp.cursor.isHidden
-                title: qsTr("大小"); value: insp.cursor.size || 1.25; minValue: 0.25; maxValue: 6.0; format: "multiplier"
+                title: qsTr("大小"); value: insp.cursor.size || 1.3; minValue: 0.25; maxValue: 6.0; format: "multiplier"
                 onBeginEdit: insp.beginContinuousEdit("cursor")
                 onValueMoved: v => insp.setCursorNumber("size", v, true, qsTr("调整光标大小"))
                 onEndEdit: insp.commitContinuousEdit(qsTr("调整光标大小"))
                 onCancelEdit: insp.cancelContinuousEdit()
+            }
+            EditorToggleSwitch {
+                visible: !insp.cursor.isHidden
+                title: qsTr("点击时按压缩放")
+                checked: insp.cursor.pressesOnClick !== undefined ? !!insp.cursor.pressesOnClick : true
+                onToggled: v => insp.setCursorPressesOnClick(v)
             }
             EditorToggleSwitch {
                 visible: !insp.cursor.isHidden
@@ -46,6 +58,14 @@ Column {
                 onEndEdit: insp.commitContinuousEdit(qsTr("调整静止隐藏延迟"))
                 onCancelEdit: insp.cancelContinuousEdit()
             }
+            Rectangle {
+                visible: !insp.cursor.isHidden
+                width: parent.width; height: 28; radius: 8
+                color: Qt.alpha(theme.chrome, saveCursorDefMa.containsMouse ? 0.10 : 0.05)
+                border.width: 1; border.color: Qt.alpha(theme.chrome, 0.08)
+                Text { anchors.centerIn: parent; text: qsTr("设为新录制默认光标样式"); font.family: theme.fontFamily; font.pointSize: 8.25; color: theme.primaryText }
+                MouseArea { id: saveCursorDefMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: insp.saveCursorStyleAsDefault() }
+            }
         }
 
         EditorSectionCard {
@@ -54,6 +74,15 @@ Column {
             collapsible: true
             expanded: false
             detailText: insp.cursor.timingLabel || "0 ms"
+            EditorBarSlider {
+                title: qsTr("时间偏移（秒）")
+                value: insp.cursor.timeOffset || 0.0
+                minValue: -0.5; maxValue: 0.5; format: "decimal2"
+                onBeginEdit: insp.beginContinuousEdit("cursor")
+                onValueMoved: v => insp.setCursorNumber("timeOffset", v, true, qsTr("调整光标时间偏移"))
+                onEndEdit: insp.commitContinuousEdit(qsTr("调整光标时间偏移"))
+                onCancelEdit: insp.cancelContinuousEdit()
+            }
             Row {
                 width: parent.width; spacing: 6
                 Repeater {

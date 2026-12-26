@@ -12,7 +12,7 @@ std::optional<FrameCursorScene> cursorScene(const std::optional<PointerSample> &
                                             std::optional<CursorAssetMetrics> metrics,
                                             const QHash<QString, CursorAssetMetrics> &byId,
                                             const FrameScreenScene &screen, QSizeF canvas) {
-    if (!sample)
+    if (!sample || !p.cursorStyle.effectivelyVisible())
         return std::nullopt;
     const auto asset =
         p.cursorStyle.assetId == "system.automatic"
@@ -30,8 +30,16 @@ std::optional<FrameCursorScene> cursorScene(const std::optional<PointerSample> &
         return std::nullopt;
     const CompositionPoint point{screen.finalRect.x + local.x * screen.finalRect.width,
                                  screen.finalRect.y + local.y * screen.finalRect.height};
+    double pressScale = 1.0;
+    if (p.cursorStyle.pressesOnClick && sample->isClicking) {
+        const double phase = sample->clickPhase ? sample->clickPhase->progress : 0.15;
+        if (phase >= 0.0 && phase < 0.45) {
+            const double press = std::sin(std::clamp(phase / 0.45, 0.0, 1.0) * std::numbers::pi);
+            pressScale = 1.0 - 0.14 * press;
+        }
+    }
     const auto layout = cursorLayout(point, std::min(canvas.width(), canvas.height()),
-                                     p.cursorStyle.size, *metrics);
+                                     p.cursorStyle.size * pressScale, *metrics);
     if (!layout)
         return std::nullopt;
     const FrameShadow shadow{HexColor{HexColor::black},
@@ -50,7 +58,8 @@ std::optional<FrameCursorScene> cursorScene(const std::optional<PointerSample> &
                             std::clamp(p.cursorStyle.clickScale, .4, 3.0),
                             std::isfinite(sample->rotationRadians) ? sample->rotationRadians : 0,
                             shadow,
-                            FrameCursorAttachment::screen};
+                            FrameCursorAttachment::screen,
+                            pressScale};
 }
 FrameStickerScene stickerScene(const StickerTransitionSample &s) {
     const auto &c = s.clip;
@@ -199,6 +208,65 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
     std::optional<CompositionPoint> pointerPosition;
     if (pointer.position)
         pointerPosition = CompositionPoint{pointer.position->x(), pointer.position->y()};
+    const auto activeScreenClip = screenTrack->activeClip(time);
+    double shotWeight = std::clamp(geometry.screen.zoom.framingProgress, 0.0, 1.0);
+    if (activeScreenClip) {
+        const double elapsed = std::max(time - activeScreenClip->timing.startTime, 0.0);
+        const double enterDur = std::max(activeScreenClip->timing.leadInDuration, 1e-4);
+        const double screenWeight = std::clamp(elapsed / enterDur, 0.0, 1.0);
+        shotWeight = std::max(shotWeight, screenWeight);
+    }
+    std::optional<RecordingLens> shotOverride;
+    uint32_t shotOverrideComponents = LensComponents::none;
+    if (activeScreenClip && activeScreenClip->lens &&
+        activeScreenClip->lensComponents != LensComponents::none) {
+        shotOverride = activeScreenClip->lens;
+        shotOverrideComponents = activeScreenClip->lensComponents;
+    } else if (activeZoom && activeZoom->lens &&
+               activeZoom->lensComponents != LensComponents::none) {
+        shotOverride = activeZoom->lens;
+        shotOverrideComponents = activeZoom->lensComponents;
+    }
+    const ScreenLook screenLook = evaluateScreenLook(
+        p.canvas.lens, shotWeight, shotOverride, shotOverrideComponents,
+        p.timeline.screenEffectClips, time, r.outputDuration.value_or(0.0));
+    ScreenExposure screenExposure;
+    double motionBlurStrength = 0.0;
+    if (evaluateMotionBlurEnabled(p.canvas.lens, shotWeight, shotOverride,
+                                  shotOverrideComponents, motionBlurStrength)) {
+        constexpr double dt = 1.0 / 120.0;
+        const double tPrev = std::max(time - dt, 0.0);
+        const double tNext = time + dt;
+        const auto gPrev = evaluateComposition(
+            p, tPrev, width, height, r.sourceAspectRatio, cameraAspect, styleScale, automaticFocus,
+            inheritedFocus, reanchor, &zoom, screenTrack, r.cameraMotionTrack, screenAutomaticFocus,
+            screenInheritedFocus);
+        const auto gNext = evaluateComposition(
+            p, tNext, width, height, r.sourceAspectRatio, cameraAspect, styleScale, automaticFocus,
+            inheritedFocus, reanchor, &zoom, screenTrack, r.cameraMotionTrack, screenAutomaticFocus,
+            screenInheritedFocus);
+        const double span = std::max(tNext - tPrev, 1e-4);
+        const double shutter = (1.0 / 60.0) * motionBlurStrength;
+        const double dx = (gNext.screen.finalRect.midX() - gPrev.screen.finalRect.midX()) / span * shutter;
+        const double dy = (gNext.screen.finalRect.midY() - gPrev.screen.finalRect.midY()) / span * shutter;
+        const double dw = (gNext.screen.finalRect.width - gPrev.screen.finalRect.width) / span * shutter;
+        const double dh = (gNext.screen.finalRect.height - gPrev.screen.finalRect.height) / span * shutter;
+        screenExposure.constant = {dx, dy};
+        screenExposure.linearX = {dw * 0.5, 0.0};
+        screenExposure.linearY = {0.0, dh * 0.5};
+        screenExposure.strength = motionBlurStrength;
+    }
+    const bool isCameraOnly = p.capture.source == CaptureSource::cameraOnly;
+    CompositionPoint opticsFocus{0.5, 0.5};
+    if (p.canvas.lens.tracksCursor && pointerPosition) {
+        const auto crop = p.canvas.crop.clamped();
+        opticsFocus = {std::clamp((pointerPosition->x - crop.x) / std::max(crop.width, 1e-4), 0.0, 1.0),
+                       std::clamp((pointerPosition->y - crop.y) / std::max(crop.height, 1e-4), 0.0, 1.0)};
+    } else if (activeZoom) {
+        opticsFocus = geometry.screen.zoom.focus;
+    }
+    const double opticsMag =
+        std::max(geometry.screen.viewport.scale * screenGeometry.manualScale, 1.0);
     FrameScreenScene screen{p.canvas.crop.clamped(),
                             screenGeometry.fittedRect,
                             screenGeometry.baseRect,
@@ -211,13 +279,16 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                             shadow,
                             decoration,
                             mosaics,
-                            evaluateFocusScene(activeZoom, screenTrack->activeClip(time),
+                            evaluateFocusScene(activeZoom, activeScreenClip,
                                                geometry.screen.zoom.focus, p.canvas.crop,
                                                pointerPosition, time, p.motion),
                             std::clamp(opening.opacity, 0.0, 1.0),
-                            p.capture.source == CaptureSource::cameraOnly
-                                ? p.camera.beauty.clamped()
-                                : CameraBeautySettings{}};
+                            isCameraOnly ? p.camera.beauty.clamped() : CameraBeautySettings{},
+                            screenLook,
+                            screenExposure,
+                            isCameraOnly ? PictureColor{} : p.canvas.pictureColor.clamped(),
+                            opticsFocus,
+                            opticsMag};
     std::optional<FrameCameraScene> camera;
     if (geometry.camera) {
         const auto &evaluation = *geometry.camera;
@@ -247,7 +318,8 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
             p.camera.isHidden ? 0
                               : std::clamp(evaluation.opacity * cameraOpening.opacity, 0.0, 1.0),
             p.camera.isMirrored,
-            p.camera.beauty.clamped()};
+            p.camera.beauty.clamped(),
+            isCameraOnly ? p.canvas.pictureColor.clamped() : PictureColor{}};
     }
     const QSizeF canvas(width, height);
     const auto cursor =

@@ -142,7 +142,8 @@ void validateTimeline(const ProjectTimeline &t, std::optional<double> fullSource
                     finite(c.exitProgressOffset, 0, 1) &&
                     optionalRange(c.preferredEnterDuration, 0, 5) &&
                     optionalRange(c.preferredExitDuration, 0, 5) && curveValid(c.customCurve) &&
-                    (!c.focusEffect || c.focusEffect->isValid()),
+                    (!c.focusEffect || c.focusEffect->isValid()) &&
+                    (!c.lens || c.lens->isValid()),
                 "缩放轨道中存在无效片段。");
         if (i > 0) {
             const auto &p = zoom[i - 1];
@@ -157,7 +158,8 @@ void validateTimeline(const ProjectTimeline &t, std::optional<double> fullSource
         return normalized(s.position) && std::isfinite(s.scale) && s.scale > 0 &&
                std::isfinite(s.rotationX) && std::isfinite(s.rotationY) &&
                std::isfinite(s.rotationZ) && std::isfinite(s.perspective) && s.perspective >= 0 &&
-               (!c.focusEffect || c.focusEffect->isValid());
+               (!c.focusEffect || c.focusEffect->isValid()) &&
+               (!c.lens || c.lens->isValid());
     });
     validateMotionClips(t.cameraMotionClips, "摄像运动", [](const auto &c) {
         const auto &s = c.target;
@@ -238,6 +240,14 @@ void validateTimeline(const ProjectTimeline &t, std::optional<double> fullSource
                     finite(c.exitDuration, 0, 3) && finite(c.playbackRate, .1, 8),
                 "动效轨道中存在无效片段。");
     }
+    QSet<QString> screenEffectIds;
+    for (const auto &c : t.screenEffectClips) {
+        require(!screenEffectIds.contains(c.id), "画面特效轨道中存在重复片段。");
+        screenEffectIds.insert(c.id);
+        require(std::isfinite(c.startTime) && c.startTime >= 0 && std::isfinite(c.duration) &&
+                    c.duration > 0 && std::isfinite(c.endTime()) && c.lens.isValid(),
+                "画面特效轨道中存在无效片段。");
+    }
     for (auto it = t.segmentSceneStyles.cbegin(); it != t.segmentSceneStyles.cend(); ++it) {
         require(segmentIds.contains(it.key()), "片段独立外观引用了不存在的主片段。");
     }
@@ -259,8 +269,9 @@ void validateProject(const RecorderProject &p) {
                 optionalRange(c.screenFrameContentCornerRadius, 0, 160) &&
                 characterCount(c.screenFrameTitle) <= 120 &&
                 characterCount(c.screenFrameBrowserAddress) <= 240 && c.crop.x == crop.x &&
-                c.crop.y == crop.y && c.crop.width == crop.width && c.crop.height == crop.height,
-            "画布参数无效：包含越界、非有限或无效裁切值。");
+                c.crop.y == crop.y && c.crop.width == crop.width && c.crop.height == crop.height &&
+                c.lens.isValid() && c.pictureColor.isValid(),
+            "画布参数无效：包含越界、非有限或无效裁切/光学/调色值。");
     const auto &cam = p.camera;
     require(normalized(cam.position) && finite(cam.size, .01, 1) &&
                 finite(cam.borderWidth, 0, 18) && finite(cam.shadowStrength, 0, 1) &&
@@ -271,8 +282,9 @@ void validateProject(const RecorderProject &p) {
             "音频参数无效：音量必须位于 0 到 1。");
     const auto &cursor = p.cursorStyle;
     require(!cursor.assetId.isEmpty() && finite(cursor.size, .25, 6) &&
-                finite(cursor.idleDelay, .2, 8) && finite(cursor.motionTiltStrength, 2, 4),
-            "光标参数无效：尺寸、静止延迟或摆动强度超出支持范围。");
+                finite(cursor.idleDelay, .2, 8) && finite(cursor.motionTiltStrength, 2, 4) &&
+                finite(cursor.timeOffset, -0.5, 0.5),
+            "光标参数无效：尺寸、静止延迟、时间偏移或摆动强度超出支持范围。");
     const auto &motion = p.motion;
     require(optionalRange(motion.defaultZoomScale, 1, 6),
             "动画参数无效：新动画倍率必须在 1 到 6 倍之间。");

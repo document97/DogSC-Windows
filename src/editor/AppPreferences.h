@@ -82,6 +82,10 @@ class AppPreferences : public QObject {
     void rememberScreenMotionCreationStyle(const QJsonObject &);
     void applyRememberedStickerCreationDefaults(StickerClip &) const;
     void rememberStickerCreationDefaults(const StickerClip &);
+    CursorStyle defaultRecordingCursorStyle() const;
+    void rememberRecordingCursorStyle(const CursorStyle &);
+    void clearRememberedRecordingCursorStyle();
+    void applyNewRecordingCursorDefaults(RecorderProject &) const;
     void bind(EditorStore *);
     void resetRememberedEditorWindowState();
     // Settings controls use the author's stable keys and receive one notification.

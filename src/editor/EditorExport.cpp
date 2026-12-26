@@ -109,6 +109,10 @@ QString exportAssetRoleDisplayName(ExportAssetRole role) {
         return "背景素材";
     case ExportAssetRole::sticker:
         return "贴图";
+    case ExportAssetRole::videoOverlay:
+        return "画中画视频";
+    case ExportAssetRole::externalAudio:
+        return "外接音频";
     }
     return {};
 }

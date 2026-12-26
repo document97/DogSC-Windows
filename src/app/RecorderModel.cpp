@@ -1524,6 +1524,9 @@ void RecorderModel::beginCaptureNow() {
     if (m_preferences) {
         project.exportSettings.videoCodec = m_preferences->defaultExportVideoCodec();
         project.exportSettings.quality = m_preferences->defaultExportQuality();
+        m_preferences->applyNewRecordingCursorDefaults(project);
+    } else {
+        project.cursorStyle.size = CursorStyle::recordingDefaultSize;
     }
     const auto createdAt = QDateTime::currentDateTime();
     project.title = RecordingProjectNaming::title(plan->configuration, createdAt);

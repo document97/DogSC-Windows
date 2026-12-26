@@ -315,6 +315,10 @@ CanvasStyle CanvasStyle::decode(const QJsonObject &o) {
         prefixCharacters(string(o, "screenFrameBrowserAddress", {}), 240);
     result.patternScale = std::clamp(number(o, "patternScale", 1), .4, 6.0);
     result.patternOpacity = std::clamp(number(o, "patternOpacity", 1), 0.0, 1.0);
+    if (present(o, "lens") && o.value("lens").isObject())
+        result.lens = RecordingLens::decode(o.value("lens").toObject());
+    if (present(o, "pictureColor") && o.value("pictureColor").isObject())
+        result.pictureColor = PictureColor::decode(o.value("pictureColor").toObject());
     return result;
 }
 QJsonObject CanvasStyle::encode() const {
@@ -343,6 +347,10 @@ QJsonObject CanvasStyle::encode() const {
         {"patternOpacity", patternOpacity}};
     encodeOptional(result, "screenFrameOuterCornerRadius", screenFrameOuterCornerRadius);
     encodeOptional(result, "screenFrameContentCornerRadius", screenFrameContentCornerRadius);
+    if (!lens.isDefault())
+        result["lens"] = lens.encode();
+    if (!pictureColor.isNeutral())
+        result["pictureColor"] = pictureColor.encode();
     return result;
 }
 AudioStyle AudioStyle::decode(const QJsonObject &o) {
@@ -494,7 +502,13 @@ CursorStyle CursorStyle::decode(const QJsonObject &o) {
         result.clickEffectStyle = boolean(o, "showsClickEffect", true)
                                       ? CursorClickEffectStyle::ripple
                                       : CursorClickEffectStyle::none;
-    result.size = std::clamp(number(o, "size", 1.25), .25, 6.0);
+    result.size = std::clamp(number(o, "size", CursorStyle::legacyDefaultSize), .25, 6.0);
+    if (present(o, "isVisible"))
+        result.isVisible = boolean(o, "isVisible", true);
+    else
+        result.isVisible = (result.assetId != QLatin1String("system.hidden"));
+    result.pressesOnClick = boolean(o, "pressesOnClick", true);
+    result.timeOffset = std::clamp(number(o, "timeOffset", 0.0), -0.5, 0.5);
     result.hideWhenIdle = boolean(o, "hideWhenIdle", false);
     result.idleDelay = std::clamp(number(o, "idleDelay", 1.2), .2, 8.0);
     if (present(o, "clickColor"))
@@ -513,6 +527,12 @@ QJsonObject CursorStyle::encode() const {
                        {"clickEffectStyle", json::label(clickEffectStyle, clicks)},
                        {"clickOpacity", clickOpacity},
                        {"clickScale", clickScale}};
+    if (!isVisible)
+        result["isVisible"] = false;
+    if (!pressesOnClick)
+        result["pressesOnClick"] = false;
+    if (std::abs(timeOffset) > 1e-6)
+        result["timeOffset"] = timeOffset;
     // Upstream's custom encoder omits motionTiltStrength; recorded in port notes.
     if (clickColor)
         result["clickColor"] = clickColor->hexString();

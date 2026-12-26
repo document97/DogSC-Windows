@@ -2,6 +2,7 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #pragma once
 #include "Primitives.h"
+#include "ScreenOptics.h"
 #include <QJsonObject>
 #include <QSize>
 namespace dogsc {
@@ -78,6 +79,8 @@ struct CanvasStyle {
     std::optional<double> screenFrameOuterCornerRadius, screenFrameContentCornerRadius;
     QString screenFrameTitle, screenFrameBrowserAddress;
     double patternScale = 1, patternOpacity = 1;
+    RecordingLens lens;
+    PictureColor pictureColor;
     std::optional<double> fixedAspectRatio() const;
     QSize pixelDimensions(CanvasResolution resolution,
                           std::optional<double> sourceAspectRatio = std::nullopt,
@@ -142,13 +145,26 @@ struct OpeningSequence {
 };
 struct CursorStyle {
     bool operator==(const CursorStyle &) const = default;
+    static constexpr double recordingDefaultSize = 1.3;
+    static constexpr double legacyDefaultSize = 1.25;
     QString assetId = "system.automatic";
-    double size = 1.25;
+    double size = legacyDefaultSize;
+    bool isVisible = true;
+    bool pressesOnClick = true;
+    double timeOffset = 0.0;
     bool hideWhenIdle = false;
     double idleDelay = 1.2;
     CursorClickEffectStyle clickEffectStyle = CursorClickEffectStyle::ripple;
     std::optional<HexColor> clickColor;
     double clickOpacity = .8, clickScale = 1, motionTiltStrength = 2;
+    bool effectivelyVisible() const {
+        return isVisible && assetId != QLatin1String("system.hidden");
+    }
+    void setVisible(bool visible) {
+        isVisible = visible;
+        if (visible && assetId == QLatin1String("system.hidden"))
+            assetId = QStringLiteral("system.automatic");
+    }
     double clickEffectDuration() const;
     bool showsClickEffect() const {
         return clickEffectStyle != CursorClickEffectStyle::none;

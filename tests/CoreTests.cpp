@@ -2420,6 +2420,97 @@ class CoreTests : public QObject {
             rLoss = continuity.update(t, QVector<CameraBeautyFaceRegion>{});
         QVERIFY(rLoss.isEmpty());
     }
+
+    void phase6ScreenOpticsColorGradingAndCursorContracts() {
+        // 1. 4-level ScreenLook evaluation & legacy shotsOnly backward compatibility.
+        const QJsonObject legacyLensJson{
+            {QStringLiteral("vignette"), 0.5},
+            {QStringLiteral("depth"), 0.4},
+        };
+        const RecordingLens legacyLens = RecordingLens::decode(legacyLensJson);
+        QVERIFY(!legacyLens.effectScope.has_value());
+        QCOMPARE(legacyLens.editingScope(), ScreenEffectScope::shotsOnly);
+
+        // Outside shots (shotWeight=0), shotsOnly yields inactive look; inside shot (shotWeight=1) activates.
+        const ScreenLook outsideShot =
+            evaluateScreenLook(legacyLens, 0.0, std::nullopt, LensComponents::none, {}, 1.0, 10.0);
+        QVERIFY(!outsideShot.isActive());
+        const ScreenLook insideShot =
+            evaluateScreenLook(legacyLens, 1.0, std::nullopt, LensComponents::none, {}, 1.0, 10.0);
+        QVERIFY(insideShot.hasVignette());
+        QVERIFY(std::abs(insideShot.vignette - 0.5) < 1e-4);
+
+        // Whole scope stays active even when shotWeight == 0.
+        RecordingLens wholeLens = legacyLens;
+        wholeLens.effectScope = ScreenEffectScope::whole;
+        const ScreenLook wholeLook =
+            evaluateScreenLook(wholeLens, 0.0, std::nullopt, LensComponents::none, {}, 1.0, 10.0);
+        QVERIFY(wholeLook.hasVignette());
+        QVERIFY(std::abs(wholeLook.vignette - 0.5) < 1e-4);
+
+        // Per-shot override replaces texture component while inside shot.
+        RecordingLens shotOverride;
+        shotOverride.texture = LensTexture::crt;
+        shotOverride.textureStrength = 0.8;
+        const ScreenLook withOverride = evaluateScreenLook(
+            wholeLens, 1.0, shotOverride, LensComponents::texture, {}, 1.0, 10.0);
+        QCOMPARE(withOverride.texture, std::optional<LensTexture>(LensTexture::crt));
+        QVERIFY(std::abs(withOverride.textureStrength - 0.8) < 1e-4);
+
+        // Timeline ScreenEffectClip with Hermite edge feathering overrides at clip center.
+        ScreenEffectClip clip;
+        clip.startTime = 2.0;
+        clip.duration = 2.0;
+        clip.lens.texture = LensTexture::prism;
+        clip.lens.textureStrength = 0.9;
+        clip.lens.vignette = 0.7;
+        clip.components = LensComponents::appearance;
+        QCOMPARE(clip.edgeWeight(1.5, 10.0), 0.0);
+        QVERIFY(clip.edgeWeight(3.0, 10.0) > 0.99);
+        const ScreenLook clipLook = evaluateScreenLook(
+            wholeLens, 0.0, std::nullopt, LensComponents::none, {clip}, 3.0, 10.0);
+        QCOMPARE(clipLook.texture, std::optional<LensTexture>(LensTexture::prism));
+        QVERIFY(std::abs(clipLook.vignette - 0.7) < 1e-4);
+
+        // 2. Per-scene PictureColor JSON round-trip & 6 built-in scene looks.
+        PictureColor neutral;
+        QVERIFY(neutral.isNeutral());
+        QVERIFY(!CanvasStyle{}.encode().contains(QStringLiteral("pictureColor")));
+
+        PictureColor graded;
+        graded.look = PictureColor::Look::vivid;
+        graded.saturation = 1.25;
+        graded.brightness = 0.08;
+        graded.contrast = 1.12;
+        graded.warmth = -0.15;
+        QVERIFY(!graded.isNeutral());
+        const PictureColor decodedColor = PictureColor::decode(graded.encode());
+        QCOMPARE(decodedColor, graded);
+
+        const auto looks = builtInSceneLooks();
+        QCOMPARE(looks.size(), 6);
+        RecorderProject baseProj;
+        const RecorderProject cinemaProj = applySceneLook(baseProj, SceneLookId::cinema, false);
+        QCOMPARE(cinemaProj.canvas.pictureColor.look, PictureColor::Look::monochrome);
+        QCOMPARE(cinemaProj.canvas.aspectRatio, CanvasAspectRatio::cinema);
+
+        // 3. CursorStyle timeOffset, isVisible, pressesOnClick & legacy default preservation.
+        const CursorStyle legacyCursor = CursorStyle::decode(QJsonObject{});
+        QCOMPARE(legacyCursor.size, CursorStyle::legacyDefaultSize);
+        QCOMPARE(legacyCursor.isVisible, true);
+        QCOMPARE(legacyCursor.pressesOnClick, true);
+        QCOMPARE(legacyCursor.timeOffset, 0.0);
+
+        CursorStyle customCursor;
+        customCursor.assetId = QStringLiteral("system.pointer");
+        customCursor.setVisible(false);
+        customCursor.pressesOnClick = false;
+        customCursor.timeOffset = -0.25;
+        QCOMPARE(customCursor.effectivelyVisible(), false);
+        QCOMPARE(customCursor.assetId, QStringLiteral("system.pointer"));
+        const CursorStyle roundTrippedCursor = CursorStyle::decode(customCursor.encode());
+        QCOMPARE(roundTrippedCursor, customCursor);
+    }
 };
 QTEST_GUILESS_MAIN(CoreTests)
 #include "CoreTests.moc"

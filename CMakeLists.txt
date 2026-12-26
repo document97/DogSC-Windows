@@ -59,6 +59,7 @@ target_sources(dogsc_core PRIVATE src/core/MediaAnalysis.h src/core/MediaAnalysi
     src/core/IsoMediaTracks.h src/core/IsoMediaTracks.cpp
     src/core/CameraLetterbox.h src/core/CameraLetterbox.cpp
     src/core/CameraBeauty.h src/core/CameraBeauty.cpp
+    src/core/ScreenOptics.h src/core/ScreenOptics.cpp
     src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp)
 target_include_directories(dogsc_core PUBLIC src)
 target_link_libraries(dogsc_core PUBLIC Qt6::Core Qt6::Gui)

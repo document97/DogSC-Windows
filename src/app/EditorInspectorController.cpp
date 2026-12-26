@@ -593,7 +593,7 @@ bool EditorInspectorController::showsFrameSubNav() const {
 
 void EditorInspectorController::setFrameSubTab(const QString &tab) {
     if (tab != QLatin1String("background") && tab != QLatin1String("layout") &&
-        tab != QLatin1String("mockup"))
+        tab != QLatin1String("mockup") && tab != QLatin1String("effects"))
         return;
     if (m_frameSubTab == tab)
         return;
@@ -722,7 +722,60 @@ QVariantMap EditorInspectorController::canvasMap() const {
          c.screenFrameOuterCornerRadius.value_or(defaults.outerRadius)},
         {QStringLiteral("screenFrameTitle"), c.screenFrameTitle},
         {QStringLiteral("screenFrameBrowserAddress"), c.screenFrameBrowserAddress},
+        {QStringLiteral("pictureLook"), PictureColor::lookId(c.pictureColor.look)},
+        {QStringLiteral("pictureSaturation"), c.pictureColor.saturation},
+        {QStringLiteral("pictureBrightness"), c.pictureColor.brightness},
+        {QStringLiteral("pictureContrast"), c.pictureColor.contrast},
+        {QStringLiteral("pictureWarmth"), c.pictureColor.warmth},
+        {QStringLiteral("pictureColorIsNeutral"), c.pictureColor.isNeutral()},
+        {QStringLiteral("lensScope"), screenEffectScopeId(c.lens.editingScope())},
+        {QStringLiteral("lensDepth"), c.lens.depth},
+        {QStringLiteral("lensDiagonalFocus"), c.lens.usesDiagonalFocus},
+        {QStringLiteral("lensFocusDirection"), c.lens.focusDirection},
+        {QStringLiteral("lensFocusAngle"), c.lens.focusAngle},
+        {QStringLiteral("lensVignette"), c.lens.vignette},
+        {QStringLiteral("lensMotionBlur"), c.lens.motionBlur},
+        {QStringLiteral("lensMotionBlurStrength"), c.lens.motionBlurStrength},
+        {QStringLiteral("lensTexture"),
+         c.lens.texture ? lensTextureId(*c.lens.texture) : QStringLiteral("none")},
+        {QStringLiteral("lensTextureStrength"), c.lens.textureStrength},
+        {QStringLiteral("lensScanlineStrength"), c.lens.scanlineStrength},
+        {QStringLiteral("lensHasEffects"), !c.lens.isDefault()},
+        {QStringLiteral("screenEffectClips"), [&]() {
+             QVariantList clips;
+             if (p) {
+                 for (const auto &clip : p->timeline.screenEffectClips) {
+                     clips.append(QVariantMap{
+                         {QStringLiteral("id"), clip.id},
+                         {QStringLiteral("startTime"), clip.startTime},
+                         {QStringLiteral("duration"), clip.duration},
+                         {QStringLiteral("texture"), clip.lens.texture
+                                                        ? lensTextureId(*clip.lens.texture)
+                                                        : QStringLiteral("none")},
+                         {QStringLiteral("depth"), clip.lens.depth},
+                         {QStringLiteral("vignette"), clip.lens.vignette},
+                         {QStringLiteral("rangeText"),
+                          QStringLiteral("%1s – %2s")
+                              .arg(clip.startTime, 0, 'f', 1)
+                              .arg(clip.endTime(), 0, 'f', 1)},
+                     });
+                 }
+             }
+             return clips;
+         }()},
     };
+}
+
+QVariantList EditorInspectorController::builtInSceneLooksList() const {
+    QVariantList out;
+    for (const auto &look : builtInSceneLooks()) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), look.key},
+            {QStringLiteral("title"), look.title},
+            {QStringLiteral("uuid"), look.presetUuid},
+        });
+    }
+    return out;
 }
 
 QVariantList EditorInspectorController::groupListToVariant(
@@ -1372,8 +1425,12 @@ QVariantMap EditorInspectorController::cursorMap() const {
     }();
     return QVariantMap{
         {QStringLiteral("assetId"), c.assetId},
-        {QStringLiteral("isHidden"), c.assetId == QLatin1String("system.hidden")},
+        {QStringLiteral("isVisible"), c.effectivelyVisible()},
+        {QStringLiteral("isHidden"), !c.effectivelyVisible()},
         {QStringLiteral("size"), c.size},
+        {QStringLiteral("pressesOnClick"), c.pressesOnClick},
+        {QStringLiteral("timeOffset"), c.timeOffset},
+        {QStringLiteral("timeOffsetMs"), int(std::lround(c.timeOffset * 1000.0))},
         {QStringLiteral("hideWhenIdle"), c.hideWhenIdle},
         {QStringLiteral("idleDelay"), c.idleDelay},
         {QStringLiteral("hasPointerEvents"), hasPtr},
@@ -1933,6 +1990,149 @@ void EditorInspectorController::setScreenFrameText(const QString &field, const Q
                 c.screenFrameBrowserAddress = text;
         },
         false, QStringLiteral("修改样机标题"));
+}
+
+// MARK: - Screen optics, lens textures, picture color & built-in scene looks
+
+void EditorInspectorController::applyBuiltInSceneLook(const QString &lookId) {
+    if (!m_store)
+        return;
+    const auto parsed = parseSceneLookId(lookId);
+    if (!parsed)
+        return;
+    const auto &cur = m_store->project();
+    const bool cameraOnly = cur.capture.source == CaptureSource::cameraOnly || !cur.media ||
+                            cur.media->screen.relativePath.isEmpty();
+    const RecorderProject updated = applySceneLook(cur, *parsed, cameraOnly);
+    if (auto cmd = ProjectCommand::replacing(cur, updated))
+        performCommand(*cmd, QStringLiteral("应用内置场景风格"));
+}
+
+void EditorInspectorController::setPictureColorLook(const QString &lookId) {
+    const auto parsed = PictureColor::parseLook(lookId);
+    if (!parsed)
+        return;
+    mutateCanvas([look = *parsed](CanvasStyle &c) { c.pictureColor.look = look; }, false,
+                 QStringLiteral("切换画面调色风格"));
+}
+
+void EditorInspectorController::setPictureColorNumber(const QString &field, double value, bool live,
+                                                      const QString &actionName) {
+    if (!std::isfinite(value))
+        return;
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("saturation"))
+                c.pictureColor.saturation = std::clamp(value, 0.0, 1.8);
+            else if (field == QLatin1String("brightness"))
+                c.pictureColor.brightness = std::clamp(value, -0.5, 0.5);
+            else if (field == QLatin1String("contrast"))
+                c.pictureColor.contrast = std::clamp(value, 0.5, 1.5);
+            else if (field == QLatin1String("warmth"))
+                c.pictureColor.warmth = std::clamp(value, -1.0, 1.0);
+        },
+        live, actionName);
+}
+
+void EditorInspectorController::resetPictureColor() {
+    mutateCanvas([](CanvasStyle &c) { c.pictureColor = PictureColor{}; }, false,
+                 QStringLiteral("还原画面调色"));
+}
+
+void EditorInspectorController::setScreenLensScope(const QString &scopeId) {
+    const auto parsed = parseScreenEffectScope(scopeId);
+    if (!parsed)
+        return;
+    mutateCanvas([scope = *parsed](CanvasStyle &c) { c.lens.effectScope = scope; }, false,
+                 QStringLiteral("切换画面特效范围"));
+}
+
+void EditorInspectorController::setScreenLensTexture(const QString &textureId) {
+    const auto parsed = textureId == QLatin1String("none") ? std::optional<LensTexture>{}
+                                                           : parseLensTexture(textureId);
+    if (textureId != QLatin1String("none") && !parsed)
+        return;
+    mutateCanvas([tex = parsed](CanvasStyle &c) { c.lens.texture = tex; }, false,
+                 QStringLiteral("切换镜头质感"));
+}
+
+void EditorInspectorController::setScreenLensBool(const QString &field, bool value,
+                                                  const QString &actionName) {
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("usesDiagonalFocus"))
+                c.lens.usesDiagonalFocus = value;
+            else if (field == QLatin1String("motionBlur"))
+                c.lens.motionBlur = value;
+            else if (field == QLatin1String("tracksCursor"))
+                c.lens.tracksCursor = value;
+        },
+        false, actionName);
+}
+
+void EditorInspectorController::setScreenLensNumber(const QString &field, double value, bool live,
+                                                    const QString &actionName) {
+    if (!std::isfinite(value))
+        return;
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("depth"))
+                c.lens.depth = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("focusDirection"))
+                c.lens.focusDirection = std::clamp(value, -1.0, 1.0);
+            else if (field == QLatin1String("focusAngle"))
+                c.lens.focusAngle = std::clamp(value, -90.0, 90.0);
+            else if (field == QLatin1String("vignette"))
+                c.lens.vignette = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("motionBlurStrength"))
+                c.lens.motionBlurStrength = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("textureStrength"))
+                c.lens.textureStrength = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("scanlineStrength"))
+                c.lens.scanlineStrength = std::clamp(value, 0.0, 1.0);
+        },
+        live, actionName);
+}
+
+void EditorInspectorController::resetScreenLens() {
+    mutateCanvas([](CanvasStyle &c) { c.lens = RecordingLens{}; }, false,
+                 QStringLiteral("还原画面特效"));
+}
+
+void EditorInspectorController::addScreenEffectClipAtPlayhead() {
+    if (!m_store)
+        return;
+    const double outDur = std::max(outputDuration(), 0.5);
+    const double start = std::clamp(playbackTime(), 0.0, std::max(outDur - 0.5, 0.0));
+    const double dur = std::clamp(2.5, 0.25, std::max(outDur - start, 0.25));
+    auto project = m_store->project();
+    ScreenEffectClip clip;
+    clip.startTime = start;
+    clip.duration = dur;
+    clip.lens = project.canvas.lens;
+    if (!clip.lens.hasScreenEffects()) {
+        clip.lens.depth = 0.45;
+        clip.lens.vignette = 0.25;
+    }
+    clip.components = LensComponents::appearance;
+    project.timeline.screenEffectClips.append(clip);
+    if (auto cmd = ProjectCommand::replacing(m_store->project(), project))
+        performCommand(*cmd, QStringLiteral("添加画面特效片段"));
+}
+
+void EditorInspectorController::deleteScreenEffectClip(const QString &clipId) {
+    if (!m_store || clipId.isEmpty())
+        return;
+    auto project = m_store->project();
+    auto &clips = project.timeline.screenEffectClips;
+    const int before = clips.size();
+    clips.erase(std::remove_if(clips.begin(), clips.end(),
+                               [&clipId](const ScreenEffectClip &c) { return c.id == clipId; }),
+                clips.end());
+    if (clips.size() == before)
+        return;
+    if (auto cmd = ProjectCommand::replacing(m_store->project(), project))
+        performCommand(*cmd, QStringLiteral("删除画面特效片段"));
 }
 
 // MARK: - Crop numeric steppers
@@ -3358,8 +3558,16 @@ void EditorInspectorController::setCursorMotionStyle(const QString &style) {
 // MARK: - Cursor Inspector
 
 void EditorInspectorController::setCursorAsset(const QString &assetId) {
-    mutateCursor([assetId](CursorStyle &c) { c.assetId = assetId; }, false,
-                 QStringLiteral("调整光标样式"));
+    mutateCursor(
+        [assetId](CursorStyle &c) {
+            if (assetId == QLatin1String("system.hidden")) {
+                c.setVisible(false);
+            } else {
+                c.assetId = assetId;
+                c.isVisible = true;
+            }
+        },
+        false, QStringLiteral("调整光标样式"));
 }
 
 void EditorInspectorController::setCursorNumber(const QString &field, double value, bool live,
@@ -3370,6 +3578,8 @@ void EditorInspectorController::setCursorNumber(const QString &field, double val
         [field, value](CursorStyle &c) {
             if (field == QLatin1String("size")) c.size = std::clamp(value, 0.25, 6.0);
             else if (field == QLatin1String("idleDelay")) c.idleDelay = std::clamp(value, 0.2, 8.0);
+            else if (field == QLatin1String("timeOffset"))
+                c.timeOffset = std::clamp(value, -0.5, 0.5);
             else if (field == QLatin1String("clickOpacity"))
                 c.clickOpacity = std::clamp(value, 0.1, 1.0);
             else if (field == QLatin1String("clickScale"))
@@ -3380,9 +3590,26 @@ void EditorInspectorController::setCursorNumber(const QString &field, double val
         live, actionName);
 }
 
+void EditorInspectorController::setCursorVisible(bool visible) {
+    mutateCursor([visible](CursorStyle &c) { c.setVisible(visible); }, false,
+                 QStringLiteral("切换光标显示"));
+}
+
+void EditorInspectorController::setCursorPressesOnClick(bool presses) {
+    mutateCursor([presses](CursorStyle &c) { c.pressesOnClick = presses; }, false,
+                 QStringLiteral("切换点击按压缩放"));
+}
+
 void EditorInspectorController::setCursorHideWhenIdle(bool hide) {
     mutateCursor([hide](CursorStyle &c) { c.hideWhenIdle = hide; }, false,
                  QStringLiteral("切换静止隐藏"));
+}
+
+void EditorInspectorController::saveCursorStyleAsDefault() {
+    const auto *p = previewProject();
+    if (!p || !m_preferences)
+        return;
+    m_preferences->rememberRecordingCursorStyle(p->cursorStyle);
 }
 
 void EditorInspectorController::adjustCursorTimingMs(int deltaMs) {

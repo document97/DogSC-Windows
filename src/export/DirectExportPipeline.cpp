@@ -97,6 +97,10 @@ std::unique_ptr<TimelineAudioMixRenderer> makeAudioMix(const DirectExportJob &jo
             continue;
         const QString resolved =
             ProjectMediaExchange::resolvePackageMediaPath(job.packagePath, clip.sourcePath);
+        if (!QFileInfo::exists(resolved)) {
+            throw ExportError(ExportError::Kind::missingAssetFile, ExportAssetRole::externalAudio,
+                              ExportMediaKind::audio, resolved);
+        }
         try {
             float clipGain = 1.0f;
             if (clip.videoOrigin && clip.videoOrigin->normalizesAsVoice) {
@@ -117,8 +121,11 @@ std::unique_ptr<TimelineAudioMixRenderer> makeAudioMix(const DirectExportJob &jo
             extraClips.push_back({clip,
                                   std::make_unique<MediaFoundationAudioSource>(resolved, rate, channels),
                                   clipGain});
-        } catch (const std::exception &) {
-            // Skip unreadable optional audio clips rather than aborting unrelated video export.
+        } catch (const ExportError &) {
+            throw;
+        } catch (const std::exception &err) {
+            throw ExportError(ExportError::Kind::unreadableAsset, ExportAssetRole::externalAudio,
+                              ExportMediaKind::audio, resolved, QString::fromUtf8(err.what()));
         }
     }
     if (!system && !microphone && extraClips.empty())
@@ -629,14 +636,20 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             }
             std::optional<ExportLoopingWallpaperVideoReader> wallpaperVideo;
             if (job.wallpaperVideoPath) {
+                if (!QFileInfo::exists(*job.wallpaperVideoPath)) {
+                    throw ExportError(ExportError::Kind::missingAssetFile,
+                                      ExportAssetRole::wallpaper, ExportMediaKind::video,
+                                      *job.wallpaperVideoPath);
+                }
                 try {
                     wallpaperVideo.emplace(*job.wallpaperVideoPath);
                     wallpaperVideo->setInterruption(decodeInterrupted);
                 } catch (const ExportError &) {
                     throw;
-                } catch (const std::exception &) {
-                    throw ExportError(ExportError::Kind::cannotReadMediaTrack,
-                                      ExportAssetRole::wallpaper, ExportMediaKind::video);
+                } catch (const std::exception &err) {
+                    throw ExportError(ExportError::Kind::unreadableAsset,
+                                      ExportAssetRole::wallpaper, ExportMediaKind::video,
+                                      *job.wallpaperVideoPath, QString::fromUtf8(err.what()));
                 }
             }
             QHash<QString, std::shared_ptr<VideoReader>> overlayVideoReaders;
@@ -711,13 +724,23 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                         job.packagePath, vo.sourcePath);
                     auto reader = overlayVideoReaders.value(resolved);
                     if (!reader) {
+                        if (!QFileInfo::exists(resolved)) {
+                            throw ExportError(ExportError::Kind::missingAssetFile,
+                                              ExportAssetRole::videoOverlay,
+                                              ExportMediaKind::video, resolved);
+                        }
                         try {
                             reader = std::make_shared<VideoReader>(resolved);
                             reader->setInterruption(decodeInterrupted);
                             overlayVideoReaders.insert(resolved, reader);
                             overlayVideoTransforms.insert(resolved, preferredTransform(resolved));
-                        } catch (...) {
-                            continue;
+                        } catch (const ExportError &) {
+                            throw;
+                        } catch (const std::exception &err) {
+                            throw ExportError(ExportError::Kind::unreadableAsset,
+                                              ExportAssetRole::videoOverlay,
+                                              ExportMediaKind::video, resolved,
+                                              QString::fromUtf8(err.what()));
                         }
                     }
                     const double end = std::max(reader->duration() - 1e-4, 0.0);
@@ -985,10 +1008,16 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 nv12Buf.resize(nv12Bytes);
 
             const auto &background = pkt.plan.scene.background;
+            const auto &screenLook = pkt.plan.scene.screen.screenLook;
+            const bool hasAnimatedLensTexture =
+                screenLook.hasTexture() &&
+                (*screenLook.texture == LensTexture::crt || *screenLook.texture == LensTexture::vhs ||
+                 *screenLook.texture == LensTexture::film);
             const bool isStaticReusable =
                 background.source.kind != BackgroundSource::Kind::dynamicFlow &&
                 !background.source.isVideo() && pkt.plan.scene.videoOverlays.isEmpty() &&
-                pkt.plan.scene.animations.isEmpty();
+                pkt.plan.scene.animations.isEmpty() && !hasAnimatedLensTexture &&
+                !pkt.plan.scene.screen.screenExposure.isActive();
             std::optional<StaticFrameKey> currentStaticKey;
             if (isStaticReusable) {
                 StaticFrameKey key;

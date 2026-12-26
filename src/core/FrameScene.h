@@ -45,6 +45,11 @@ struct FrameScreenScene {
     std::optional<FrameFocusScene> focusEffect;
     double opacity = 1;
     CameraBeautySettings beauty;
+    ScreenLook screenLook;
+    ScreenExposure screenExposure;
+    PictureColor pictureColor;
+    CompositionPoint opticsFocus{0.5, 0.5};
+    double opticsMagnification = 1.0;
     CompositionRect projectionRect() const {
         return decoration ? decoration->outerRect : finalRect;
     }
@@ -59,6 +64,7 @@ struct FrameCameraScene {
     double opacity = 1;
     bool isMirrored = false;
     CameraBeautySettings beauty;
+    PictureColor pictureColor;
 };
 enum class FrameCursorAttachment { screen };
 struct FrameCursorScene {
@@ -74,6 +80,7 @@ struct FrameCursorScene {
     double clickOpacity = .8, clickScale = 1, rotationRadians = 0;
     std::optional<FrameShadow> shadow;
     FrameCursorAttachment attachment = FrameCursorAttachment::screen;
+    double pressScale = 1.0;
     HexColor effectiveClickColor() const {
         return clickColor.value_or(metrics.clickColor);
     }

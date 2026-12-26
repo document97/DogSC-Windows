@@ -453,6 +453,12 @@ bool SharedFrameRenderer::renderScreen(GpuImage &target, const FrameScene &frame
     GpuImage screenBase = resources.screen;
     if (scene.beauty.isEnabled())
         screenBase = m_gpu.applyCameraBeauty(screenBase, scene.beauty, resources.cameraFaceRegions);
+    if (scene.screenExposure.isActive())
+        screenBase = m_gpu.applyScreenExposure(screenBase, scene.screenExposure);
+    if (scene.screenLook.isActive() || !scene.pictureColor.isNeutral())
+        screenBase = m_gpu.applyScreenOptics(screenBase, scene.screenLook, scene.pictureColor,
+                                             scene.opticsFocus, scene.opticsMagnification,
+                                             frame.time);
     const auto source = applyingMosaics(scene.mosaics, screenBase);
     const QSizeF sourceSize(source.size);
     const auto crop = sourceCropRect(sourceSize, scene.sourceCrop);
@@ -1070,10 +1076,12 @@ GpuImage SharedFrameRenderer::renderCamera(const FrameCameraScene &scene, const 
         border.cutout = cameraMask;
         m_gpu.draw(layer, border);
     }
-    const GpuImage cameraSource =
+    GpuImage cameraSource =
         scene.beauty.isEnabled()
             ? m_gpu.applyCameraBeauty(source, scene.beauty, faceRegions)
             : source;
+    if (!scene.pictureColor.isNeutral())
+        cameraSource = m_gpu.applyScreenOptics(cameraSource, ScreenLook{}, scene.pictureColor);
     GpuLayer placed = imageLayer(cameraSource);
     placed.destination = contentRect;
     placed.normalizedSource = normalizedIn(*sourceCrop, size);

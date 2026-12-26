@@ -110,16 +110,19 @@ bool ProjectPointerTrack::automaticEntryStartsAfterCut(const ZoomClip &clip) con
 PointerTrackEvaluation
 ProjectPointerTrack::evaluation(double time, const MotionStyle &motion, const CursorStyle &style,
                                 std::optional<ZoomClip> automaticEntry) const {
-    const auto i = segmentIndex(time);
+    const double offset =
+        std::isfinite(style.timeOffset) ? std::clamp(style.timeOffset, -0.5, 0.5) : 0.0;
+    const double sampledTime = std::max(0.0, time + offset);
+    const auto i = segmentIndex(sampledTime);
     if (!i)
         return {};
     const auto &s = m_segments[*i];
     auto segmentStyle = style;
     segmentStyle.hideWhenIdle = false;
-    auto current = s.track.evaluation(time, motion, segmentStyle);
+    auto current = s.track.evaluation(sampledTime, motion, segmentStyle);
     if (style.hideWhenIdle) {
-        const auto upper = std::upper_bound(m_activity.cbegin(), m_activity.cend(), time);
-        if (upper != m_activity.cbegin() && time - *(upper - 1) > style.idleDelay)
+        const auto upper = std::upper_bound(m_activity.cbegin(), m_activity.cend(), sampledTime);
+        if (upper != m_activity.cbegin() && sampledTime - *(upper - 1) > style.idleDelay)
             current.cursor.reset();
     }
     // Only skip the cut bridge when a standalone automatic zoom hard-cuts

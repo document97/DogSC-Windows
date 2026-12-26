@@ -127,6 +127,7 @@ class EditorTimelineController : public QObject {
     Q_PROPERTY(QVariantList screenMotionClips READ screenMotionClips NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList cameraMotionClips READ cameraMotionClips NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList overlayClips READ overlayClips NOTIFY timelineChanged)
+    Q_PROPERTY(QVariantList screenEffectClips READ screenEffectClips NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList audioClips READ audioClips NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList subtitleClips READ subtitleClips NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList cameraSyncAnchors READ cameraSyncAnchors NOTIFY timelineChanged)
@@ -137,6 +138,7 @@ class EditorTimelineController : public QObject {
     Q_PROPERTY(int screenMotionCount READ screenMotionCount NOTIFY timelineChanged)
     Q_PROPERTY(int cameraMotionCount READ cameraMotionCount NOTIFY timelineChanged)
     Q_PROPERTY(int overlayCount READ overlayCount NOTIFY timelineChanged)
+    Q_PROPERTY(int screenEffectCount READ screenEffectCount NOTIFY timelineChanged)
     Q_PROPERTY(int audioClipCount READ audioClipCount NOTIFY timelineChanged)
     Q_PROPERTY(int subtitleCount READ subtitleCount NOTIFY timelineChanged)
     Q_PROPERTY(int multiSelectedCount READ multiSelectedCount NOTIFY selectionOrTimeChanged)
@@ -203,6 +205,7 @@ class EditorTimelineController : public QObject {
     QVariantList screenMotionClips() const;
     QVariantList cameraMotionClips() const;
     QVariantList overlayClips() const;
+    QVariantList screenEffectClips() const;
     QVariantList audioClips() const;
     QVariantList subtitleClips() const;
     QVariantList cameraSyncAnchors() const;
@@ -215,6 +218,7 @@ class EditorTimelineController : public QObject {
     int screenMotionCount() const;
     int cameraMotionCount() const;
     int overlayCount() const;
+    int screenEffectCount() const;
     int audioClipCount() const;
     int subtitleCount() const;
     int multiSelectedCount() const;
@@ -272,6 +276,8 @@ class EditorTimelineController : public QObject {
     Q_INVOKABLE QString addAnimationAtPlayhead(const QString &templateKind = QStringLiteral("lowerThird"),
                                                const QString &title = QStringLiteral("重点标注"),
                                                const QString &subtitle = QString());
+    Q_INVOKABLE QString addScreenEffectClipAtPlayhead();
+    Q_INVOKABLE void removeScreenEffectClipById(const QString &id);
     Q_INVOKABLE void selectAudioClip(const QString &id);
     Q_INVOKABLE void selectSubtitle(const QString &id);
     Q_INVOKABLE QString addSubtitleAtPlayhead(const QString &text = QString());

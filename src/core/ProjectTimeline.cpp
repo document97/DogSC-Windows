@@ -252,6 +252,11 @@ ScreenMotionClip ScreenMotionClip::decode(const QJsonObject &o) {
     c.groupID = optionalUUID(o, "groupID");
     if (present(o, "focusEffect"))
         c.focusEffect = FocusEffect::decode(object(o, "focusEffect"));
+    if (present(o, "lens") && o.value("lens").isObject()) {
+        c.lens = RecordingLens::decode(o.value("lens").toObject());
+        c.lensComponents = static_cast<uint32_t>(std::clamp<qint64>(
+            integer(o, "lensComponents", LensComponents::appearance), 0, LensComponents::all));
+    }
     c.origin = enumeration(o, "origin", {"automatic", "manual"}, ZoomOrigin::manual);
     c.dynamicTilt = boolean(o, "dynamicTilt", false);
     const QString paceStr = string(o, "paceMode");
@@ -303,6 +308,11 @@ QJsonObject ScreenMotionClip::encode() const {
         o["groupID"] = *groupID;
     if (focusEffect)
         o["focusEffect"] = focusEffect->encode();
+    if (lens && lensComponents != LensComponents::none) {
+        o["lens"] = lens->encode();
+        if (lensComponents != LensComponents::appearance)
+            o["lensComponents"] = qint64(lensComponents);
+    }
     if (origin == ZoomOrigin::automatic)
         o["origin"] = QStringLiteral("automatic");
     if (dynamicTilt)
@@ -824,6 +834,8 @@ CanvasStyle blendCanvasStyle(const CanvasStyle &from, const CanvasStyle &to, dou
     out.insetOpacity = lerp(from.insetOpacity, to.insetOpacity, u);
     out.patternScale = lerp(from.patternScale, to.patternScale, u);
     out.patternOpacity = lerp(from.patternOpacity, to.patternOpacity, u);
+    out.lens = RecordingLens::blend(from.lens, to.lens, u);
+    out.pictureColor = PictureColor::blend(from.pictureColor, to.pictureColor, u);
     if (from.screenFrame == to.screenFrame) {
         out.screenFrameScale = lerp(from.screenFrameScale, to.screenFrameScale, u);
         out.screenFrameToolbarScale =
@@ -951,6 +963,7 @@ ProjectTimeline ProjectTimeline::decode(const QJsonObject &o) {
     if (present(o, "subtitleStyle"))
         t.subtitleStyle = SubtitleStyle::decode(object(o, "subtitleStyle"));
     t.animationClips = decodeClips<AnimationClip>(o, "animationClips");
+    t.screenEffectClips = decodeClips<ScreenEffectClip>(o, "screenEffectClips");
     if (present(o, "segmentSceneStyles")) {
         const auto styles = object(o, "segmentSceneStyles");
         for (auto it = styles.constBegin(); it != styles.constEnd(); ++it) {
@@ -997,6 +1010,8 @@ QJsonObject ProjectTimeline::encode() const {
         o["subtitleStyle"] = subtitleStyle->encode();
     if (!animationClips.isEmpty())
         o["animationClips"] = encodeClips(animationClips);
+    if (!screenEffectClips.isEmpty())
+        o["screenEffectClips"] = encodeClips(screenEffectClips);
     if (!segmentSceneStyles.isEmpty()) {
         QJsonObject styles;
         for (auto it = segmentSceneStyles.cbegin(); it != segmentSceneStyles.cend(); ++it)
