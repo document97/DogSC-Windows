@@ -2139,6 +2139,61 @@ class EditorWindowTests : public QObject {
                                           QStringLiteral("missing_bgm.mp3"));
         QVERIFY(missingAudioErr.message().contains(QStringLiteral("missing_bgm.mp3")));
     }
+
+    void phase7InteractionSoundAuditionAndBuiltInScoreContracts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("Phase7Pkg"), false);
+        QSettings settings(dir.filePath(QStringLiteral("p7.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *insp = editor.inspector();
+        auto *lib = editor.library();
+        QVERIFY(insp && lib);
+
+        // 1. Hover audition does NOT mutate the selected interaction sound; click commit does.
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typingEnabled, false);
+        insp->startInteractionSoundAudition(QStringLiteral("typing.felt"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typingEnabled, false);
+        insp->stopInteractionSoundAudition();
+
+        insp->setInteractionSoundVoice(QStringLiteral("typing"), QStringLiteral("felt"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typingEnabled, true);
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typing,
+                 InteractionSoundMix::Typing::felt);
+        insp->setInteractionSoundVoice(QStringLiteral("click"), QStringLiteral("crisp"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.clickEnabled, true);
+        insp->setInteractionSoundVoice(QStringLiteral("motion"), QStringLiteral("bass"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.motionEnabled, true);
+
+        // 2. Built-in Mono soundtrack cue adds to audio track AND copies portable file inside package.
+        const auto cues = InteractionSoundBank::builtInSoundtrackCues();
+        QCOMPARE(cues.size(), 4);
+        const QString addedClipId = lib->addBuiltInSoundtrackToTimeline(cues.first().id);
+        QVERIFY(!addedClipId.isEmpty());
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+        const QString relPath = editor.editorStore()->project().timeline.audioClips.first().sourcePath;
+        QVERIFY(!relPath.isEmpty());
+        QVERIFY(QFileInfo::exists(QDir(pkg).filePath(relPath)));
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

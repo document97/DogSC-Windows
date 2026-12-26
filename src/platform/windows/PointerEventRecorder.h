@@ -17,7 +17,7 @@ class PointerEventRecorder {
     PointerEventRecorder &operator=(const PointerEventRecorder &) = delete;
     // Startup waits at most one second; submit on the capture startup worker.
     // Provider is sampled on the dedicated hook thread and must not enter the GUI.
-    std::optional<PointerRecordingStart> start(FrameProvider);
+    std::optional<PointerRecordingStart> start(FrameProvider, bool recordKeyboardHints = false);
     QVector<PointerEvent> stop();
     void pause();
     void resume();

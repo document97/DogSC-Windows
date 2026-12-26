@@ -1555,9 +1555,11 @@ Item {
                                     z: modelData.selected ? 3 : 1
                                     Rectangle {
                                         anchors.fill: parent; radius: 8
+                                        opacity: ovClip.modelData.kind === "keyboardHint" && ovClip.modelData.hidden ? 0.45 : 1.0
                                         color: ovClip.modelData.kind === "video" ? Qt.alpha("#8B5CF6", 0.22)
                                              : ovClip.modelData.kind === "animation" ? Qt.alpha("#38BDF8", 0.22)
                                              : ovClip.modelData.kind === "screenEffect" ? Qt.alpha("#F59E0B", 0.22)
+                                             : ovClip.modelData.kind === "keyboardHint" ? Qt.alpha("#6366F1", 0.24)
                                              : theme.trackOverlaySoft
                                         border.width: (ovClip.modelData.selected || ovClip.modelData.multiSelected) ? 1.5 : 1
                                         border.color: ovClip.modelData.selected ? theme.trackOverlayStroke
@@ -1565,6 +1567,7 @@ Item {
                                                     : (ovClip.modelData.kind === "video" ? Qt.alpha("#8B5CF6", 0.65)
                                                      : ovClip.modelData.kind === "animation" ? Qt.alpha("#38BDF8", 0.72)
                                                      : ovClip.modelData.kind === "screenEffect" ? Qt.alpha("#F59E0B", 0.72)
+                                                     : ovClip.modelData.kind === "keyboardHint" ? Qt.alpha("#6366F1", 0.75)
                                                      : Qt.alpha(theme.trackOverlayStroke, 0.45))
                                     }
                                     Text {
@@ -1603,6 +1606,8 @@ Item {
                                 property string menuClipId: ""
                                 property string menuClipKind: ""
                                 property bool menuAboveCamera: true
+                                property bool menuKbHidden: false
+                                property bool menuKbMuted: false
                                 cursorShape: {
                                     const m = pressed ? activeMode : hoverMode
                                     if (m === "leading" || m === "trailing") return Qt.SizeHorCursor
@@ -1615,7 +1620,10 @@ Item {
                                         if (hit) {
                                             menuClipId = hit.clip.id; menuClipKind = hit.clip.kind
                                             menuAboveCamera = hit.clip.aboveCamera !== false
-                                            tl.selectOverlay(hit.clip.kind, hit.clip.id)
+                                            menuKbHidden = !!hit.clip.hidden
+                                            menuKbMuted = !!hit.clip.muted
+                                            if (hit.clip.kind !== "keyboardHint")
+                                                tl.selectOverlay(hit.clip.kind, hit.clip.id)
                                         } else {
                                             menuClipId = ""; menuClipKind = ""
                                         }
@@ -1623,11 +1631,13 @@ Item {
                                         return
                                     }
                                     startDocX = mouse.x; dragStarted = false
-                                    if (hit) {
+                                    if (hit && hit.clip.kind !== "keyboardHint") {
                                         activeId = hit.clip.id; activeKind = hit.clip.kind; activeMode = hit.mode
                                         if (hit.mode === "leading" || hit.mode === "trailing") {
                                             dragStarted = true; tl.beginOverlayDrag(activeKind, activeId, activeMode)
                                         }
+                                    } else if (hit && hit.clip.kind === "keyboardHint") {
+                                        activeId = ""; activeKind = ""; activeMode = ""
                                     } else {
                                         activeId = ""; activeKind = ""; activeMode = "marquee"
                                         const pt = mapToItem(docCanvas, mouse.x, mouse.y)
@@ -1682,9 +1692,21 @@ Item {
                                     text: qsTr("在播放头添加画面特效选区")
                                     onTriggered: tl.addScreenEffectClipAtPlayhead()
                                 }
-                                MenuItem { visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect"; height: visible ? implicitHeight : 0; text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
+                                MenuItem { visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect" && ovLaneMa.menuClipKind !== "keyboardHint"; height: visible ? implicitHeight : 0; text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
                                 MenuItem { text: qsTr("粘贴片段"); enabled: tl.hasCopiedClip; onTriggered: tl.pasteClipAtPlayhead() }
-                                MenuItem { visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect"; height: visible ? implicitHeight : 0; text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
+                                MenuItem { visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect" && ovLaneMa.menuClipKind !== "keyboardHint"; height: visible ? implicitHeight : 0; text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
+                                MenuItem {
+                                    visible: ovLaneMa.menuClipKind === "keyboardHint"
+                                    height: visible ? implicitHeight : 0
+                                    text: ovLaneMa.menuKbHidden ? qsTr("显示键盘提示") : qsTr("隐藏键盘提示")
+                                    onTriggered: tl.toggleKeyboardHintHidden(ovLaneMa.menuClipId)
+                                }
+                                MenuItem {
+                                    visible: ovLaneMa.menuClipKind === "keyboardHint"
+                                    height: visible ? implicitHeight : 0
+                                    text: ovLaneMa.menuKbMuted ? qsTr("恢复打字音效") : qsTr("静音打字音效")
+                                    onTriggered: tl.toggleKeyboardHintMuted(ovLaneMa.menuClipId)
+                                }
                                 MenuItem {
                                     visible: ovLaneMa.menuClipKind === "video"
                                     height: visible ? implicitHeight : 0
@@ -1702,8 +1724,15 @@ Item {
                                 MenuItem {
                                     visible: ovLaneMa.menuClipId !== ""
                                     height: visible ? implicitHeight : 0
-                                    text: ovLaneMa.menuClipKind === "screenEffect" ? qsTr("删除画面特效选区") : qsTr("删除叠加内容")
-                                    onTriggered: tl.removeOverlayById(ovLaneMa.menuClipKind, ovLaneMa.menuClipId)
+                                    text: ovLaneMa.menuClipKind === "screenEffect" ? qsTr("删除画面特效选区")
+                                        : ovLaneMa.menuClipKind === "keyboardHint" ? qsTr("删除键盘提示")
+                                        : qsTr("删除叠加内容")
+                                    onTriggered: {
+                                        if (ovLaneMa.menuClipKind === "keyboardHint")
+                                            tl.deleteKeyboardHint(ovLaneMa.menuClipId)
+                                        else
+                                            tl.removeOverlayById(ovLaneMa.menuClipKind, ovLaneMa.menuClipId)
+                                    }
                                 }
                             }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }

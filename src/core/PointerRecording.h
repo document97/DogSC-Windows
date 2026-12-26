@@ -11,6 +11,9 @@ class PointerRecordingBuffer {
                QString asset);
     void updateCaptureFrame(CompositionRect topLeftFrame);
     void receive(double hostTime, QPointF globalPointer, QString kind, QStringList modifiers = {});
+    void receiveKeyboardShortcut(double hostTime, const QString &shortcut);
+    // Privacy-first: takes NO text or keycode — only records an anonymous typing timestamp.
+    void receiveKeyboardTyping(double hostTime);
     void shapeChanged(double hostTime, QPointF globalPointer, QString asset);
     void pause(double hostTime);
     void resume(double hostTime);

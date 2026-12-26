@@ -135,6 +135,7 @@ class RecorderModel : public QObject {
     Q_PROPERTY(int countdownSeconds READ countdownSeconds NOTIFY changed)
     Q_PROPERTY(bool floatingCameraPreviewEnabled READ floatingCameraPreviewEnabled WRITE setFloatingCameraPreviewEnabled NOTIFY changed)
     Q_PROPERTY(bool windowCaptureCompactHevc READ windowCaptureCompactHevc WRITE setWindowCaptureCompactHevc NOTIFY changed)
+    Q_PROPERTY(bool recordsKeyboardHints READ recordsKeyboardHints WRITE setRecordsKeyboardHints NOTIFY changed)
     Q_PROPERTY(qint64 estimatedOneMinuteBytes READ estimatedOneMinuteBytes NOTIFY changed)
     Q_PROPERTY(qint64 availableDiskBytes READ availableDiskBytes NOTIFY changed)
     Q_PROPERTY(QString storageEstimateText READ storageEstimateText NOTIFY changed)
@@ -254,6 +255,8 @@ class RecorderModel : public QObject {
     void setFloatingCameraPreviewEnabled(bool enabled);
     bool windowCaptureCompactHevc() const;
     void setWindowCaptureCompactHevc(bool enabled);
+    bool recordsKeyboardHints() const;
+    void setRecordsKeyboardHints(bool enabled);
     qint64 estimatedOneMinuteBytes() const;
     qint64 availableDiskBytes() const {
         return m_setup.readiness().availableDiskBytes.value_or(0);

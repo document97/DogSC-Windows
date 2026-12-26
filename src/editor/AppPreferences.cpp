@@ -219,6 +219,12 @@ bool AppPreferences::windowCaptureCompactHevc() const {
 void AppPreferences::setWindowCaptureCompactHevc(bool enabled) {
     setValue("recorder.window-compact-hevc", enabled);
 }
+bool AppPreferences::recordsKeyboardHints() const {
+    return value("recording.records-keyboard-hints", false).toBool();
+}
+void AppPreferences::setRecordsKeyboardHints(bool enabled) {
+    setValue("recording.records-keyboard-hints", enabled);
+}
 bool AppPreferences::timelineHoverPreviewEnabled() const {
     return value("editor.timeline.hover-preview-enabled", false).toBool();
 }

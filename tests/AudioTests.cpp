@@ -350,6 +350,51 @@ class AudioTests : public QObject {
         vadMixer.render(buf.data(), 128);
         QVERIFY(std::abs(buf[64] - 0.20f) < 1e-2f);
     }
+
+    void interactionSoundPcmMixingAndZeroCostBypass() {
+        // Verify bundled 24 kHz PCM banks load cleanly and produce real waveform bars.
+        const auto &walnut = InteractionSoundBank::takesForKey(QStringLiteral("typing.walnut"));
+        const auto &quiet = InteractionSoundBank::takesForKey(QStringLiteral("click.quiet"));
+        const auto &bass = InteractionSoundBank::takesForKey(QStringLiteral("motion.bass.push"));
+        QVERIFY(!walnut.isEmpty());
+        QVERIFY(!quiet.isEmpty());
+        QVERIFY(!bass.isEmpty());
+        QVERIFY(!InteractionSoundBank::wavBytesForVoice(QStringLiteral("typing.walnut")).isEmpty());
+        const auto bars = InteractionSoundBank::waveformPreviewBars(QStringLiteral("typing.walnut"), 16);
+        QCOMPARE(bars.size(), 16);
+
+        InteractionSoundMix activeMix;
+        activeMix.typingEnabled = true;
+        activeMix.typing = InteractionSoundMix::Typing::walnut;
+        activeMix.typingVolume = 0.8;
+        QVector<InteractionSoundEvent> events = {
+            InteractionSoundEvent{0.10, InteractionSoundEventKind::typing, 1.0},
+        };
+
+        // 1. Active mix produces non-zero audio around t = 0.10s.
+        TimelineAudioMixRenderer mixer(48000, 2);
+        mixer.setInteractionSound(activeMix, events);
+        QVERIFY(mixer.hasTracks());
+        std::vector<float> buf(48000 / 2 * 2, 0.0f); // 0.5s stereo
+        mixer.seek(0.0);
+        mixer.render(buf.data(), 48000 / 2);
+        float maxAbs = 0.0f;
+        for (float s : buf)
+            maxAbs = std::max(maxAbs, std::abs(s));
+        QVERIFY(maxAbs > 1e-3f);
+
+        // 2. When disabled (default mix), mixer is zero-cost identity (exact zeros).
+        TimelineAudioMixRenderer offMixer(48000, 2);
+        offMixer.setInteractionSound(InteractionSoundMix{}, events);
+        QVERIFY(!offMixer.hasTracks());
+        std::vector<float> offBuf(4096 * 2, 0.0f);
+        offMixer.seek(0.0);
+        offMixer.render(offBuf.data(), 4096);
+        float offMax = 0.0f;
+        for (float s : offBuf)
+            offMax = std::max(offMax, std::abs(s));
+        QCOMPARE(offMax, 0.0f);
+    }
 };
 QTEST_GUILESS_MAIN(AudioTests)
 #include "AudioTests.moc"

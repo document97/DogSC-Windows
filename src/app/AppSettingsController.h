@@ -40,6 +40,7 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(bool hidesDesktopFiles READ hidesDesktopFiles WRITE setHidesDesktopFiles NOTIFY changed)
     Q_PROPERTY(bool hidesDock READ hidesDock WRITE setHidesDock NOTIFY changed)
     Q_PROPERTY(bool windowCaptureCompactHevc READ windowCaptureCompactHevc WRITE setWindowCaptureCompactHevc NOTIFY changed)
+    Q_PROPERTY(bool recordsKeyboardHints READ recordsKeyboardHints WRITE setRecordsKeyboardHints NOTIFY changed)
     Q_PROPERTY(QString cameraShape READ cameraShape WRITE setCameraShape NOTIFY changed)
     Q_PROPERTY(bool recordsSystemAudio READ recordsSystemAudio WRITE setRecordsSystemAudio NOTIFY changed)
     Q_PROPERTY(bool recordsMicrophone READ recordsMicrophone WRITE setRecordsMicrophone NOTIFY changed)
@@ -144,6 +145,10 @@ class AppSettingsController : public QObject {
         return m_preferences->windowCaptureCompactHevc();
     }
     void setWindowCaptureCompactHevc(bool);
+    bool recordsKeyboardHints() const {
+        return m_preferences->recordsKeyboardHints();
+    }
+    void setRecordsKeyboardHints(bool);
     QString cameraShape() const;
     void setCameraShape(const QString &);
     bool recordsSystemAudio() const {

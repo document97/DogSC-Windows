@@ -156,6 +156,7 @@ struct FrameScene {
     QVector<FrameSubtitleScene> subtitles;
     double transitionFadeBlack = 0;
     QVector<FrameAnimationScene> animations;
+    std::optional<FrameKeyboardHintScene> keyboardHint;
 };
 struct FrameSceneRequest {
     double time = 0;

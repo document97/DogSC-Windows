@@ -41,8 +41,16 @@ ProjectPointerTrack::ProjectPointerTrack(const TimelineMap &map, QVector<Pointer
         if (std::abs(resolved[i].sourceStart - previousEnd) > endpointEpsilon)
             discontinuities.insert(resolved[i].id);
     }
-    for (auto &g : map.mapPointerEvents(std::move(sourceEvents))) {
-        PointerTrack track(std::move(g.events));
+    m_mappedGroups = map.mapPointerEvents(std::move(sourceEvents));
+    m_keyboardMarkers = buildKeyboardMarkers(m_mappedGroups);
+    for (const auto &g : m_mappedGroups) {
+        QVector<PointerEvent> pointerOnly;
+        pointerOnly.reserve(g.events.size());
+        for (const auto &e : g.events) {
+            if (e.kind != QLatin1String("key_typing") && e.kind != QLatin1String("key_shortcut"))
+                pointerOnly.push_back(e);
+        }
+        PointerTrack track(std::move(pointerOnly));
         std::optional<double> first, last;
         const double segEnd = g.outputStart + g.outputDuration;
         for (const auto &e : track.events()) {

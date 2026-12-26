@@ -354,6 +354,7 @@ struct ProjectTimeline {
     std::optional<SubtitleStyle> subtitleStyle;
     QVector<AnimationClip> animationClips;
     QVector<ScreenEffectClip> screenEffectClips;
+    KeyboardHintEdits keyboardHintEdits;
     QMap<QString, SegmentSceneStyle> segmentSceneStyles;
     QMap<QString, SegmentTransition> segmentTransitions;
     bool isPrimarySegmentAudioDetached(const QString &segmentId) const;

@@ -404,6 +404,13 @@ GpuImage SharedFrameRenderer::render(const FrameScene &scene,
         }
         }
     }
+    if (scene.keyboardHint) {
+        const bool hasBottomSub = std::any_of(
+            scene.subtitles.cbegin(), scene.subtitles.cend(), [](const FrameSubtitleScene &s) {
+                return s.opacity > .01 && s.style.position == SubtitlePosition::bottom;
+            });
+        renderKeyboardHint(result, *scene.keyboardHint, canvas, hasBottomSub);
+    }
     if (scene.transitionFadeBlack > .001 && !scene.layerOrder.contains(FrameLayerRole::subtitles)) {
         m_gpu.draw(result,
                    fill(QColor::fromRgbF(0, 0, 0,
@@ -1626,6 +1633,131 @@ void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimation
     placed.destination = {center.x - w * 0.5, center.y - h * 0.5, w, h};
     if (std::abs(anim.rotationRadians) > .0001)
         placed.canvasToLayer = rotation(center, -anim.rotationRadians);
+    m_gpu.draw(target, placed);
+}
+
+void SharedFrameRenderer::renderKeyboardHint(GpuImage &target, const FrameKeyboardHintScene &hint,
+                                             CompositionRect canvas, bool hasBottomSubtitle) {
+    const double opacity = hint.effectiveOpacity();
+    if (opacity <= .001 || canvas.width < 16 || canvas.height < 16)
+        return;
+    const double baseH = std::min(canvas.height * 0.074, canvas.width * 0.094);
+    const int height = std::clamp(int(std::lround(baseH * hint.style.scale)), 14, 480);
+    const int pose = hint.activity.isTyping() ? std::clamp(int(hint.typingPhase * 30.0), 0, 29) : 0;
+    const int fillAlpha = std::clamp(int(std::lround(hint.style.backgroundOpacity * 255.0)), 0, 255);
+    const QString title = hint.activity.displayTitle();
+    const QString key = QStringLiteral("kbhint|%1|%2|%3|%4|%5")
+                            .arg(hint.activity.isTyping() ? 1 : 0)
+                            .arg(title)
+                            .arg(height)
+                            .arg(pose)
+                            .arg(fillAlpha);
+    auto found = m_texts.find(key);
+    if (found == m_texts.end()) {
+        const bool typing = hint.activity.isTyping();
+        QFont font(QStringLiteral("Microsoft YaHei UI"));
+        font.setPixelSize(std::max(10, int(std::lround(height * (typing ? 0.39 : 0.48)))));
+        font.setWeight(QFont::DemiBold);
+        const QFontMetricsF fm(font);
+
+        QStringList pieces;
+        if (!typing && title.contains(QLatin1String(" + "))) {
+            const int lastPlus = title.lastIndexOf(QLatin1String(" + "));
+            pieces.push_back(title.left(lastPlus));
+            pieces.push_back(title.mid(lastPlus + 3));
+        } else {
+            pieces.push_back(title);
+        }
+        const double gap = height * 0.38;
+        const double inset = height * 0.44;
+        const double iconSpace = typing ? height * 0.84 : 0.0;
+        double contentW = iconSpace;
+        for (const QString &piece : pieces)
+            contentW += fm.horizontalAdvance(piece);
+        if (pieces.size() > 1)
+            contentW += gap;
+        const int width = std::clamp(int(std::ceil(std::max(height * 1.52, contentW + 2.0 * inset))),
+                                     height, 2048);
+
+        QImage raster(width, height, QImage::Format_ARGB32_Premultiplied);
+        raster.fill(Qt::transparent);
+        QPainter p(&raster);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+
+        const double stroke = std::max(0.8, double(height) / 38.0);
+        const QRectF plateRect(stroke * 0.5, stroke * 0.5, width - stroke, height - stroke);
+        const double bgAlpha = double(fillAlpha) / 255.0;
+        const double borderAlpha =
+            0.48 * std::min(1.0, bgAlpha / KeyboardHintStyle::defaultBackgroundOpacity);
+        p.setBrush(QColor(20, 25, 34, fillAlpha));
+        p.setPen(QPen(QColor::fromRgbF(1.0, 1.0, 1.0, float(borderAlpha)), stroke));
+        p.drawRoundedRect(plateRect, height * 0.5, height * 0.5);
+
+        double x = (double(width) - contentW) * 0.5;
+        if (typing) {
+            p.save();
+            const double iconW = height * 0.66;
+            const double unit = double(height) / 24.0;
+            p.translate(x + iconW * 0.5, double(height) * 0.5);
+            p.scale(unit, unit);
+            p.translate(9.0, 0.0);
+            p.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(QRectF(-17.0, -5.5, 16.0, 11.0), 2.3, 2.3);
+            const double phase = double(pose) / 30.0;
+            p.setPen(Qt::NoPen);
+            for (int idx = 0; idx < 4; ++idx) {
+                const double kx = -14.1 + double(idx) * 3.4;
+                const double wave = std::max(0.0, std::cos((phase - double(idx) / 5.0) * 6.2831853));
+                const double press = wave * wave;
+                const double r = 0.92 + 0.24 * press;
+                p.setBrush(QColor::fromRgbF(1.0, 1.0, 1.0, float(0.59 + 0.41 * press)));
+                p.drawEllipse(QPointF(kx, -2.18 + 1.45 * press), r, r);
+            }
+            const double space = std::max(0.0, std::cos((phase - 0.8) * 6.2831853));
+            const double sy = 1.9 + 0.76 * space * space;
+            p.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(-13.0, sy), QPointF(-5.0, sy));
+            p.restore();
+            x += iconSpace;
+        }
+        p.setFont(font);
+        for (int i = 0; i < pieces.size(); ++i) {
+            if (i > 0) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor::fromRgbF(1.0, 1.0, 1.0, 0.33f));
+                p.drawRect(QRectF(x + gap * 0.5 - stroke * 0.5, height * 0.225, stroke,
+                                  height * 0.55));
+                x += gap;
+            }
+            const double pieceW = fm.horizontalAdvance(pieces[i]);
+            p.setPen(Qt::white);
+            p.drawText(QRectF(x, 0.0, pieceW + 2.0, double(height)),
+                       Qt::AlignLeft | Qt::AlignVCenter, pieces[i]);
+            x += pieceW;
+        }
+
+        CachedTexture entry{m_gpu.upload(raster), raster.width(), raster.height(), 0,
+                            qint64(raster.width()) * raster.height() * 4, 0};
+        evict(m_texts, m_textCost, 96, 24 * 1024 * 1024, entry.bytes);
+        m_textCost += entry.bytes;
+        found = m_texts.insert(key, entry);
+    }
+    found->used = ++m_tick;
+
+    const double offset = 1.0 - std::clamp(hint.visibility, 0.0, 1.0);
+    const double scale = 1.0 - 0.06 * offset;
+    const double w = found->width * scale;
+    const double h = found->height * scale;
+    const double right = canvas.x + canvas.width * hint.style.position.x;
+    double bottom = canvas.y + canvas.height * hint.style.position.y;
+    if (hasBottomSubtitle)
+        bottom = std::max(canvas.y + h * 1.4, bottom - canvas.height * 0.12);
+    const double originX = right - w + offset * (0.44 * h + w * 0.03);
+    const double originY = bottom - h + 0.03 * h * offset;
+    GpuLayer placed = imageLayer(found->image, opacity);
+    placed.destination = {originX, originY, w, h};
     m_gpu.draw(target, placed);
 }
 } // namespace dogsc

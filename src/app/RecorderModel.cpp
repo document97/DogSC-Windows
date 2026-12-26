@@ -446,6 +446,8 @@ void RecorderModel::initialize() {
             m_setup.setSurfaceVisibility(hidesFiles, hidesDock);
         if (m_preferences->windowCaptureCompactHevc())
             m_setup.setWindowCaptureCompactHevc(true);
+        if (m_preferences->recordsKeyboardHints())
+            m_setup.setRecordsKeyboardHints(true);
         const int savedFps =
             m_preferences->value(QStringLiteral("recording.capture-frame-rate"), 60).toInt();
         if (isSupportedFrameRate(savedFps))
@@ -457,6 +459,10 @@ void RecorderModel::initialize() {
             } else if (key == QLatin1String("recorder.window-compact-hevc")) {
                 if (m_phase == Phase::setup)
                     m_setup.setWindowCaptureCompactHevc(m_preferences->windowCaptureCompactHevc());
+                emit changed();
+            } else if (key == QLatin1String("recording.records-keyboard-hints")) {
+                if (m_phase == Phase::setup)
+                    m_setup.setRecordsKeyboardHints(m_preferences->recordsKeyboardHints());
                 emit changed();
             } else if (m_phase == Phase::setup &&
                        (key == QLatin1String("recording.hides-desktop-files") ||
@@ -1347,6 +1353,17 @@ void RecorderModel::setWindowCaptureCompactHevc(bool enabled) {
     if (m_preferences)
         m_preferences->setWindowCaptureCompactHevc(enabled);
     m_setup.setWindowCaptureCompactHevc(enabled);
+    emit changed();
+}
+
+bool RecorderModel::recordsKeyboardHints() const {
+    return m_setup.configuration().recordsKeyboardHints;
+}
+
+void RecorderModel::setRecordsKeyboardHints(bool enabled) {
+    if (m_preferences)
+        m_preferences->setRecordsKeyboardHints(enabled);
+    m_setup.setRecordsKeyboardHints(enabled);
     emit changed();
 }
 

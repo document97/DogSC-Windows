@@ -1466,6 +1466,30 @@ class RecorderControlTests : public QObject {
         QCOMPARE(resetProject.cursorStyle.size, CursorStyle::recordingDefaultSize);
         QCOMPARE(resetProject.cursorStyle.pressesOnClick, true);
     }
+
+    void phase7KeyboardHintsPreferenceDefaultOffAndPersistenceContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString iniPath = dir.filePath(QStringLiteral("p7-kb.ini"));
+        {
+            QSettings store(iniPath, QSettings::IniFormat);
+            AppPreferences prefs(&store);
+            QCOMPARE(prefs.recordsKeyboardHints(), false);
+            prefs.setRecordsKeyboardHints(true);
+            QCOMPARE(prefs.recordsKeyboardHints(), true);
+        }
+        {
+            QSettings store(iniPath, QSettings::IniFormat);
+            AppPreferences prefs(&store);
+            QCOMPARE(prefs.recordsKeyboardHints(), true);
+        }
+        CaptureConfiguration cfg;
+        QCOMPARE(cfg.recordsKeyboardHints, false);
+        QVERIFY(!cfg.encode().contains(QStringLiteral("recordsKeyboardHints")));
+        cfg.recordsKeyboardHints = true;
+        const auto decoded = CaptureConfiguration::decode(cfg.encode());
+        QCOMPARE(decoded.recordsKeyboardHints, true);
+    }
 };
 
 QTEST_MAIN(RecorderControlTests)

@@ -865,6 +865,11 @@ class WindowsPlaybackTransport final : public QObject, public EditorPlaybackTran
         m_subtitleSpeechRanges = ranges;
         refreshCombinedSpeechRanges();
     }
+    void setInteractionSound(const InteractionSoundMix &mix,
+                             const QVector<InteractionSoundEvent> &events) override {
+        if (m_mixer)
+            m_mixer->setInteractionSound(mix, events);
+    }
     void setEventHandlers(std::function<void()> didPlayToEnd,
                           std::function<void(QString)> failed) override {
         m_didPlayToEnd = std::move(didPlayToEnd);

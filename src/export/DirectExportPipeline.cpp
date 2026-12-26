@@ -128,7 +128,12 @@ std::unique_ptr<TimelineAudioMixRenderer> makeAudioMix(const DirectExportJob &jo
                               ExportMediaKind::audio, resolved, QString::fromUtf8(err.what()));
         }
     }
-    if (!system && !microphone && extraClips.empty())
+    QVector<InteractionSoundEvent> interactionEvents;
+    if (job.project.audio.interactionSound.isActive()) {
+        interactionEvents = collectInteractionSoundEvents(
+            job.project, job.plan->pointer.mappedGroups(), job.plan->timeline.duration());
+    }
+    if (!system && !microphone && extraClips.empty() && interactionEvents.isEmpty())
         return nullptr;
     auto mixer = std::make_unique<TimelineAudioMixRenderer>(rate, channels);
     mixer->setTracks(std::move(system), std::move(microphone));
@@ -137,6 +142,7 @@ std::unique_ptr<TimelineAudioMixRenderer> makeAudioMix(const DirectExportJob &jo
         if (cue.timing.duration > 0)
             speechRanges.push_back({cue.timing.startTime, cue.timing.endTime()});
     mixer->setSpeechRanges(std::move(speechRanges));
+    mixer->setInteractionSound(job.project.audio.interactionSound, std::move(interactionEvents));
     mixer->setMicrophoneCalibrationGain(micGain);
     mixer->setMix(timelineAudioMix(*job.composition, job.plan->timeline, job.project.audio,
                                    job.project.timeline.primarySegmentAudioOverrides));

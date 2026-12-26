@@ -964,6 +964,8 @@ ProjectTimeline ProjectTimeline::decode(const QJsonObject &o) {
         t.subtitleStyle = SubtitleStyle::decode(object(o, "subtitleStyle"));
     t.animationClips = decodeClips<AnimationClip>(o, "animationClips");
     t.screenEffectClips = decodeClips<ScreenEffectClip>(o, "screenEffectClips");
+    if (present(o, "keyboardHintEdits") && o.value("keyboardHintEdits").isObject())
+        t.keyboardHintEdits = KeyboardHintEdits::decode(o.value("keyboardHintEdits").toObject());
     if (present(o, "segmentSceneStyles")) {
         const auto styles = object(o, "segmentSceneStyles");
         for (auto it = styles.constBegin(); it != styles.constEnd(); ++it) {
@@ -1012,6 +1014,8 @@ QJsonObject ProjectTimeline::encode() const {
         o["animationClips"] = encodeClips(animationClips);
     if (!screenEffectClips.isEmpty())
         o["screenEffectClips"] = encodeClips(screenEffectClips);
+    if (!keyboardHintEdits.isEmpty())
+        o["keyboardHintEdits"] = keyboardHintEdits.encode();
     if (!segmentSceneStyles.isEmpty()) {
         QJsonObject styles;
         for (auto it = segmentSceneStyles.cbegin(); it != segmentSceneStyles.cend(); ++it)

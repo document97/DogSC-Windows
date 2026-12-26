@@ -1086,10 +1086,106 @@ QVariantList EditorTimelineController::overlayClips() const {
             {QStringLiteral("label"), lbl},
         });
     }
+    if (m_mediaSession && m_mediaSession->prepared()) {
+        for (const auto &marker : m_mediaSession->prepared()->plan().pointer.keyboardMarkers()) {
+            const QString key = marker.key();
+            const KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(key);
+            if (edit.removed)
+                continue;
+            QString lbl = marker.activity.displayTitle();
+            if (edit.hidden && edit.muted)
+                lbl += QStringLiteral(" (隐藏·静音)");
+            else if (edit.hidden)
+                lbl += QStringLiteral(" (隐藏)");
+            else if (edit.muted)
+                lbl += QStringLiteral(" (静音)");
+            result.push_back(QVariantMap{
+                {QStringLiteral("id"), key},
+                {QStringLiteral("kind"), QStringLiteral("keyboardHint")},
+                {QStringLiteral("startTime"), marker.startTime},
+                {QStringLiteral("endTime"), std::max(marker.endTime, marker.startTime + 0.35)},
+                {QStringLiteral("selected"), false},
+                {QStringLiteral("multiSelected"), false},
+                {QStringLiteral("aboveCamera"), true},
+                {QStringLiteral("hidden"), edit.hidden},
+                {QStringLiteral("muted"), edit.muted},
+                {QStringLiteral("isTyping"), marker.activity.isTyping()},
+                {QStringLiteral("label"), lbl},
+            });
+        }
+    }
     std::stable_sort(result.begin(), result.end(), [](const QVariant &a, const QVariant &b) {
         return a.toMap().value("startTime").toDouble() < b.toMap().value("startTime").toDouble();
     });
     return result;
+}
+
+QVariantList EditorTimelineController::keyboardHintClips() const {
+    QVariantList result;
+    if (!m_store || !m_mediaSession || !m_mediaSession->prepared())
+        return result;
+    const auto &edits = m_store->previewProject().timeline.keyboardHintEdits;
+    for (const auto &marker : m_mediaSession->prepared()->plan().pointer.keyboardMarkers()) {
+        const QString key = marker.key();
+        const KeyboardHintEdit edit = edits.editForKey(key);
+        if (edit.removed)
+            continue;
+        result.push_back(QVariantMap{
+            {QStringLiteral("id"), key},
+            {QStringLiteral("startTime"), marker.startTime},
+            {QStringLiteral("endTime"), std::max(marker.endTime, marker.startTime + 0.35)},
+            {QStringLiteral("hidden"), edit.hidden},
+            {QStringLiteral("muted"), edit.muted},
+            {QStringLiteral("isTyping"), marker.activity.isTyping()},
+            {QStringLiteral("label"), marker.activity.displayTitle()},
+        });
+    }
+    return result;
+}
+
+int EditorTimelineController::keyboardHintCount() const {
+    return int(keyboardHintClips().size());
+}
+
+void EditorTimelineController::toggleKeyboardHintHidden(const QString &markerKey) {
+    if (!m_store || markerKey.isEmpty())
+        return;
+    ProjectTimeline tl = m_store->project().timeline;
+    KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(markerKey);
+    edit.hidden = !edit.hidden;
+    tl.keyboardHintEdits.setEditByKey(markerKey, edit);
+    try {
+        m_store->replaceTimeline(tl, edit.hidden ? QStringLiteral("隐藏键盘提示")
+                                                 : QStringLiteral("显示键盘提示"));
+    } catch (...) {
+    }
+}
+
+void EditorTimelineController::toggleKeyboardHintMuted(const QString &markerKey) {
+    if (!m_store || markerKey.isEmpty())
+        return;
+    ProjectTimeline tl = m_store->project().timeline;
+    KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(markerKey);
+    edit.muted = !edit.muted;
+    tl.keyboardHintEdits.setEditByKey(markerKey, edit);
+    try {
+        m_store->replaceTimeline(tl, edit.muted ? QStringLiteral("静音键盘提示音效")
+                                                : QStringLiteral("取消静音键盘提示音效"));
+    } catch (...) {
+    }
+}
+
+void EditorTimelineController::deleteKeyboardHint(const QString &markerKey) {
+    if (!m_store || markerKey.isEmpty())
+        return;
+    ProjectTimeline tl = m_store->project().timeline;
+    KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(markerKey);
+    edit.removed = true;
+    tl.keyboardHintEdits.setEditByKey(markerKey, edit);
+    try {
+        m_store->replaceTimeline(tl, QStringLiteral("删除键盘提示"));
+    } catch (...) {
+    }
 }
 
 QVariantList EditorTimelineController::screenEffectClips() const {

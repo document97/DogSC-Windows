@@ -73,4 +73,26 @@ Column {
             onSelected: value => settings.cameraShape = value
         }
     }
+    SettingsControlLine {
+        width: page.innerWidth
+        title: "记录键盘提示"
+        Row {
+            width: parent.width
+            spacing: 10
+            SettingsToggle {
+                anchors.verticalCenter: parent.verticalCenter
+                accessibleName: "记录键盘提示"
+                checked: settings.recordsKeyboardHints
+                onToggled: checked => settings.recordsKeyboardHints = checked
+            }
+            Text {
+                width: Math.max(40, parent.width - 52)
+                anchors.verticalCenter: parent.verticalCenter
+                text: "仅记录快捷键与打字节奏，绝不保存键入文字"
+                font.pointSize: 8.25
+                color: theme.faint
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
 }

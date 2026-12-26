@@ -124,6 +124,7 @@ CaptureConfiguration CaptureConfiguration::decode(const QJsonObject &o) {
     result.captureResolutionLimit =
         enumeration(o, "captureResolutionLimit", limits, result.captureResolutionLimit);
     result.windowCaptureCompactHevc = boolean(o, "windowCaptureCompactHevc", false);
+    result.recordsKeyboardHints = boolean(o, "recordsKeyboardHints", false);
     result.hidesDesktopFiles = boolean(o, "hidesDesktopFiles", false);
     result.hidesDock = boolean(o, "hidesDock", false);
     result.recordsSystemAudio = boolean(o, "recordsSystemAudio", true);
@@ -158,6 +159,8 @@ QJsonObject CaptureConfiguration::encode() const {
                        {"recordsCamera", recordsCamera}};
     if (windowCaptureCompactHevc)
         result["windowCaptureCompactHevc"] = true;
+    if (recordsKeyboardHints)
+        result["recordsKeyboardHints"] = true;
     optional(result, "displayID", displayId);
     optional(result, "displayName", displayName);
     optional(result, "windowID", windowId);

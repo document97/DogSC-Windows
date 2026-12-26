@@ -319,6 +319,8 @@ CanvasStyle CanvasStyle::decode(const QJsonObject &o) {
         result.lens = RecordingLens::decode(o.value("lens").toObject());
     if (present(o, "pictureColor") && o.value("pictureColor").isObject())
         result.pictureColor = PictureColor::decode(o.value("pictureColor").toObject());
+    if (present(o, "keyboardHints") && o.value("keyboardHints").isObject())
+        result.keyboardHints = KeyboardHintStyle::decode(o.value("keyboardHints").toObject());
     return result;
 }
 QJsonObject CanvasStyle::encode() const {
@@ -351,19 +353,27 @@ QJsonObject CanvasStyle::encode() const {
         result["lens"] = lens.encode();
     if (!pictureColor.isNeutral())
         result["pictureColor"] = pictureColor.encode();
+    if (!keyboardHints.isDefault())
+        result["keyboardHints"] = keyboardHints.encode();
     return result;
 }
 AudioStyle AudioStyle::decode(const QJsonObject &o) {
     using namespace json;
-    return {boolean(o, "isSystemMuted", false), boolean(o, "isMicrophoneMuted", false),
-            std::clamp(number(o, "systemVolume", .82), 0.0, 1.0),
-            std::clamp(number(o, "microphoneVolume", .9), 0.0, 1.0)};
+    AudioStyle out{boolean(o, "isSystemMuted", false), boolean(o, "isMicrophoneMuted", false),
+                   std::clamp(number(o, "systemVolume", .82), 0.0, 1.0),
+                   std::clamp(number(o, "microphoneVolume", .9), 0.0, 1.0)};
+    if (present(o, "interactionSound") && o.value("interactionSound").isObject())
+        out.interactionSound = InteractionSoundMix::decode(o.value("interactionSound").toObject());
+    return out;
 }
 QJsonObject AudioStyle::encode() const {
-    return {{"isSystemMuted", isSystemMuted},
-            {"isMicrophoneMuted", isMicrophoneMuted},
-            {"systemVolume", systemVolume},
-            {"microphoneVolume", microphoneVolume}};
+    QJsonObject out{{"isSystemMuted", isSystemMuted},
+                    {"isMicrophoneMuted", isMicrophoneMuted},
+                    {"systemVolume", systemVolume},
+                    {"microphoneVolume", microphoneVolume}};
+    if (!interactionSound.isDefault())
+        out["interactionSound"] = interactionSound.encode();
+    return out;
 }
 CameraBeautySettings CameraBeautySettings::decode(const QJsonObject &o) {
     using namespace json;

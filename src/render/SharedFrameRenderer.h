@@ -117,5 +117,7 @@ class SharedFrameRenderer {
     void renderSubtitle(GpuImage &target, const FrameSubtitleScene &, CompositionRect canvas,
                         double stackOffsetY);
     void renderAnimation(GpuImage &target, const FrameAnimationScene &, CompositionRect canvas);
+    void renderKeyboardHint(GpuImage &target, const FrameKeyboardHintScene &,
+                            CompositionRect canvas, bool hasBottomSubtitle);
 };
 } // namespace dogsc

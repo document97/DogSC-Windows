@@ -1,6 +1,8 @@
 // RecorderCore/ProjectModel.swift, CanvasCustomAspectRatio.swift, ScreenFrameDefaults.swift.
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #pragma once
+#include "InteractionSound.h"
+#include "KeyboardHints.h"
 #include "Primitives.h"
 #include "ScreenOptics.h"
 #include <QJsonObject>
@@ -81,6 +83,7 @@ struct CanvasStyle {
     double patternScale = 1, patternOpacity = 1;
     RecordingLens lens;
     PictureColor pictureColor;
+    KeyboardHintStyle keyboardHints;
     std::optional<double> fixedAspectRatio() const;
     QSize pixelDimensions(CanvasResolution resolution,
                           std::optional<double> sourceAspectRatio = std::nullopt,
@@ -93,6 +96,7 @@ struct AudioStyle {
     bool operator==(const AudioStyle &) const = default;
     bool isSystemMuted = false, isMicrophoneMuted = false;
     double systemVolume = .82, microphoneVolume = .9;
+    InteractionSoundMix interactionSound;
     static AudioStyle decode(const QJsonObject &object);
     QJsonObject encode() const;
 };

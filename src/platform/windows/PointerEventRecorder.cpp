@@ -39,6 +39,41 @@ QStringList modifiers() {
         list.push_back("capsLock");
     return list;
 }
+bool isModifierVirtualKey(DWORD vk) {
+    return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_CONTROL ||
+           vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_MENU || vk == VK_LMENU ||
+           vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
+}
+QString specialKeyName(DWORD vk) {
+    switch (vk) {
+    case VK_ESCAPE: return QStringLiteral("Esc");
+    case VK_RETURN: return QStringLiteral("Enter");
+    case VK_TAB: return QStringLiteral("Tab");
+    case VK_BACK: return QStringLiteral("Backspace");
+    case VK_DELETE: return QStringLiteral("Delete");
+    case VK_UP: return QStringLiteral("↑");
+    case VK_DOWN: return QStringLiteral("↓");
+    case VK_LEFT: return QStringLiteral("←");
+    case VK_RIGHT: return QStringLiteral("→");
+    case VK_HOME: return QStringLiteral("Home");
+    case VK_END: return QStringLiteral("End");
+    case VK_PRIOR: return QStringLiteral("PgUp");
+    case VK_NEXT: return QStringLiteral("PgDn");
+    case VK_SPACE: return QStringLiteral("Space");
+    default:
+        if (vk >= VK_F1 && vk <= VK_F12)
+            return QStringLiteral("F%1").arg(vk - VK_F1 + 1);
+        return {};
+    }
+}
+QString shortcutKeyName(DWORD vk) {
+    const QString special = specialKeyName(vk);
+    if (!special.isEmpty())
+        return special;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))
+        return QString(QChar(static_cast<ushort>(vk)));
+    return {};
+}
 } // namespace
 struct PointerEventRecorder::State {
     PointerRecordingBuffer buffer;
@@ -46,6 +81,7 @@ struct PointerEventRecorder::State {
     std::thread thread;
     std::atomic<DWORD> threadId = 0;
     std::atomic<bool> stopping = false;
+    bool recordKeyboardHints = false;
     QMutex mutex;
     QString error;
     static thread_local State *current;
@@ -77,6 +113,44 @@ struct PointerEventRecorder::State {
         }
         return CallNextHookEx(nullptr, code, type, raw);
     }
+    static LRESULT CALLBACK keyboardHook(int code, WPARAM type, LPARAM raw) {
+        if (code >= 0 && current && current->recordKeyboardHints &&
+            (type == WM_KEYDOWN || type == WM_SYSKEYDOWN)) {
+            const auto &kb = *reinterpret_cast<const KBDLLHOOKSTRUCT *>(raw);
+            const DWORD vk = kb.vkCode;
+            if (!isModifierVirtualKey(vk)) {
+                const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                const bool win =
+                    ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+                const bool hasCommandMod = ctrl || alt || win;
+                const QString special = specialKeyName(vk);
+                const bool isSpecialStandalone = !special.isEmpty() && vk != VK_SPACE;
+                try {
+                    if (hasCommandMod || isSpecialStandalone) {
+                        const QString keyName = shortcutKeyName(vk);
+                        if (!keyName.isEmpty()) {
+                            QStringList parts;
+                            if (ctrl) parts.push_back(QStringLiteral("Ctrl"));
+                            if (alt) parts.push_back(QStringLiteral("Alt"));
+                            if (win) parts.push_back(QStringLiteral("Win"));
+                            if (shift) parts.push_back(QStringLiteral("Shift"));
+                            parts.push_back(keyName);
+                            current->buffer.receiveKeyboardShortcut(
+                                clockSeconds(), parts.join(QStringLiteral(" + ")));
+                        }
+                    } else {
+                        // Privacy red line: NEVER record plain typed characters or vkCode.
+                        current->buffer.receiveKeyboardTyping(clockSeconds());
+                    }
+                } catch (...) {
+                    // Never disrupt global input on hook errors.
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, code, type, raw);
+    }
     void shape() {
         CURSORINFO info{sizeof(CURSORINFO)};
         if (!GetCursorInfo(&info))
@@ -102,6 +176,11 @@ struct PointerEventRecorder::State {
             threadId = 0;
             startup->set_value(false);
             return;
+        }
+        HHOOK keyboard = nullptr;
+        if (recordKeyboardHints) {
+            keyboard =
+                SetWindowsHookExW(WH_KEYBOARD_LL, keyboardHook, GetModuleHandleW(nullptr), 0);
         }
         const auto shapeTimer = SetTimer(nullptr, 0, 33, nullptr),
                    frameTimer = SetTimer(nullptr, 0, 250, nullptr);
@@ -137,6 +216,8 @@ struct PointerEventRecorder::State {
             KillTimer(nullptr, shapeTimer);
         if (frameTimer)
             KillTimer(nullptr, frameTimer);
+        if (keyboard)
+            UnhookWindowsHookEx(keyboard);
         UnhookWindowsHookEx(mouse);
         current = nullptr;
         threadId = 0;
@@ -147,8 +228,10 @@ PointerEventRecorder::PointerEventRecorder() : d(std::make_unique<State>()) {}
 PointerEventRecorder::~PointerEventRecorder() {
     (void)stop();
 }
-std::optional<PointerRecordingStart> PointerEventRecorder::start(FrameProvider provider) {
+std::optional<PointerRecordingStart> PointerEventRecorder::start(FrameProvider provider,
+                                                                 bool recordKeyboardHints) {
     (void)stop();
+    d->recordKeyboardHints = recordKeyboardHints;
     {
         QMutexLocker lock(&d->mutex);
         d->error.clear();

@@ -11,8 +11,10 @@
 #include "editor/EditorPlaybackController.h"
 #include "editor/EditorStore.h"
 #include "platform/windows/SystemWallpaperLibrary.h"
+#include <QByteArray>
 #include <QObject>
 #include <QPointer>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -77,6 +79,9 @@ class EditorInspectorController : public QObject {
 
     // Audio & Subtitles
     Q_PROPERTY(QVariantMap audio READ audioMap NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList interactionSoundVoices READ interactionSoundVoices CONSTANT)
+    Q_PROPERTY(QString auditioningVoice READ auditioningVoice NOTIFY auditionChanged)
+    Q_PROPERTY(double auditionProgress READ auditionProgress NOTIFY auditionChanged)
     Q_PROPERTY(QVariantMap videoClip READ videoClipMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap audioClip READ audioClipMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap subtitle READ subtitleMap NOTIFY stateChanged)
@@ -150,6 +155,13 @@ class EditorInspectorController : public QObject {
     QVariantMap cameraSyncMap() const;
     QVariantList cameraLayoutPresetsList() const;
     QVariantMap audioMap() const;
+    QVariantList interactionSoundVoices() const;
+    QString auditioningVoice() const {
+        return m_auditioningVoice;
+    }
+    double auditionProgress() const {
+        return m_auditionProgress;
+    }
 
     // Style presets
     QVariantList stylePresetsList() const;
@@ -289,6 +301,9 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE void setCursorClickStyle(const QString &style);
     Q_INVOKABLE void setCursorClickColor(const QString &hex, bool live);
     Q_INVOKABLE void resetCursorClickColor();
+    Q_INVOKABLE void setKeyboardHintsVisible(bool visible);
+    Q_INVOKABLE void setKeyboardHintsNumber(const QString &field, double value, bool live,
+                                            const QString &actionName);
 
     // Camera & Camera Motion & Camera Sync
     Q_INVOKABLE void setCameraVisible(bool visible);
@@ -323,6 +338,10 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE void setAudioMuted(bool microphone, bool muted);
     Q_INVOKABLE void seekSelectedAudioSegment();
     Q_INVOKABLE void resetSelectedSegmentAudio();
+    Q_INVOKABLE void setInteractionSoundVoice(const QString &category, const QString &voiceId);
+    Q_INVOKABLE void setInteractionSoundVolume(const QString &category, double value, bool live);
+    Q_INVOKABLE void startInteractionSoundAudition(const QString &voiceKey);
+    Q_INVOKABLE void stopInteractionSoundAudition();
     QVariantMap videoClipMap() const;
     QVariantMap audioClipMap() const;
     QVariantMap subtitleMap() const;
@@ -368,6 +387,7 @@ class EditorInspectorController : public QObject {
     void navChanged();
     void wallpapersChanged();
     void presetsChanged();
+    void auditionChanged();
     void errorOccurred(const QString &message);
 
   private:
@@ -413,6 +433,13 @@ class EditorInspectorController : public QObject {
     std::optional<EditorStylePreset> m_activePresetSnapshot;
     QString m_defaultPresetId;
     QVector<SavedCameraLayoutPreset> m_cameraLayoutPresets;
+
+    QString m_auditioningVoice;
+    double m_auditionProgress = 0.0;
+    QByteArray m_auditionWavBuffer;
+    QTimer *m_auditionTimer = nullptr;
+    double m_auditionDurationMs = 420.0;
+    qint64 m_auditionStartMs = 0;
 };
 
 } // namespace dogsc

@@ -110,7 +110,8 @@ QJsonObject encodePointer(const PointerEvent &event) {
     if (!std::isfinite(event.time) || !std::isfinite(event.location.x()) ||
         !std::isfinite(event.location.y()))
         fail("光标事件包含非有限数值。");
-    static const QStringList kinds{"move", "leftClick", "rightClick"},
+    static const QStringList kinds{"move", "leftClick", "rightClick", "key_typing",
+                                   "key_shortcut"},
         modifiers{"command", "option", "control", "shift", "capsLock", "function"};
     if (!kinds.contains(event.kind))
         fail("光标事件类型无效。");
@@ -127,6 +128,8 @@ QJsonObject encodePointer(const PointerEvent &event) {
         {"modifiers", values}};
     if (!event.cursorAsset.isEmpty())
         value["cursorAssetID"] = event.cursorAsset;
+    if (event.kind == QLatin1String("key_shortcut") && !event.keyboardShortcut.trimmed().isEmpty())
+        value["keyboardShortcut"] = event.keyboardShortcut.trimmed();
     return value;
 }
 QVector<PointerEvent> readPointers(const QString &path) {
@@ -152,6 +155,8 @@ QVector<PointerEvent> readPointers(const QString &path) {
             }
         if (json::present(o, "cursorAssetID"))
             event.cursorAsset = json::requiredString(o, "cursorAssetID");
+        if (event.kind == QLatin1String("key_shortcut") && json::present(o, "keyboardShortcut"))
+            event.keyboardShortcut = json::requiredString(o, "keyboardShortcut").trimmed();
         (void)encodePointer(event);
         events.push_back(event);
     }

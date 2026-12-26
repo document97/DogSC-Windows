@@ -467,6 +467,12 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
         order.push_back(FrameLayerRole::stickers);
     if (!subtitles.isEmpty())
         order.push_back(FrameLayerRole::subtitles);
+    std::optional<FrameKeyboardHintScene> keyboardHint;
+    if (r.pointerTrack) {
+        keyboardHint = evaluateKeyboardHint(r.pointerTrack->keyboardMarkers(),
+                                            p.timeline.keyboardHintEdits, p.canvas.keyboardHints,
+                                            time);
+    }
     return {time,
             canvas,
             r.color,
@@ -481,7 +487,8 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
             videoOverlays,
             subtitles,
             resolvedScene.transitionFadeBlack,
-            animations};
+            animations,
+            keyboardHint};
 }
 FrameRenderPlan evaluateFrameRenderPlan(const RecorderProject &p, FrameSceneRequest r,
                                         double duration, int fps,

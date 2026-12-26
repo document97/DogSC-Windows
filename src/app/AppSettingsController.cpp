@@ -182,6 +182,9 @@ void AppSettingsController::setHidesDock(bool enabled) {
 void AppSettingsController::setWindowCaptureCompactHevc(bool enabled) {
     m_preferences->setWindowCaptureCompactHevc(enabled);
 }
+void AppSettingsController::setRecordsKeyboardHints(bool enabled) {
+    m_preferences->setRecordsKeyboardHints(enabled);
+}
 QString AppSettingsController::cameraShape() const {
     switch (m_preferences->cameraPreviewShape()) {
     case RecordingCameraPreviewShape::roundedSquare: return QStringLiteral("roundedSquare");

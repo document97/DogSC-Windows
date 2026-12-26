@@ -210,6 +210,48 @@ Column {
                 }
             }
         }
+
+        EditorSectionCard {
+            title: qsTr("键盘提示")
+            detailText: insp.cursor.hasKeyboardEvents ? qsTr("已录制") : qsTr("未录制")
+            EditorToggleSwitch {
+                title: qsTr("画面显示键盘提示")
+                checked: insp.cursor.kbHintsVisible !== undefined ? !!insp.cursor.kbHintsVisible : true
+                onToggled: v => insp.setKeyboardHintsVisible(v)
+            }
+            Column {
+                visible: insp.cursor.kbHintsVisible !== undefined ? !!insp.cursor.kbHintsVisible : true
+                width: parent.width; spacing: 8
+                EditorBarSlider {
+                    title: qsTr("大小"); value: insp.cursor.kbHintsScale || 1.0; minValue: 0.5; maxValue: 1.6; format: "multiplier"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setKeyboardHintsNumber("scale", v, true, qsTr("调整键盘提示大小"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整键盘提示大小"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+                EditorBarSlider {
+                    title: qsTr("不透明度"); value: insp.cursor.kbHintsOpacity !== undefined ? insp.cursor.kbHintsOpacity : 1.0; minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setKeyboardHintsNumber("opacity", v, true, qsTr("调整键盘提示不透明度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整键盘提示不透明度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+                EditorBarSlider {
+                    title: qsTr("底色深度"); value: insp.cursor.kbHintsBgOpacity !== undefined ? insp.cursor.kbHintsBgOpacity : 0.81; minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setKeyboardHintsNumber("backgroundOpacity", v, true, qsTr("调整键盘提示底色"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整键盘提示底色"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+            }
+            Text {
+                visible: !insp.cursor.hasKeyboardEvents
+                width: parent.width
+                text: qsTr("当前录制未记录键盘提示。可在「设置 → 录制」中开启，仅记录快捷键与打字节奏，不保存输入文本。")
+                font.family: theme.fontFamily; font.pointSize: 7.75
+                color: theme.tertiaryText; wrapMode: Text.WordWrap
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -666,6 +708,135 @@ Column {
                 color: Qt.alpha(theme.chrome, resetAudMa.containsMouse ? 0.10 : 0.05)
                 Text { anchors.centerIn: parent; text: qsTr("恢复沿用全片音量"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
                 MouseArea { id: resetAudMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: insp.resetSelectedSegmentAudio() }
+            }
+        }
+
+        EditorSectionCard {
+            visible: !insp.audio.isSegmentScope
+            title: qsTr("交互音效")
+            detailText: qsTr("悬停试听 · 点击选用")
+
+            Repeater {
+                model: [
+                    { cat: "typing", title: qsTr("打字声"), activeVoice: insp.audio.typingVoice || "off", enabled: !!insp.audio.typingEnabled, volume: insp.audio.typingVolume !== undefined ? insp.audio.typingVolume : 0.45, cols: 2 },
+                    { cat: "click", title: qsTr("点击声"), activeVoice: insp.audio.clickVoice || "off", enabled: !!insp.audio.clickEnabled, volume: insp.audio.clickVolume !== undefined ? insp.audio.clickVolume : 0.40, cols: 3 },
+                    { cat: "motion", title: qsTr("镜头推进"), activeVoice: insp.audio.motionVoice || "off", enabled: !!insp.audio.motionEnabled, volume: insp.audio.motionVolume !== undefined ? insp.audio.motionVolume : 0.55, cols: 2 }
+                ]
+                delegate: Column {
+                    id: catCol
+                    required property var modelData
+                    width: parent.width
+                    spacing: 6
+
+                    Row {
+                        width: parent.width; height: 22
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: catCol.modelData.title
+                            font.family: theme.fontFamily; font.pointSize: 8.5; font.weight: Font.Medium
+                            color: theme.primaryText
+                        }
+                        Item { width: Math.max(parent.width - 110, 4); height: 1 }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 44; height: 20; radius: 6
+                            color: !catCol.modelData.enabled ? Qt.alpha(theme.platinumAccent, 0.20) : Qt.alpha(theme.chrome, offMa.containsMouse ? 0.10 : 0.05)
+                            border.width: 1; border.color: !catCol.modelData.enabled ? Qt.alpha(theme.platinumAccent, 0.45) : Qt.alpha(theme.chrome, 0.08)
+                            Text {
+                                anchors.centerIn: parent; text: qsTr("关闭")
+                                font.family: theme.fontFamily; font.pointSize: 7.5
+                                color: !catCol.modelData.enabled ? theme.primaryText : theme.secondaryText
+                            }
+                            MouseArea {
+                                id: offMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: insp.setInteractionSoundVoice(catCol.modelData.cat, "off")
+                            }
+                        }
+                    }
+
+                    Grid {
+                        width: parent.width
+                        columns: catCol.modelData.cols
+                        columnSpacing: 6; rowSpacing: 6
+                        Repeater {
+                            model: (insp.interactionSoundVoices || []).filter(v => v.category === catCol.modelData.cat)
+                            delegate: Rectangle {
+                                id: voiceCard
+                                required property var modelData
+                                readonly property bool isSelected: catCol.modelData.activeVoice === modelData.id
+                                readonly property bool isAuditioning: insp.auditioningVoice === modelData.voiceKey
+                                width: Math.floor((parent.width - (catCol.modelData.cols - 1) * 6) / catCol.modelData.cols)
+                                height: 46; radius: 8
+                                color: isSelected
+                                    ? Qt.alpha(theme.platinumAccent, 0.18)
+                                    : Qt.alpha(theme.chrome, voiceMa.containsMouse ? 0.09 : 0.04)
+                                border.width: 1
+                                border.color: isSelected
+                                    ? Qt.alpha(theme.platinumAccent, 0.55)
+                                    : (isAuditioning ? Qt.alpha(theme.platinumAccent, 0.35) : Qt.alpha(theme.chrome, 0.08))
+
+                                Column {
+                                    anchors.fill: parent; anchors.margins: 6; spacing: 4
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: voiceCard.modelData.title
+                                        font.family: theme.fontFamily; font.pointSize: 8
+                                        font.weight: voiceCard.isSelected ? Font.DemiBold : Font.Normal
+                                        color: voiceCard.isSelected || voiceCard.isAuditioning ? theme.primaryText : theme.secondaryText
+                                    }
+                                    Row {
+                                        width: parent.width; height: 14; spacing: 2
+                                        Repeater {
+                                            model: voiceCard.modelData.bars || []
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                required property int index
+                                                readonly property int barCount: Math.max((voiceCard.modelData.bars || []).length, 1)
+                                                readonly property bool lit: voiceCard.isAuditioning && ((index + 0.5) / barCount <= insp.auditionProgress)
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Math.max(Math.floor((parent.width - (barCount - 1) * 2) / barCount), 2)
+                                                height: Math.max(Math.round(14 * Number(modelData)), 2)
+                                                radius: 1
+                                                color: lit
+                                                    ? theme.platinumAccent
+                                                    : (voiceCard.isSelected ? Qt.alpha(theme.platinumAccent, 0.52) : Qt.alpha(theme.chrome, 0.24))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: voiceMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onEntered: insp.startInteractionSoundAudition(voiceCard.modelData.voiceKey)
+                                    onExited: {
+                                        if (insp.auditioningVoice === voiceCard.modelData.voiceKey)
+                                            insp.stopInteractionSoundAudition()
+                                    }
+                                    onClicked: insp.setInteractionSoundVoice(voiceCard.modelData.category, voiceCard.modelData.id)
+                                }
+                            }
+                        }
+                    }
+
+                    EditorBarSlider {
+                        visible: catCol.modelData.enabled
+                        title: qsTr("音量")
+                        value: catCol.modelData.volume
+                        minValue: 0.0; maxValue: 1.0; format: "percent"
+                        onBeginEdit: insp.beginContinuousEdit("audio")
+                        onValueMoved: v => insp.setInteractionSoundVolume(catCol.modelData.cat, v, true)
+                        onEndEdit: insp.commitContinuousEdit(qsTr("调整交互音效音量"))
+                        onCancelEdit: insp.cancelContinuousEdit()
+                    }
+
+                    Text {
+                        visible: catCol.modelData.cat === "typing" && !insp.audio.hasKeyboardEvents
+                        width: parent.width
+                        text: qsTr("当前项目暂无已录制的键盘事件，开启「记录键盘提示」后录制的新项目才会触发打字音效。")
+                        font.family: theme.fontFamily; font.pointSize: 7.5
+                        color: theme.tertiaryText; wrapMode: Text.WordWrap
+                    }
+                }
             }
         }
     }
