@@ -62,7 +62,9 @@ target_sources(dogsc_core PRIVATE src/core/MediaAnalysis.h src/core/MediaAnalysi
     src/core/ScreenOptics.h src/core/ScreenOptics.cpp
     src/core/KeyboardHints.h src/core/KeyboardHints.cpp
     src/core/InteractionSound.h src/core/InteractionSound.cpp
-    src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp)
+    src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp
+    src/core/TitleArtworkRenderer.h src/core/TitleArtworkRenderer.cpp
+    src/core/HtmlMotionEditing.h src/core/HtmlMotionEditing.cpp)
 target_compile_definitions(dogsc_core PRIVATE DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(dogsc_core PUBLIC src)
 target_link_libraries(dogsc_core PUBLIC Qt6::Core Qt6::Gui)
@@ -216,7 +218,10 @@ if(WIN32)
     add_custom_command(TARGET dogsc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/resources/soundtrack"
-            "$<TARGET_FILE_DIR:dogsc>/resources/soundtrack")
+            "$<TARGET_FILE_DIR:dogsc>/resources/soundtrack"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/agent"
+            "$<TARGET_FILE_DIR:dogsc>/resources/agent")
     qt_add_executable(dogsc-cli src/cli/main.cpp)
     target_compile_definitions(dogsc-cli PRIVATE DOGSC_VERSION="${PROJECT_VERSION}")
     target_link_libraries(dogsc-cli PRIVATE Qt6::Core Qt6::Network)

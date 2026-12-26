@@ -430,6 +430,57 @@ StickerAnimationPreset automaticStickerExit(StickerAnimationPreset a) {
         return a;
     }
 }
+EditableTitleSpec EditableTitleSpec::decode(const QJsonObject &o) {
+    EditableTitleSpec s;
+    s.text = string(o, "text", s.text);
+    s.subtitle = string(o, "subtitle", QString());
+    s.preset = string(o, "preset", s.preset);
+    s.fontFamily = string(o, "fontFamily", QString());
+    s.fontWeight = int(std::clamp<qint64>(integer(o, "fontWeight", s.fontWeight), 100, 900));
+    if (present(o, "textColor")) {
+        if (const auto c = HexColor::parse(string(o, "textColor"))) s.textColor = *c;
+    }
+    if (present(o, "accentColor")) {
+        if (const auto c = HexColor::parse(string(o, "accentColor"))) s.accentColor = *c;
+    }
+    if (present(o, "backgroundColor")) {
+        if (const auto c = HexColor::parse(string(o, "backgroundColor"))) s.backgroundColor = *c;
+    }
+    s.backgroundOpacity = std::clamp(number(o, "backgroundOpacity", s.backgroundOpacity), 0.0, 1.0);
+    s.alignment = string(o, "alignment", s.alignment);
+    if (s.alignment != QLatin1String("left") && s.alignment != QLatin1String("right"))
+        s.alignment = QStringLiteral("center");
+    s.glyphShadowEnabled = boolean(o, "glyphShadowEnabled", s.glyphShadowEnabled);
+    if (present(o, "glyphShadowColor")) {
+        if (const auto c = HexColor::parse(string(o, "glyphShadowColor"))) s.glyphShadowColor = *c;
+    }
+    s.glyphShadowRadius = std::clamp(number(o, "glyphShadowRadius", s.glyphShadowRadius), 0.0, 96.0);
+    s.glyphShadowOffsetX = std::clamp(number(o, "glyphShadowOffsetX", s.glyphShadowOffsetX), -64.0, 64.0);
+    s.glyphShadowOffsetY = std::clamp(number(o, "glyphShadowOffsetY", s.glyphShadowOffsetY), -64.0, 64.0);
+    s.glyphShadowOpacity = std::clamp(number(o, "glyphShadowOpacity", s.glyphShadowOpacity), 0.0, 1.0);
+    return s;
+}
+QJsonObject EditableTitleSpec::encode() const {
+    QJsonObject o{{"text", text},
+                  {"preset", preset},
+                  {"fontWeight", fontWeight},
+                  {"textColor", textColor.hexString()},
+                  {"accentColor", accentColor.hexString()},
+                  {"backgroundColor", backgroundColor.hexString()},
+                  {"backgroundOpacity", backgroundOpacity},
+                  {"alignment", alignment},
+                  {"glyphShadowEnabled", glyphShadowEnabled},
+                  {"glyphShadowColor", glyphShadowColor.hexString()},
+                  {"glyphShadowRadius", glyphShadowRadius},
+                  {"glyphShadowOffsetX", glyphShadowOffsetX},
+                  {"glyphShadowOffsetY", glyphShadowOffsetY},
+                  {"glyphShadowOpacity", glyphShadowOpacity}};
+    if (!subtitle.isEmpty())
+        o["subtitle"] = subtitle;
+    if (!fontFamily.isEmpty())
+        o["fontFamily"] = fontFamily;
+    return o;
+}
 StickerClip StickerClip::decode(const QJsonObject &o) {
     StickerClip c;
     c.id = uuid(o, "id");
@@ -462,6 +513,8 @@ StickerClip StickerClip::decode(const QJsonObject &o) {
     c.hidesCamera = boolean(o, "hidesCamera", false);
     c.layerIndex = requiredInteger(o, "layerIndex");
     c.aboveCamera = boolean(o, "aboveCamera", true);
+    if (present(o, "titleSpec") && o.value("titleSpec").isObject())
+        c.titleSpec = EditableTitleSpec::decode(o.value("titleSpec").toObject());
     return c;
 }
 QJsonObject StickerClip::encode() const {
@@ -492,6 +545,8 @@ QJsonObject StickerClip::encode() const {
         o["aboveCamera"] = false;
     if (exitAnimation)
         o["exitAnimation"] = label(*exitAnimation, animations);
+    if (titleSpec)
+        o["titleSpec"] = titleSpec->encode();
     return o;
 }
 AudioClip AudioClip::decode(const QJsonObject &o) {
@@ -597,6 +652,11 @@ ProjectMediaAsset ProjectMediaAsset::decode(const QJsonObject &o) {
     a.duration = std::max(number(o, "duration", 0), 0.0);
     a.width = int(std::max<qint64>(integer(o, "width", 0), 0));
     a.height = int(std::max<qint64>(integer(o, "height", 0), 0));
+    if (present(o, "folderId")) {
+        const QString fid = string(o, "folderId").trimmed();
+        if (!fid.isEmpty())
+            a.folderId = fid;
+    }
     return a;
 }
 QJsonObject ProjectMediaAsset::encode() const {
@@ -610,7 +670,19 @@ QJsonObject ProjectMediaAsset::encode() const {
         o["width"] = width;
     if (height > 0)
         o["height"] = height;
+    if (folderId && !folderId->trimmed().isEmpty())
+        o["folderId"] = folderId->trimmed();
     return o;
+}
+MediaFolder MediaFolder::decode(const QJsonObject &o) {
+    MediaFolder f;
+    f.id = present(o, "id") ? uuid(o, "id")
+                            : QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    f.name = string(o, "name").trimmed();
+    return f;
+}
+QJsonObject MediaFolder::encode() const {
+    return QJsonObject{{"id", id}, {"name", name}};
 }
 namespace {
 const QStringList subtitleFonts{"system", "rounded", "serif", "mono"};
@@ -961,6 +1033,7 @@ ProjectTimeline ProjectTimeline::decode(const QJsonObject &o) {
     t.stickerClips = decodeClips<StickerClip>(o, "stickerClips");
     t.audioClips = decodeClips<AudioClip>(o, "audioClips");
     t.videoClips = decodeClips<VideoClip>(o, "videoClips");
+    t.mediaFolders = decodeClips<MediaFolder>(o, "mediaFolders");
     t.mediaAssets = decodeClips<ProjectMediaAsset>(o, "mediaAssets");
     t.subtitleCues = decodeClips<SubtitleCue>(o, "subtitleCues");
     if (present(o, "subtitleStyle"))
@@ -1050,6 +1123,8 @@ QJsonObject ProjectTimeline::encode() const {
         o["audioClips"] = encodeClips(audioClips);
     if (!videoClips.isEmpty())
         o["videoClips"] = encodeClips(videoClips);
+    if (!mediaFolders.isEmpty())
+        o["mediaFolders"] = encodeClips(mediaFolders);
     if (!mediaAssets.isEmpty())
         o["mediaAssets"] = encodeClips(mediaAssets);
     if (!subtitleCues.isEmpty())

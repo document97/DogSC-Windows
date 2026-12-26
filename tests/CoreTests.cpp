@@ -11,6 +11,7 @@
 #include "core/FocusScene.h"
 #include "core/FrameDecoration.h"
 #include "core/FrameScene.h"
+#include "core/HtmlMotionEditing.h"
 #include "core/MediaAnalysis.h"
 #include "core/Geometry.h"
 #include "core/IsoMediaTracks.h"
@@ -2692,6 +2693,107 @@ class CoreTests : public QObject {
         QCOMPARE(crossSeam.sameSource, false);
         QCOMPARE(crossSeam.canJoin, false);
         QCOMPARE(crossSeam.canRecoverGap, false);
+    }
+
+    void phase9MediaFoldersTitleStyleAndHtmlEditingContract() {
+        // 1. MediaFolder + ProjectMediaAsset::folderId JSON round-trip & backward compatibility.
+        RecorderProject proj;
+        proj.createdAt = QDateTime::currentDateTimeUtc();
+        MediaFolder folder;
+        folder.id = QStringLiteral("00000000-0000-4000-8000-000000000901");
+        folder.name = QStringLiteral("B-Roll 素材");
+        proj.timeline.mediaFolders = {folder};
+
+        ProjectMediaAsset asset;
+        asset.id = QStringLiteral("00000000-0000-4000-8000-000000000902");
+        asset.kind = ProjectMediaAsset::Kind::video;
+        asset.name = QStringLiteral("clip_01.mp4");
+        asset.relativePath = QStringLiteral("media/clip_01.mp4");
+        asset.duration = 8.5;
+        asset.folderId = folder.id;
+        proj.timeline.mediaAssets = {asset};
+
+        // 2. EditableTitleSpec on StickerClip JSON round-trip.
+        StickerClip titleClip;
+        titleClip.id = QStringLiteral("00000000-0000-4000-8000-000000000903");
+        titleClip.relativePath = QStringLiteral("media/titles/00000000-0000-4000-8000-000000000903.png");
+        titleClip.timing = OverlayTiming{1.0, 4.0};
+        EditableTitleSpec spec;
+        spec.text = QStringLiteral("DogSC Phase 9");
+        spec.subtitle = QStringLiteral("Portable Title Artwork");
+        spec.preset = QStringLiteral("editorial");
+        spec.fontWeight = 800;
+        spec.textColor = HexColor{0xFFFFFF};
+        spec.accentColor = HexColor{0x38BDF8};
+        spec.alignment = QStringLiteral("left");
+        spec.glyphShadowEnabled = true;
+        spec.glyphShadowRadius = 22.0;
+        titleClip.titleSpec = spec;
+        QCOMPARE(titleClip.isTitle(), true);
+
+        StickerClip plainSticker;
+        plainSticker.id = QStringLiteral("00000000-0000-4000-8000-000000000904");
+        plainSticker.relativePath = QStringLiteral("media/logo.png");
+        plainSticker.timing = OverlayTiming{0.5, 2.0};
+        QCOMPARE(plainSticker.isTitle(), false);
+        proj.timeline.stickerClips = {titleClip, plainSticker};
+
+        const QJsonObject encoded = proj.encode();
+        const auto decoded = RecorderProject::decode(encoded);
+        QCOMPARE(decoded.timeline.mediaFolders.size(), 1);
+        QCOMPARE(decoded.timeline.mediaFolders.first(), folder);
+        QCOMPARE(decoded.timeline.mediaAssets.size(), 1);
+        QCOMPARE(decoded.timeline.mediaAssets.first().folderId, std::optional<QString>(folder.id));
+        QCOMPARE(decoded.timeline.stickerClips.size(), 2);
+        QCOMPARE(decoded.timeline.stickerClips[0].isTitle(), true);
+        QCOMPARE(*decoded.timeline.stickerClips[0].titleSpec, spec);
+        QCOMPARE(decoded.timeline.stickerClips[1].isTitle(), false);
+        QVERIFY(!decoded.timeline.stickerClips[1].encode().contains(QStringLiteral("titleSpec")));
+
+        // Empty mediaFolders / folderId are omitted for v0.3.1 JSON compatibility.
+        ProjectTimeline emptyTl;
+        QVERIFY(!emptyTl.encode().contains(QStringLiteral("mediaFolders")));
+
+        // 3. HtmlMotionEditing: editable text + grouped color swatch round-trip preserving <script> & rgba alpha.
+        const QString sampleHtml = QStringLiteral(
+            "<!doctype html><html><head><style>"
+            ":root { --accent: #3B82F6; --accent-dup: #3b82f6; --surface: #111827; }"
+            ".card { background: rgba(59, 130, 246, 0.35); color: var(--accent); }"
+            "</style></head><body>"
+            "<h1 data-dogsc-text=\"headline\">Original Title</h1>"
+            "<p data-dogsc-text=\"subtitle\">Sub Copy</p>"
+            "<script>window.render = function(t){ return t * 2; };</script>"
+            "</body></html>");
+
+        const auto texts = HtmlMotionEditing::parseEditableTexts(sampleHtml);
+        QCOMPARE(texts.size(), 2);
+        QCOMPARE(texts[0].id, QStringLiteral("text:headline"));
+        QCOMPARE(texts[0].text, QStringLiteral("Original Title"));
+        QCOMPARE(texts[1].id, QStringLiteral("text:subtitle"));
+
+        const QString updatedTextHtml =
+            HtmlMotionEditing::applyTextEdit(sampleHtml, texts[0].id, QStringLiteral("Updated & Live"));
+        QVERIFY(updatedTextHtml.contains(QStringLiteral("Updated &amp; Live")));
+        QVERIFY(updatedTextHtml.contains(QStringLiteral("window.render = function(t){ return t * 2; };")));
+
+        const auto swatches = HtmlMotionEditing::parseColorSwatches(updatedTextHtml);
+        QVERIFY(swatches.size() >= 2);
+        // Identical #3B82F6 / #3b82f6 collapse into one shared swatch.
+        int accentSwatchIdx = -1;
+        for (int i = 0; i < swatches.size(); ++i) {
+            if (swatches[i].hexColor == QStringLiteral("#3B82F6")) {
+                accentSwatchIdx = i;
+                break;
+            }
+        }
+        QVERIFY(accentSwatchIdx >= 0);
+        QVERIFY(swatches[accentSwatchIdx].cssVariables.size() >= 2);
+
+        const QString recoloredHtml = HtmlMotionEditing::applyColorSwatchEdit(
+            updatedTextHtml, swatches[accentSwatchIdx].id, QStringLiteral("#22C55E"));
+        QVERIFY(recoloredHtml.contains(QStringLiteral("#22C55E")));
+        QVERIFY(recoloredHtml.contains(QStringLiteral("rgba(34, 197, 94, 0.35)")));
+        QVERIFY(recoloredHtml.contains(QStringLiteral("window.render = function(t){ return t * 2; };")));
     }
 };
 QTEST_GUILESS_MAIN(CoreTests)

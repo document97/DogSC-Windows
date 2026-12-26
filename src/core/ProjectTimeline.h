@@ -182,6 +182,27 @@ enum class StickerAnimationPreset {
     slideBottomRight
 };
 StickerAnimationPreset automaticStickerExit(StickerAnimationPreset);
+struct EditableTitleSpec {
+    bool operator==(const EditableTitleSpec &) const = default;
+    QString text = QStringLiteral("标题文字");
+    QString subtitle;
+    QString preset = QStringLiteral("clean"); // clean | editorial | boldCard | kinetic | glassPill
+    QString fontFamily;
+    int fontWeight = 700; // 400..900
+    HexColor textColor{HexColor::white};
+    HexColor accentColor{0x3B82F6};
+    HexColor backgroundColor{0x111827};
+    double backgroundOpacity = 0.0;
+    QString alignment = QStringLiteral("center"); // left | center | right
+    bool glyphShadowEnabled = true;
+    HexColor glyphShadowColor{HexColor::black};
+    double glyphShadowRadius = 18.0;
+    double glyphShadowOffsetX = 0.0;
+    double glyphShadowOffsetY = 8.0;
+    double glyphShadowOpacity = 0.55;
+    static EditableTitleSpec decode(const QJsonObject &);
+    QJsonObject encode() const;
+};
 struct StickerClip {
     bool operator==(const StickerClip &) const = default;
     QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
@@ -198,6 +219,8 @@ struct StickerClip {
     bool backdropBlurIncludesCamera = false, hidesScreen = false, hidesCamera = false;
     qint64 layerIndex = 0;
     bool aboveCamera = true;
+    std::optional<EditableTitleSpec> titleSpec;
+    bool isTitle() const { return titleSpec.has_value(); }
     static StickerClip decode(const QJsonObject &);
     QJsonObject encode() const;
 };
@@ -243,6 +266,13 @@ struct VideoClip {
     static VideoClip decode(const QJsonObject &);
     QJsonObject encode() const;
 };
+struct MediaFolder {
+    bool operator==(const MediaFolder &) const = default;
+    QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    QString name;
+    static MediaFolder decode(const QJsonObject &);
+    QJsonObject encode() const;
+};
 struct ProjectMediaAsset {
     enum class Kind { video, audio, image };
     bool operator==(const ProjectMediaAsset &) const = default;
@@ -253,6 +283,7 @@ struct ProjectMediaAsset {
     double duration = 0;
     int width = 0;
     int height = 0;
+    std::optional<QString> folderId;
     static ProjectMediaAsset decode(const QJsonObject &);
     QJsonObject encode() const;
 };
@@ -369,6 +400,7 @@ struct ProjectTimeline {
     QVector<StickerClip> stickerClips;
     QVector<AudioClip> audioClips;
     QVector<VideoClip> videoClips;
+    QVector<MediaFolder> mediaFolders;
     QVector<ProjectMediaAsset> mediaAssets;
     QVector<SubtitleCue> subtitleCues;
     std::optional<SubtitleStyle> subtitleStyle;

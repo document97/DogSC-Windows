@@ -55,6 +55,8 @@ class EditorInspectorController : public QObject {
     Q_PROPERTY(QVariantMap mosaic READ mosaicMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap sticker READ stickerMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap animation READ animationMap NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList motionEditableTexts READ motionEditableTexts NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList motionColorSwatches READ motionColorSwatches NOTIFY stateChanged)
     Q_PROPERTY(bool webView2Available READ webView2Available CONSTANT)
     Q_PROPERTY(QString webView2MissingHint READ webView2MissingHint CONSTANT)
     Q_PROPERTY(QString webView2DownloadUrl READ webView2DownloadUrl CONSTANT)
@@ -353,11 +355,16 @@ class EditorInspectorController : public QObject {
                                                 const QString &actionName);
     Q_INVOKABLE void setSelectedAudioClipMuted(bool muted);
     Q_INVOKABLE void setSelectedAudioClipDucksUnderSpeech(bool ducks);
+    QVariantList motionEditableTexts() const;
+    QVariantList motionColorSwatches() const;
+    Q_INVOKABLE bool updateSelectedTitleSpec(const QVariantMap &patch);
     Q_INVOKABLE void setAnimationText(const QString &title, const QString &subtitle,
                                       const QString &badgeText);
     Q_INVOKABLE void setAnimationTemplate(const QString &templateId);
     Q_INVOKABLE void setAnimationHtmlSource(const QString &htmlSource);
     Q_INVOKABLE void applyAnimationHtmlPreset(const QString &preset);
+    Q_INVOKABLE bool updateMotionText(const QString &paramId, const QString &text);
+    Q_INVOKABLE bool updateMotionColorSwatch(const QString &swatchId, const QString &hexColor);
     Q_INVOKABLE void setAnimationNumber(const QString &field, double value, bool live,
                                         const QString &actionName);
     Q_INVOKABLE void setAnimationPosition(double x, double y, bool live);

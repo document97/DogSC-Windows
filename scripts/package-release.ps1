@@ -107,6 +107,11 @@ if (Test-Path $SoundtrackSrc) {
     New-Item -ItemType Directory -Path (Join-Path $StageDir 'resources') -Force | Out-Null
     Copy-Item $SoundtrackSrc (Join-Path $StageDir 'resources\soundtrack') -Recurse -Force
 }
+$AgentSrc = Join-Path $RepoRoot 'resources\agent'
+if (Test-Path $AgentSrc) {
+    New-Item -ItemType Directory -Path (Join-Path $StageDir 'resources') -Force | Out-Null
+    Copy-Item $AgentSrc (Join-Path $StageDir 'resources\agent') -Recurse -Force
+}
 
 # 2. Deploy Qt runtime via windeployqt (skip software OpenGL and DXC compiler)
 $QmlDir = Join-Path $RepoRoot 'src\app\qml'

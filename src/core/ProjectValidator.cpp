@@ -213,6 +213,12 @@ void validateTimeline(const ProjectTimeline &t, std::optional<double> fullSource
                     finite(c.rotationDegrees, -1080, 1080),
                 "画中画视频轨道中存在无效片段。");
     }
+    QSet<QString> folderIds;
+    for (const auto &f : t.mediaFolders) {
+        require(!f.id.isEmpty() && !folderIds.contains(f.id) && !f.name.trimmed().isEmpty(),
+                "媒体库文件夹中存在无效或重复项目。");
+        folderIds.insert(f.id);
+    }
     for (const auto &a : t.mediaAssets) {
         require(!assetIds.contains(a.id) && !a.relativePath.isEmpty(),
                 "媒体库资源中存在无效或重复项目。");

@@ -2285,6 +2285,141 @@ class EditorWindowTests : public QObject {
         QVERIFY(canvas->scaleSelectedTargetByWheel(120.0, true));
         QVERIFY(editor.editorStore()->project().canvas.contentScale > beforeScale);
     }
+
+    void phase9LibraryFoldersTrimRecentTitleAndTalkingHeadContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase9-open"), true);
+        const QString siblingPkg =
+            createTestProjectPackage(savedDir, QStringLiteral("phase9-recent"), false);
+        QVERIFY(QFileInfo::exists(siblingPkg));
+
+        QSettings settings(dir.filePath(QStringLiteral("p9.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *lib = editor.library();
+        auto *insp = editor.inspector();
+        auto *canvas = editor.canvasOverlay();
+        auto *tl = editor.timeline();
+        QVERIFY(lib && insp && canvas && tl);
+
+        // 1. Recent recordings scan excludes currently open project and lists sibling project.
+        lib->setRecentRecordingsRoot(savedDir);
+        const QVariantList recents = lib->recentRecordings();
+        QCOMPARE(recents.size(), 1);
+        QCOMPARE(recents.first().toMap().value(QStringLiteral("title")).toString(),
+                 QStringLiteral("phase9-recent"));
+
+        // 2. Media folders CRUD + folder assignment + pre-trimmed insertion.
+        const QString folderId = lib->createMediaFolder(QStringLiteral("B-Roll"));
+        QVERIFY(!folderId.isEmpty());
+        QVERIFY(lib->renameMediaFolder(folderId, QStringLiteral("精选 B-Roll")));
+        QCOMPARE(editor.editorStore()->project().timeline.mediaFolders.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.mediaFolders.first().name,
+                 QStringLiteral("精选 B-Roll"));
+
+        // Seed a media asset directly in the project timeline so no external ffmpeg probe is required.
+        ProjectMediaAsset asset;
+        asset.id = QStringLiteral("00000000-0000-4000-8000-000000000950");
+        asset.kind = ProjectMediaAsset::Kind::video;
+        asset.name = QStringLiteral("broll_demo.mp4");
+        asset.relativePath = QStringLiteral("media/broll_demo.mp4");
+        asset.duration = 10.0;
+        auto tlWithAsset = editor.editorStore()->project().timeline;
+        tlWithAsset.mediaAssets.append(asset);
+        editor.editorStore()->replaceTimeline(tlWithAsset, QStringLiteral("seed asset"));
+
+        QVERIFY(lib->moveMediaAssetToFolder(asset.id, folderId));
+        lib->setActiveFolderId(folderId);
+        QCOMPARE(lib->mediaAssets().size(), 1);
+
+        lib->setAssetTrimRange(asset.id, 2.5, 6.5);
+        const QVariantMap range = lib->assetTrimRange(asset.id);
+        QVERIFY(std::abs(range.value(QStringLiteral("inTime")).toDouble() - 2.5) < 1e-4);
+        QVERIFY(std::abs(range.value(QStringLiteral("outTime")).toDouble() - 6.5) < 1e-4);
+
+        lib->addMediaAssetToTimeline(asset.id, QStringLiteral("overlay"));
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.size(), 1);
+        const auto &insertedClip = editor.editorStore()->project().timeline.videoClips.first();
+        QVERIFY(std::abs(insertedClip.sourceStart - 2.5) < 1e-4);
+        QVERIFY(std::abs(insertedClip.timing.duration - 4.0) < 1e-4);
+
+        QVERIFY(lib->deleteMediaFolder(folderId));
+        QCOMPARE(editor.editorStore()->project().timeline.mediaFolders.size(), 0);
+        QCOMPARE(editor.editorStore()->project().timeline.mediaAssets.size(), 1);
+        QVERIFY(!editor.editorStore()->project().timeline.mediaAssets.first().folderId.has_value());
+
+        // 3. Editable title preset insertion + live re-edit regenerates portable PNG artwork.
+        QVERIFY(lib->titlePresets().size() >= 5);
+        const QString titleId =
+            lib->insertTitlePreset(QStringLiteral("editorial"), QStringLiteral("初始标题"));
+        QVERIFY(!titleId.isEmpty());
+        QCOMPARE(editor.editorStore()->project().timeline.stickerClips.size(), 1);
+        const auto &titleClip = editor.editorStore()->project().timeline.stickerClips.first();
+        QVERIFY(titleClip.isTitle());
+        const QString titlePngPath = QDir(pkg).filePath(titleClip.relativePath);
+        QVERIFY(QFileInfo::exists(titlePngPath));
+
+        tl->selectOverlay(QStringLiteral("sticker"), titleId);
+        QVariantMap patch;
+        patch.insert(QStringLiteral("text"), QStringLiteral("更新后的标题"));
+        patch.insert(QStringLiteral("subtitle"), QStringLiteral("带字形阴影"));
+        patch.insert(QStringLiteral("glyphShadowEnabled"), true);
+        QVERIFY(insp->updateSelectedTitleSpec(patch));
+        QCOMPARE(editor.editorStore()->project().timeline.stickerClips.first().titleSpec->text,
+                 QStringLiteral("更新后的标题"));
+        QVERIFY(QFileInfo::exists(titlePngPath));
+
+        // 4. HTML Motion live text & color swatch editing.
+        AnimationClip htmlClip;
+        htmlClip.id = QStringLiteral("00000000-0000-4000-8000-000000000960");
+        htmlClip.timing = OverlayTiming{1.0, 4.0};
+        htmlClip.templateKind = AnimationTemplate::customHtml;
+        htmlClip.htmlSource = QStringLiteral(
+            "<!doctype html><html><head><style>:root{--accent:#3B82F6;}</style></head>"
+            "<body><h1 data-dogsc-text=\"title\">Old Headline</h1></body></html>");
+        auto tlWithHtml = editor.editorStore()->project().timeline;
+        tlWithHtml.animationClips.append(htmlClip);
+        editor.editorStore()->replaceTimeline(tlWithHtml, QStringLiteral("seed html clip"));
+        tl->selectOverlay(QStringLiteral("animation"), htmlClip.id);
+
+        const QVariantList editableTexts = insp->motionEditableTexts();
+        QCOMPARE(editableTexts.size(), 1);
+        const QString firstTextId = editableTexts.first().toMap().value(QStringLiteral("id")).toString();
+        QVERIFY(insp->updateMotionText(firstTextId, QStringLiteral("Live Headline")));
+        QVERIFY(editor.editorStore()->project().timeline.animationClips.first().htmlSource.contains(
+            QStringLiteral("Live Headline")));
+
+        const QVariantList swatches = insp->motionColorSwatches();
+        QVERIFY(!swatches.isEmpty());
+        const QString firstSwatchId = swatches.first().toMap().value(QStringLiteral("id")).toString();
+        QVERIFY(insp->updateMotionColorSwatch(firstSwatchId, QStringLiteral("#F97316")));
+        QVERIFY(editor.editorStore()->project().timeline.animationClips.first().htmlSource.contains(
+            QStringLiteral("#F97316")));
+
+        // 5. Talking-head canvas click idempotence (re-clicking selected camera does not re-emit reset).
+        canvas->selectCamera();
+        QSignalSpy selSpy(canvas, &EditorCanvasInteractionController::overlayChanged);
+        canvas->selectCamera();
+        QCOMPARE(selSpy.count(), 0);
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

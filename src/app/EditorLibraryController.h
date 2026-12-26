@@ -20,12 +20,16 @@ class EditorLibraryController : public QObject {
     Q_PROPERTY(bool panelVisible READ panelVisible WRITE setPanelVisible NOTIFY stateChanged)
     Q_PROPERTY(bool isImporting READ isImporting NOTIFY stateChanged)
     Q_PROPERTY(QVariantList recordingSources READ recordingSources NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList mediaFolders READ mediaFolders NOTIFY libraryChanged)
+    Q_PROPERTY(QString activeFolderId READ activeFolderId WRITE setActiveFolderId NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList mediaAssets READ mediaAssets NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList recentRecordings READ recentRecordings NOTIFY recentRecordingsChanged)
     Q_PROPERTY(int recordingSourceCount READ recordingSourceCount NOTIFY libraryChanged)
     Q_PROPERTY(int mediaAssetCount READ mediaAssetCount NOTIFY libraryChanged)
     Q_PROPERTY(QString highlightedAssetId READ highlightedAssetId NOTIFY libraryChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList builtInSoundtracks READ builtInSoundtracks CONSTANT)
+    Q_PROPERTY(QVariantList titlePresets READ titlePresets CONSTANT)
     Q_PROPERTY(QString auditioningSoundtrackId READ auditioningSoundtrackId NOTIFY auditionChanged)
 
   public:
@@ -49,7 +53,16 @@ class EditorLibraryController : public QObject {
         return m_isImporting;
     }
     QVariantList recordingSources() const;
+    QVariantList mediaFolders() const;
+    QString activeFolderId() const {
+        return m_activeFolderId;
+    }
+    void setActiveFolderId(const QString &folderId);
     QVariantList mediaAssets() const;
+    QVariantList recentRecordings() const {
+        return m_recentRecordings;
+    }
+    void setRecentRecordingsRoot(const QString &rootFolder);
     int recordingSourceCount() const;
     int mediaAssetCount() const;
     QString highlightedAssetId() const {
@@ -59,6 +72,7 @@ class EditorLibraryController : public QObject {
         return m_statusMessage;
     }
     QVariantList builtInSoundtracks() const;
+    QVariantList titlePresets() const;
     QString auditioningSoundtrackId() const {
         return m_auditioningSoundtrackId;
     }
@@ -80,20 +94,37 @@ class EditorLibraryController : public QObject {
     Q_INVOKABLE void auditionBuiltInSoundtrack(const QString &cueId);
     Q_INVOKABLE void stopSoundtrackAudition();
     Q_INVOKABLE QString addBuiltInSoundtrackToTimeline(const QString &cueId);
+    Q_INVOKABLE QString createMediaFolder(const QString &name);
+    Q_INVOKABLE bool renameMediaFolder(const QString &folderId, const QString &name);
+    Q_INVOKABLE bool deleteMediaFolder(const QString &folderId);
+    Q_INVOKABLE bool moveMediaAssetToFolder(const QString &assetId, const QString &folderId);
+    Q_INVOKABLE void setAssetTrimRange(const QString &itemId, double inTime, double outTime);
+    Q_INVOKABLE void clearAssetTrimRange(const QString &itemId);
+    Q_INVOKABLE QVariantMap assetTrimRange(const QString &itemId) const;
+    Q_INVOKABLE void refreshRecentRecordings();
+    Q_INVOKABLE void importRecentRecording(const QString &projectPath);
+    Q_INVOKABLE QString insertTitlePreset(const QString &presetId,
+                                          const QString &text = QString());
 
   signals:
     void stateChanged();
     void libraryChanged();
+    void recentRecordingsChanged();
     void auditionChanged();
     void errorOccurred(const QString &message);
 
   private:
     double primarySourceDuration() const;
+    std::pair<double, double> resolvedTrimRange(const QString &itemId, double totalDuration) const;
     QPointer<EditorStore> m_store;
     QPointer<EditorMediaSession> m_media;
     QPointer<EditorPlaybackController> m_playback;
     QPointer<EditorTimelineController> m_timeline;
     QString m_packagePath;
+    QString m_recentRecordingsRoot;
+    QString m_activeFolderId;
+    QVariantList m_recentRecordings;
+    QMap<QString, QPair<double, double>> m_trimRanges;
     QString m_highlightedAssetId;
     QString m_statusMessage;
     bool m_panelVisible = false;

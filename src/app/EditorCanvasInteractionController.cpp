@@ -1143,8 +1143,11 @@ void EditorCanvasInteractionController::endScreenDrag(bool commit) {
 // MARK: - Camera drag & resize
 
 void EditorCanvasInteractionController::selectCamera() {
-    if (m_store)
-        m_store->setSelection(EditorSelection{EditorSelection::Kind::camera});
+    if (!m_store)
+        return;
+    if (const auto sel = m_store->selection(); sel && sel->kind == EditorSelection::Kind::camera)
+        return;
+    m_store->setSelection(EditorSelection{EditorSelection::Kind::camera});
 }
 
 void EditorCanvasInteractionController::beginCameraDrag() {

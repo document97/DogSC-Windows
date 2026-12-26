@@ -4,12 +4,16 @@
 #include "EditorTimelineController.h"
 #include "core/InteractionSound.h"
 #include "core/ProjectEditing.h"
+#include "core/TitleArtworkRenderer.h"
 #include "platform/windows/MediaAnalyzer.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -115,6 +119,9 @@ void EditorLibraryController::bind(EditorStore *store, EditorMediaSession *media
     m_playback = playback;
     m_timeline = timeline;
     m_packagePath = std::move(packagePath);
+    m_activeFolderId.clear();
+    m_trimRanges.clear();
+    refreshRecentRecordings();
     emit libraryChanged();
     emit stateChanged();
 }
@@ -126,9 +133,13 @@ void EditorLibraryController::unbind() {
     m_playback = nullptr;
     m_timeline = nullptr;
     m_packagePath.clear();
+    m_activeFolderId.clear();
+    m_trimRanges.clear();
+    m_recentRecordings.clear();
     m_highlightedAssetId.clear();
     m_statusMessage.clear();
     m_isImporting = false;
+    emit recentRecordingsChanged();
     emit libraryChanged();
     emit stateChanged();
 }
@@ -190,6 +201,7 @@ QVariantList EditorLibraryController::recordingSources() const {
     };
 
     const double primaryDur = primarySourceDuration();
+    const auto primaryTrim = resolvedTrimRange(primaryId, primaryDur);
     result.push_back(QVariantMap{
         {QStringLiteral("id"), primaryId},
         {QStringLiteral("title"), project.title},
@@ -200,9 +212,13 @@ QVariantList EditorLibraryController::recordingSources() const {
         {QStringLiteral("hasMicrophone"), project.media && project.media->microphone.has_value()},
         {QStringLiteral("isPrimary"), true},
         {QStringLiteral("usageCount"), countUsage(primaryId)},
+        {QStringLiteral("trimIn"), primaryTrim.first},
+        {QStringLiteral("trimOut"), primaryTrim.second},
+        {QStringLiteral("hasTrimRange"), m_trimRanges.contains(primaryId)},
     });
 
     for (const auto &src : project.additionalSources) {
+        const auto trim = resolvedTrimRange(src.id, src.duration);
         result.push_back(QVariantMap{
             {QStringLiteral("id"), src.id},
             {QStringLiteral("title"), src.title},
@@ -213,9 +229,39 @@ QVariantList EditorLibraryController::recordingSources() const {
             {QStringLiteral("hasMicrophone"), src.media.microphone.has_value()},
             {QStringLiteral("isPrimary"), false},
             {QStringLiteral("usageCount"), countUsage(src.id)},
+            {QStringLiteral("trimIn"), trim.first},
+            {QStringLiteral("trimOut"), trim.second},
+            {QStringLiteral("hasTrimRange"), m_trimRanges.contains(src.id)},
         });
     }
     return result;
+}
+
+QVariantList EditorLibraryController::mediaFolders() const {
+    QVariantList result;
+    if (!m_store)
+        return result;
+    const auto &tl = m_store->project().timeline;
+    for (const auto &f : tl.mediaFolders) {
+        int count = 0;
+        for (const auto &a : tl.mediaAssets)
+            if (a.folderId && *a.folderId == f.id)
+                ++count;
+        result.push_back(QVariantMap{
+            {QStringLiteral("id"), f.id},
+            {QStringLiteral("name"), f.name},
+            {QStringLiteral("count"), count},
+            {QStringLiteral("active"), m_activeFolderId == f.id},
+        });
+    }
+    return result;
+}
+
+void EditorLibraryController::setActiveFolderId(const QString &folderId) {
+    if (m_activeFolderId == folderId)
+        return;
+    m_activeFolderId = folderId;
+    emit libraryChanged();
 }
 
 QVariantList EditorLibraryController::mediaAssets() const {
@@ -223,6 +269,9 @@ QVariantList EditorLibraryController::mediaAssets() const {
     if (!m_store)
         return result;
     for (const auto &a : m_store->project().timeline.mediaAssets) {
+        const QString fid = a.folderId.value_or(QString());
+        if (!m_activeFolderId.isEmpty() && fid != m_activeFolderId)
+            continue;
         const QString res = (a.width > 0 && a.height > 0)
                                 ? QStringLiteral("%1×%2").arg(a.width).arg(a.height)
                                 : QString{};
@@ -230,6 +279,7 @@ QVariantList EditorLibraryController::mediaAssets() const {
                                      ? a.relativePath
                                      : ProjectMediaExchange::resolvePackageMediaPath(m_packagePath, a.relativePath);
         const bool missing = resolved.isEmpty() || !QFileInfo::exists(resolved);
+        const auto trim = resolvedTrimRange(a.id, a.duration);
         result.push_back(QVariantMap{
             {QStringLiteral("id"), a.id},
             {QStringLiteral("name"), a.name},
@@ -237,11 +287,15 @@ QVariantList EditorLibraryController::mediaAssets() const {
             {QStringLiteral("kindLabel"), kindLabelFor(a.kind)},
             {QStringLiteral("relativePath"), a.relativePath},
             {QStringLiteral("resolvedPath"), resolved},
+            {QStringLiteral("folderId"), fid},
             {QStringLiteral("missing"), missing},
             {QStringLiteral("highlighted"), !m_highlightedAssetId.isEmpty() && a.id == m_highlightedAssetId},
             {QStringLiteral("duration"), a.duration},
             {QStringLiteral("durationText"), formatShortDuration(a.duration)},
             {QStringLiteral("resolutionText"), res},
+            {QStringLiteral("trimIn"), trim.first},
+            {QStringLiteral("trimOut"), trim.second},
+            {QStringLiteral("hasTrimRange"), m_trimRanges.contains(a.id)},
         });
     }
     return result;
@@ -418,10 +472,11 @@ void EditorLibraryController::insertRecordingToTimeline(const QString &sourceId)
     }
 
     try {
+        const auto [trimIn, trimOut] = resolvedTrimRange(sourceId, segDur);
         Segment newSeg;
         newSeg.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
-        newSeg.sourceStart = 0.0;
-        newSeg.sourceDuration = segDur;
+        newSeg.sourceStart = trimIn;
+        newSeg.sourceDuration = std::max(trimOut - trimIn, 0.1);
         newSeg.playbackRate = 1.0;
         newSeg.sourceId = srcField;
         const auto next = appendPrimarySegment(project.timeline, newSeg, primaryDur);
@@ -461,12 +516,15 @@ void EditorLibraryController::insertRecordingToOverlayTrack(const QString &sourc
     const double outDur = std::max(m_media ? m_media->outputDuration() : primarySourceDuration(), 1.0);
     const double playhead = std::clamp(m_playback ? m_playback->outputTime() : 0.0, 0.0, std::max(outDur - 0.1, 0.0));
     try {
+        const double effectiveSrc = srcDuration > 0.1 ? srcDuration : 5.0;
+        const auto [trimIn, trimOut] = resolvedTrimRange(sourceId, effectiveSrc);
         auto tl = project.timeline;
         VideoClip clip;
         clip.name = clipName;
         clip.sourcePath = relPath;
+        clip.sourceStart = trimIn;
         const double maxSpan = std::max(outDur - playhead, 0.25);
-        const double clipDur = std::min(srcDuration > 0.1 ? srcDuration : 5.0, maxSpan);
+        const double clipDur = std::min(std::max(trimOut - trimIn, 0.2), maxSpan);
         clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.2)};
         clip.position = {0.74, 0.28};
         clip.width = 0.36;
@@ -543,14 +601,18 @@ void EditorLibraryController::addMediaAssetToTimeline(const QString &assetId,
             return;
         }
 
+        const double rawDur = asset->duration > 0.1 ? asset->duration : 5.0;
+        const auto [trimIn, trimOut] = resolvedTrimRange(asset->id, rawDur);
+        const double trimmedSpan = std::max(trimOut - trimIn, 0.1);
+
         if (asset->kind == ProjectMediaAsset::Kind::audio || targetMode == QLatin1String("audio")) {
             auto tl = project.timeline;
             AudioClip clip;
             clip.name = asset->name;
             clip.sourcePath = asset->relativePath;
+            clip.sourceStart = trimIn;
             const double maxSpan = std::max(outDur - playhead, 0.2);
-            const double clipDur =
-                std::min(asset->duration > 0.1 ? asset->duration : 5.0, maxSpan);
+            const double clipDur = std::min(trimmedSpan, maxSpan);
             clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.1)};
             tl.audioClips.push_back(clip);
             m_store->replaceTimeline(tl, QStringLiteral("添加音频到时间线"));
@@ -567,12 +629,12 @@ void EditorLibraryController::addMediaAssetToTimeline(const QString &assetId,
                 return;
             Segment seg;
             seg.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
-            seg.sourceStart = 0.0;
-            seg.sourceDuration = asset->duration > 0.1 ? asset->duration : 5.0;
+            seg.sourceStart = trimIn;
+            seg.sourceDuration = trimmedSpan;
             seg.playbackRate = 1.0;
             seg.mediaPath = asset->relativePath;
             seg.mediaName = asset->name;
-            seg.mediaFileDuration = seg.sourceDuration;
+            seg.mediaFileDuration = rawDur;
             const auto next = appendPrimarySegment(project.timeline, seg, primaryDur);
             m_store->replaceTimeline(next, QStringLiteral("添加视频到主时间线"));
             if (m_timeline)
@@ -585,8 +647,9 @@ void EditorLibraryController::addMediaAssetToTimeline(const QString &assetId,
         VideoClip clip;
         clip.name = asset->name;
         clip.sourcePath = asset->relativePath;
+        clip.sourceStart = trimIn;
         const double maxSpan = std::max(outDur - playhead, 0.25);
-        const double clipDur = std::min(asset->duration > 0.1 ? asset->duration : 5.0, maxSpan);
+        const double clipDur = std::min(trimmedSpan, maxSpan);
         clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.2)};
         clip.position = {0.74, 0.28};
         clip.width = 0.36;
@@ -752,6 +815,253 @@ QString EditorLibraryController::addBuiltInSoundtrackToTimeline(const QString &c
             m_timeline->selectAudioClip(clip.id);
         }
         m_statusMessage = QStringLiteral("已将内置配乐「%1」复制到工程包并加入音频轨").arg(found->title);
+        emit libraryChanged();
+        return clip.id;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return {};
+    }
+}
+
+std::pair<double, double> EditorLibraryController::resolvedTrimRange(const QString &itemId,
+                                                                     double totalDuration) const {
+    const double dur = std::max(totalDuration, 0.1);
+    auto it = m_trimRanges.constFind(itemId);
+    if (it == m_trimRanges.constEnd())
+        return {0.0, dur};
+    const double inT = std::clamp(it->first, 0.0, std::max(dur - 0.1, 0.0));
+    const double outT = std::clamp(it->second, std::min(inT + 0.1, dur), dur);
+    return {inT, std::max(outT, inT + 0.05)};
+}
+
+QString EditorLibraryController::createMediaFolder(const QString &name) {
+    if (!m_store)
+        return {};
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    auto tl = m_store->project().timeline;
+    MediaFolder f;
+    f.name = trimmed.left(48);
+    tl.mediaFolders.push_back(f);
+    m_store->replaceTimeline(tl, QStringLiteral("新建媒体文件夹"));
+    emit libraryChanged();
+    return f.id;
+}
+
+bool EditorLibraryController::renameMediaFolder(const QString &folderId, const QString &name) {
+    if (!m_store || folderId.isEmpty())
+        return false;
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    auto tl = m_store->project().timeline;
+    bool found = false;
+    for (auto &f : tl.mediaFolders) {
+        if (f.id == folderId) {
+            f.name = trimmed.left(48);
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    m_store->replaceTimeline(tl, QStringLiteral("重命名媒体文件夹"));
+    emit libraryChanged();
+    return true;
+}
+
+bool EditorLibraryController::deleteMediaFolder(const QString &folderId) {
+    if (!m_store || folderId.isEmpty())
+        return false;
+    auto tl = m_store->project().timeline;
+    const qsizetype before = tl.mediaFolders.size();
+    tl.mediaFolders.removeIf([&](const MediaFolder &f) { return f.id == folderId; });
+    if (tl.mediaFolders.size() == before)
+        return false;
+    for (auto &a : tl.mediaAssets) {
+        if (a.folderId && *a.folderId == folderId)
+            a.folderId.reset();
+    }
+    if (m_activeFolderId == folderId)
+        m_activeFolderId.clear();
+    m_store->replaceTimeline(tl, QStringLiteral("删除媒体文件夹"));
+    emit libraryChanged();
+    return true;
+}
+
+bool EditorLibraryController::moveMediaAssetToFolder(const QString &assetId,
+                                                     const QString &folderId) {
+    if (!m_store || assetId.isEmpty())
+        return false;
+    auto tl = m_store->project().timeline;
+    if (!folderId.isEmpty()) {
+        bool folderExists = false;
+        for (const auto &f : tl.mediaFolders)
+            if (f.id == folderId)
+                folderExists = true;
+        if (!folderExists)
+            return false;
+    }
+    bool moved = false;
+    for (auto &a : tl.mediaAssets) {
+        if (a.id == assetId) {
+            if (folderId.isEmpty())
+                a.folderId.reset();
+            else
+                a.folderId = folderId;
+            moved = true;
+            break;
+        }
+    }
+    if (!moved)
+        return false;
+    m_store->replaceTimeline(tl, QStringLiteral("移动媒体素材到文件夹"));
+    emit libraryChanged();
+    return true;
+}
+
+void EditorLibraryController::setAssetTrimRange(const QString &itemId, double inTime,
+                                                double outTime) {
+    if (itemId.isEmpty() || !std::isfinite(inTime) || !std::isfinite(outTime))
+        return;
+    const double cleanIn = std::max(0.0, inTime);
+    const double cleanOut = std::max(cleanIn + 0.1, outTime);
+    m_trimRanges[itemId] = {cleanIn, cleanOut};
+    emit libraryChanged();
+}
+
+void EditorLibraryController::clearAssetTrimRange(const QString &itemId) {
+    if (m_trimRanges.remove(itemId) > 0)
+        emit libraryChanged();
+}
+
+QVariantMap EditorLibraryController::assetTrimRange(const QString &itemId) const {
+    auto it = m_trimRanges.constFind(itemId);
+    if (it == m_trimRanges.constEnd()) {
+        return QVariantMap{{QStringLiteral("hasRange"), false},
+                           {QStringLiteral("inTime"), 0.0},
+                           {QStringLiteral("outTime"), 0.0}};
+    }
+    return QVariantMap{{QStringLiteral("hasRange"), true},
+                       {QStringLiteral("inTime"), it->first},
+                       {QStringLiteral("outTime"), it->second}};
+}
+
+void EditorLibraryController::setRecentRecordingsRoot(const QString &rootFolder) {
+    if (m_recentRecordingsRoot == rootFolder)
+        return;
+    m_recentRecordingsRoot = rootFolder;
+    refreshRecentRecordings();
+}
+
+void EditorLibraryController::refreshRecentRecordings() {
+    QVariantList out;
+    const QString rootPath =
+        !m_recentRecordingsRoot.isEmpty()
+            ? m_recentRecordingsRoot
+            : (m_packagePath.isEmpty() ? QString() : QFileInfo(m_packagePath).absolutePath());
+    if (rootPath.isEmpty() || !QDir(rootPath).exists()) {
+        m_recentRecordings = out;
+        emit recentRecordingsChanged();
+        return;
+    }
+    const QString currentCanonical = m_packagePath.isEmpty()
+                                         ? QString()
+                                         : QFileInfo(m_packagePath).canonicalFilePath();
+    QDir rootDir(rootPath);
+    const auto entries = rootDir.entryInfoList(
+        QStringList{QStringLiteral("*.dogscproject"), QStringLiteral("*.dogsc")},
+        QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+    for (const QFileInfo &entry : entries) {
+        const QString pkgPath = entry.absoluteFilePath();
+        if (!currentCanonical.isEmpty() && entry.canonicalFilePath() == currentCanonical)
+            continue;
+        const QString jsonPath = QDir(pkgPath).filePath(QStringLiteral("project.json"));
+        if (!QFileInfo::exists(jsonPath))
+            continue;
+        QString title = entry.completeBaseName();
+        bool hasCamera = false;
+        QString durationText;
+        QFile f(jsonPath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const auto doc = QJsonDocument::fromJson(f.readAll());
+            if (doc.isObject()) {
+                const auto obj = doc.object();
+                if (const QString t = obj.value(QStringLiteral("title")).toString().trimmed();
+                    !t.isEmpty())
+                    title = t;
+                const auto mediaObj = obj.value(QStringLiteral("media")).toObject();
+                hasCamera = mediaObj.contains(QStringLiteral("camera")) &&
+                            mediaObj.value(QStringLiteral("camera")).isObject();
+            }
+        }
+        out.push_back(QVariantMap{
+            {QStringLiteral("path"), pkgPath},
+            {QStringLiteral("title"), title},
+            {QStringLiteral("modifiedText"),
+             entry.lastModified().toString(QStringLiteral("MM-dd HH:mm"))},
+            {QStringLiteral("durationText"), durationText},
+            {QStringLiteral("hasCamera"), hasCamera},
+        });
+        if (out.size() >= 12)
+            break;
+    }
+    m_recentRecordings = out;
+    emit recentRecordingsChanged();
+}
+
+void EditorLibraryController::importRecentRecording(const QString &projectPath) {
+    if (projectPath.trimmed().isEmpty())
+        return;
+    importRecordingProject(projectPath);
+}
+
+QVariantList EditorLibraryController::titlePresets() const {
+    QVariantList out;
+    for (const auto &p : TitleArtworkRenderer::builtInPresets()) {
+        out.push_back(QVariantMap{
+            {QStringLiteral("id"), p.id},
+            {QStringLiteral("name"), p.name},
+            {QStringLiteral("sampleText"), p.defaultSpec.text},
+            {QStringLiteral("accentHex"), p.defaultSpec.accentColor.hexString()},
+        });
+    }
+    return out;
+}
+
+QString EditorLibraryController::insertTitlePreset(const QString &presetId, const QString &text) {
+    if (!m_store || m_packagePath.isEmpty())
+        return {};
+    try {
+        const EditableTitleSpec spec = TitleArtworkRenderer::defaultSpecForPreset(presetId, text);
+        StickerClip clip;
+        clip.titleSpec = spec;
+        clip.relativePath = QStringLiteral("media/titles/%1.png").arg(clip.id.toLower());
+        const QString absPath = QDir(m_packagePath).filePath(clip.relativePath);
+        if (!TitleArtworkRenderer::writePng(spec, absPath)) {
+            emit errorOccurred(QStringLiteral("生成标题贴图失败。"));
+            return {};
+        }
+        const double outDur =
+            m_timeline ? std::max(m_timeline->duration(), 0.2) : std::max(primarySourceDuration(), 0.2);
+        const double playhead = m_playback ? std::clamp(m_playback->outputTime(), 0.0, outDur) : 0.0;
+        const double dur = std::min(3.5, std::max(outDur - playhead, 0.25));
+        clip.timing = OverlayTiming{playhead, std::max(dur, 0.2)};
+        clip.position = {0.5, 0.26};
+        clip.width = 0.54;
+        clip.cornerRadius = 0.0;
+        clip.shadowOpacity = 0.0;
+        clip.backdropBlur = 0.0;
+        clip.aboveCamera = true;
+        auto tl = m_store->project().timeline;
+        tl.stickerClips.push_back(clip);
+        m_store->replaceTimeline(tl, QStringLiteral("添加可编辑标题"));
+        if (m_timeline) {
+            m_timeline->setTrackVisible(QStringLiteral("overlays"), true);
+            m_timeline->selectOverlay(QStringLiteral("sticker"), clip.id);
+        }
+        m_statusMessage = QStringLiteral("已添加可编辑标题「%1」").arg(spec.text);
         emit libraryChanged();
         return clip.id;
     } catch (const std::exception &e) {
