@@ -213,6 +213,76 @@ class RenderTests : public QObject {
         QVERIFY(faceOut.blue() > beigeWall.blue());
         QVERIFY(neckOut.red() > beigeWall.red());
     }
+
+    void phase6ScreenOpticsColorGradingAndMotionBlurGpuContracts() {
+        D3D11ImagePipeline gpu;
+        gpu.beginFrame();
+
+        QImage frame(96, 96, QImage::Format_RGBA8888);
+        for (int y = 0; y < 96; ++y) {
+            for (int x = 0; x < 96; ++x) {
+                const bool stripe = ((x / 8) % 2) == 0;
+                frame.setPixelColor(x, y, stripe ? QColor(220, 90, 40) : QColor(40, 140, 210));
+            }
+        }
+        const auto src = gpu.uploadFrame(frame);
+
+        // 1. Neutral optics + color is a strict zero-cost identity skip.
+        const auto identity = gpu.applyScreenOptics(src, ScreenLook{}, PictureColor{});
+        QCOMPARE(identity.texture.Get(), src.texture.Get());
+
+        // 2. Monochrome color grading collapses chroma cleanly (R == G == B).
+        PictureColor mono;
+        mono.look = PictureColor::Look::monochrome;
+        const auto monoGpu = gpu.applyScreenOptics(src, ScreenLook{}, mono);
+        QVERIFY(monoGpu.isValid());
+        QVERIFY(monoGpu.texture.Get() != src.texture.Get());
+        const QImage monoOut = gpu.readback(monoGpu);
+        const QColor monoPx = monoOut.pixelColor(48, 48);
+        QVERIFY(std::abs(monoPx.red() - monoPx.green()) <= 2);
+        QVERIFY(std::abs(monoPx.green() - monoPx.blue()) <= 2);
+
+        // 3. Vignette darkens corners relative to center.
+        ScreenLook vigLook;
+        vigLook.vignette = 0.85;
+        const auto vigGpu = gpu.applyScreenOptics(src, vigLook, PictureColor{});
+        QVERIFY(vigGpu.isValid());
+        const QImage vigOut = gpu.readback(vigGpu);
+        const int centerLuma = vigOut.pixelColor(48, 48).red() + vigOut.pixelColor(48, 48).green() +
+                               vigOut.pixelColor(48, 48).blue();
+        const int cornerLuma = vigOut.pixelColor(1, 1).red() + vigOut.pixelColor(1, 1).green() +
+                               vigOut.pixelColor(1, 1).blue();
+        QVERIFY(cornerLuma < centerLuma);
+
+        // 4. All 6 LensTextures compile and execute cleanly on GPU.
+        const LensTexture allTextures[] = {LensTexture::crt,     LensTexture::vhs,
+                                           LensTexture::fisheye, LensTexture::film,
+                                           LensTexture::macro,   LensTexture::prism};
+        for (LensTexture tex : allTextures) {
+            ScreenLook texLook;
+            texLook.texture = tex;
+            texLook.textureStrength = 0.7;
+            texLook.scanlineStrength = 0.5;
+            const auto texGpu = gpu.applyScreenOptics(src, texLook, PictureColor{}, {0.5, 0.5}, 1.0, 0.5);
+            QVERIFY(texGpu.isValid());
+            QVERIFY(texGpu.texture.Get() != src.texture.Get());
+        }
+
+        // 5. ScreenExposure: inactive is zero-cost skip; active blurs along horizontal flow.
+        const auto shutterSkip = gpu.applyScreenExposure(src, ScreenExposure{});
+        QCOMPARE(shutterSkip.texture.Get(), src.texture.Get());
+
+        ScreenExposure flow;
+        flow.constant = {12.0, 0.0};
+        flow.strength = 0.85;
+        const auto shutterGpu = gpu.applyScreenExposure(src, flow);
+        QVERIFY(shutterGpu.isValid());
+        QVERIFY(shutterGpu.texture.Get() != src.texture.Get());
+        const QImage shutterOut = gpu.readback(shutterGpu);
+        // Stripe boundary pixel should blend orange & blue instead of staying pure orange.
+        const QColor edgePx = shutterOut.pixelColor(8, 48);
+        QVERIFY(edgePx.red() > 60 && edgePx.blue() > 60);
+    }
 };
 QTEST_GUILESS_MAIN(RenderTests)
 #include "RenderTests.moc"

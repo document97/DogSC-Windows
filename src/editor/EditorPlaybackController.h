@@ -113,6 +113,8 @@ class EditorPlaybackTransport {
     }
     // Output-timeline speech activity intervals for automatic audio ducking.
     virtual void setSpeechRanges(const QVector<std::pair<double, double>> &) {}
+    virtual void setInteractionSound(const InteractionSoundMix &,
+                                     const QVector<InteractionSoundEvent> &) {}
     // AVPlayerItemDidPlayToEndTime / FailedToPlayToEndTime.
     virtual void setEventHandlers(std::function<void()> didPlayToEnd,
                                   std::function<void(QString)> failed) {
@@ -216,6 +218,8 @@ class EditorPlaybackController : public QObject {
     void updateAudio(const AudioStyle &, const QMap<QString, PrimarySegmentAudioOverrides> &);
     void updateAudioClips(const QVector<AudioClip> &, const QString &packagePath);
     void updateSpeechRanges(const QVector<std::pair<double, double>> &ranges);
+    void updateInteractionSound(const InteractionSoundMix &mix,
+                                const QVector<InteractionSoundEvent> &events);
     void scheduleCameraSyncAudition(double outputTime);
     void cancelCameraSyncAudition();
     void togglePlayback();

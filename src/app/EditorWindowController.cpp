@@ -1861,6 +1861,14 @@ void EditorWindowController::syncAudioToPlayback() {
         if (cue.timing.duration > 0)
             subRanges.push_back({cue.timing.startTime, cue.timing.endTime()});
     m_playbackController->updateSpeechRanges(subRanges);
+    QVector<InteractionSoundEvent> interactionEvents;
+    if (project.audio.interactionSound.isActive() && m_mediaSession &&
+        m_mediaSession->prepared()) {
+        interactionEvents = collectInteractionSoundEvents(
+            project, m_mediaSession->prepared()->plan().pointer.mappedGroups(),
+            m_mediaSession->prepared()->plan().timeline.duration());
+    }
+    m_playbackController->updateInteractionSound(project.audio.interactionSound, interactionEvents);
 }
 
 void EditorWindowController::prewarmPointerTrack() {

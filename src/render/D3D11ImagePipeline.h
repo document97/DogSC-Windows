@@ -2,6 +2,7 @@
 #pragma once
 #include "core/CameraBeauty.h"
 #include "core/Geometry.h"
+#include "core/ScreenOptics.h"
 #include <QColor>
 #include <QImage>
 #include <QTransform>
@@ -131,6 +132,14 @@ class D3D11ImagePipeline {
     // !settings.isEnabled().
     GpuImage applyCameraBeauty(const GpuImage &source, const CameraBeautySettings &settings,
                                const QVector<CameraBeautyFaceRegion> &faceRegions = {});
+    // Combined single-pass GPU screen optics (diagonal/radial DOF, vignette,
+    // 6 lens textures) and non-destructive per-scene color grading.
+    // Returns `source` unchanged (zero-cost skip) when all effects are off/neutral.
+    GpuImage applyScreenOptics(const GpuImage &source, const ScreenLook &look,
+                               const PictureColor &color, CompositionPoint focus = {0.5, 0.5},
+                               double magnification = 1.0, double time = 0.0);
+    // 9-tap quadratic flow physical screen motion blur. Zero-cost skip when inactive.
+    GpuImage applyScreenExposure(const GpuImage &source, const ScreenExposure &exposure);
     // Resample `source` into a new pooled surface covering `extent`.
     GpuImage resample(const GpuImage &source, QSize pixels, CompositionRect extent);
     // Encodes the linear premultiplied image into an 8-bit RGBA texture.

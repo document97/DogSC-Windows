@@ -92,7 +92,8 @@ Item {
                 options: [
                     { id: "background", title: qsTr("背景"), icon: "photoAdd" },
                     { id: "layout", title: qsTr("布局"), icon: "layout" },
-                    { id: "mockup", title: qsTr("样机"), icon: "display" }
+                    { id: "mockup", title: qsTr("样机"), icon: "display" },
+                    { id: "effects", title: qsTr("特效"), icon: "sparkle" }
                 ]
                 onSelected: id => insp.frameSubTab = id
             }

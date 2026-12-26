@@ -2,14 +2,21 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include "EditorLibraryController.h"
 #include "EditorTimelineController.h"
+#include "core/InteractionSound.h"
 #include "core/ProjectEditing.h"
 #include "platform/windows/MediaAnalyzer.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImageReader>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#endif
 
 namespace dogsc {
 namespace {
@@ -89,6 +96,10 @@ EditorLibraryController::EditorLibraryController(QObject *parent) : QObject(pare
     m_mediaProber = defaultProbeMedia;
 }
 
+EditorLibraryController::~EditorLibraryController() {
+    stopSoundtrackAudition();
+}
+
 void EditorLibraryController::setProbers(VideoDurationProber videoProber, MediaProber mediaProber) {
     if (videoProber)
         m_videoProber = std::move(videoProber);
@@ -109,6 +120,7 @@ void EditorLibraryController::bind(EditorStore *store, EditorMediaSession *media
 }
 
 void EditorLibraryController::unbind() {
+    stopSoundtrackAudition();
     m_store = nullptr;
     m_media = nullptr;
     m_playback = nullptr;
@@ -601,6 +613,150 @@ void EditorLibraryController::removeMediaAsset(const QString &assetId) {
         emit libraryChanged();
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+}
+
+QVariantList EditorLibraryController::builtInSoundtracks() const {
+    QVariantList out;
+    for (const auto &cue : InteractionSoundBank::builtInSoundtrackCues()) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), cue.id},
+            {QStringLiteral("title"), cue.title},
+            {QStringLiteral("fileName"), cue.fileName},
+            {QStringLiteral("isMusic"), cue.isMusic},
+            {QStringLiteral("kindLabel"), cue.isMusic ? QStringLiteral("配乐") : QStringLiteral("音效")},
+            {QStringLiteral("available"), QFileInfo::exists(cue.resolvedPath)},
+        });
+    }
+    return out;
+}
+
+void EditorLibraryController::auditionBuiltInSoundtrack(const QString &cueId) {
+    if (cueId.isEmpty()) {
+        stopSoundtrackAudition();
+        return;
+    }
+    if (m_auditioningSoundtrackId == cueId) {
+        stopSoundtrackAudition();
+        return;
+    }
+    stopSoundtrackAudition();
+    QString resolvedPath;
+    for (const auto &cue : InteractionSoundBank::builtInSoundtrackCues()) {
+        if (cue.id == cueId) {
+            resolvedPath = cue.resolvedPath;
+            break;
+        }
+    }
+    if (resolvedPath.isEmpty() || !QFileInfo::exists(resolvedPath))
+        return;
+    m_auditioningSoundtrackId = cueId;
+    emit auditionChanged();
+#ifdef _WIN32
+    const QString platform = QGuiApplication::platformName();
+    if (platform != QLatin1String("offscreen") && platform != QLatin1String("minimal")) {
+        const QString nativePath = QDir::toNativeSeparators(resolvedPath);
+        const QString openCmd = QStringLiteral("open \"%1\" type mpegvideo alias dogsc_mono_audition").arg(nativePath);
+        mciSendStringW(reinterpret_cast<LPCWSTR>(openCmd.utf16()), nullptr, 0, nullptr);
+        mciSendStringW(L"play dogsc_mono_audition", nullptr, 0, nullptr);
+    }
+#endif
+}
+
+void EditorLibraryController::stopSoundtrackAudition() {
+#ifdef _WIN32
+    const QString platform = QGuiApplication::platformName();
+    if (!m_auditioningSoundtrackId.isEmpty() && platform != QLatin1String("offscreen") &&
+        platform != QLatin1String("minimal")) {
+        mciSendStringW(L"stop dogsc_mono_audition", nullptr, 0, nullptr);
+        mciSendStringW(L"close dogsc_mono_audition", nullptr, 0, nullptr);
+    }
+#endif
+    if (!m_auditioningSoundtrackId.isEmpty()) {
+        m_auditioningSoundtrackId.clear();
+        emit auditionChanged();
+    }
+}
+
+QString EditorLibraryController::addBuiltInSoundtrackToTimeline(const QString &cueId) {
+    if (!m_store || cueId.isEmpty() || m_packagePath.isEmpty())
+        return {};
+    std::optional<BuiltInSoundtrackCue> found;
+    for (const auto &cue : InteractionSoundBank::builtInSoundtrackCues()) {
+        if (cue.id == cueId) {
+            found = cue;
+            break;
+        }
+    }
+    if (!found || !QFileInfo::exists(found->resolvedPath)) {
+        emit errorOccurred(QStringLiteral("未找到内置配乐文件。"));
+        return {};
+    }
+    try {
+        auto tl = m_store->project().timeline;
+        const QString prefix = QStringLiteral("media/library/score-%1-").arg(found->id);
+        QString relPath;
+        double duration = 0.0;
+        for (const auto &existing : tl.mediaAssets) {
+            if (existing.kind == ProjectMediaAsset::Kind::audio &&
+                existing.relativePath.startsWith(prefix) &&
+                QFileInfo::exists(QDir(m_packagePath).filePath(existing.relativePath))) {
+                relPath = existing.relativePath;
+                duration = existing.duration;
+                break;
+            }
+        }
+        if (relPath.isEmpty()) {
+            const QString libDir = QDir(m_packagePath).filePath(QStringLiteral("media/library"));
+            QDir().mkpath(libDir);
+            const QString shortId =
+                QUuid::createUuid().toString(QUuid::WithoutBraces).left(8).toLower();
+            const QString fileName =
+                QStringLiteral("score-%1-%2.m4a").arg(found->id, shortId);
+            relPath = QStringLiteral("media/library/%1").arg(fileName);
+            const QString destPath = QDir(m_packagePath).filePath(relPath);
+            if (!QFile::copy(found->resolvedPath, destPath)) {
+                emit errorOccurred(QStringLiteral("复制内置配乐到工程包失败。"));
+                return {};
+            }
+            if (m_mediaProber) {
+                const auto probed = m_mediaProber(destPath);
+                if (probed.duration > 0.05)
+                    duration = probed.duration;
+            }
+            if (duration <= 0.05)
+                duration = found->isMusic ? 12.0 : 2.5;
+            ProjectMediaAsset asset;
+            asset.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+            asset.kind = ProjectMediaAsset::Kind::audio;
+            asset.name = found->title;
+            asset.relativePath = relPath;
+            asset.duration = duration;
+            tl.mediaAssets.push_back(asset);
+        }
+        const double outDur =
+            m_timeline ? std::max(m_timeline->duration(), 0.2) : std::max(primarySourceDuration(), 0.2);
+        const double playhead = m_playback ? std::clamp(m_playback->outputTime(), 0.0, outDur) : 0.0;
+        AudioClip clip;
+        clip.name = found->title;
+        clip.sourcePath = relPath;
+        const double maxSpan = std::max(outDur - playhead, 0.2);
+        const double clipDur = std::min(duration > 0.1 ? duration : 5.0, maxSpan);
+        clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.1)};
+        clip.volume = found->isMusic ? 0.35 : 0.65;
+        clip.ducksUnderSpeech = found->isMusic;
+        tl.audioClips.push_back(clip);
+        m_store->replaceTimeline(tl, QStringLiteral("添加内置配乐"));
+        if (m_timeline) {
+            m_timeline->setTrackVisible(QStringLiteral("audio"), true);
+            m_timeline->selectAudioClip(clip.id);
+        }
+        m_statusMessage = QStringLiteral("已将内置配乐「%1」复制到工程包并加入音频轨").arg(found->title);
+        emit libraryChanged();
+        return clip.id;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return {};
     }
 }
 

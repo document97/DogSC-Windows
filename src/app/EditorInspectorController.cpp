@@ -7,18 +7,26 @@
 #include "AppLocalization.h"
 #include "EditorPresentation.h"
 #include "EditorWindowController.h"
+#include "core/InteractionSound.h"
+#include "core/KeyboardHints.h"
 #include "core/ProjectEditing.h"
 #include "core/Timeline.h"
 #include "platform/windows/CursorAssetLibrary.h"
 #include "render/WebView2HtmlRenderer.h"
 #include "storage/ProjectStore.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QRegularExpression>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#endif
 
 namespace dogsc {
 namespace {
@@ -357,6 +365,7 @@ void EditorInspectorController::bind(EditorStore *store, EditorMediaSession *med
 }
 
 void EditorInspectorController::unbind() {
+    stopInteractionSoundAudition();
     if (m_store)
         disconnect(m_store, nullptr, this, nullptr);
     if (m_media)
@@ -593,7 +602,7 @@ bool EditorInspectorController::showsFrameSubNav() const {
 
 void EditorInspectorController::setFrameSubTab(const QString &tab) {
     if (tab != QLatin1String("background") && tab != QLatin1String("layout") &&
-        tab != QLatin1String("mockup"))
+        tab != QLatin1String("mockup") && tab != QLatin1String("effects"))
         return;
     if (m_frameSubTab == tab)
         return;
@@ -722,7 +731,60 @@ QVariantMap EditorInspectorController::canvasMap() const {
          c.screenFrameOuterCornerRadius.value_or(defaults.outerRadius)},
         {QStringLiteral("screenFrameTitle"), c.screenFrameTitle},
         {QStringLiteral("screenFrameBrowserAddress"), c.screenFrameBrowserAddress},
+        {QStringLiteral("pictureLook"), PictureColor::lookId(c.pictureColor.look)},
+        {QStringLiteral("pictureSaturation"), c.pictureColor.saturation},
+        {QStringLiteral("pictureBrightness"), c.pictureColor.brightness},
+        {QStringLiteral("pictureContrast"), c.pictureColor.contrast},
+        {QStringLiteral("pictureWarmth"), c.pictureColor.warmth},
+        {QStringLiteral("pictureColorIsNeutral"), c.pictureColor.isNeutral()},
+        {QStringLiteral("lensScope"), screenEffectScopeId(c.lens.editingScope())},
+        {QStringLiteral("lensDepth"), c.lens.depth},
+        {QStringLiteral("lensDiagonalFocus"), c.lens.usesDiagonalFocus},
+        {QStringLiteral("lensFocusDirection"), c.lens.focusDirection},
+        {QStringLiteral("lensFocusAngle"), c.lens.focusAngle},
+        {QStringLiteral("lensVignette"), c.lens.vignette},
+        {QStringLiteral("lensMotionBlur"), c.lens.motionBlur},
+        {QStringLiteral("lensMotionBlurStrength"), c.lens.motionBlurStrength},
+        {QStringLiteral("lensTexture"),
+         c.lens.texture ? lensTextureId(*c.lens.texture) : QStringLiteral("none")},
+        {QStringLiteral("lensTextureStrength"), c.lens.textureStrength},
+        {QStringLiteral("lensScanlineStrength"), c.lens.scanlineStrength},
+        {QStringLiteral("lensHasEffects"), !c.lens.isDefault()},
+        {QStringLiteral("screenEffectClips"), [&]() {
+             QVariantList clips;
+             if (p) {
+                 for (const auto &clip : p->timeline.screenEffectClips) {
+                     clips.append(QVariantMap{
+                         {QStringLiteral("id"), clip.id},
+                         {QStringLiteral("startTime"), clip.startTime},
+                         {QStringLiteral("duration"), clip.duration},
+                         {QStringLiteral("texture"), clip.lens.texture
+                                                        ? lensTextureId(*clip.lens.texture)
+                                                        : QStringLiteral("none")},
+                         {QStringLiteral("depth"), clip.lens.depth},
+                         {QStringLiteral("vignette"), clip.lens.vignette},
+                         {QStringLiteral("rangeText"),
+                          QStringLiteral("%1s – %2s")
+                              .arg(clip.startTime, 0, 'f', 1)
+                              .arg(clip.endTime(), 0, 'f', 1)},
+                     });
+                 }
+             }
+             return clips;
+         }()},
     };
+}
+
+QVariantList EditorInspectorController::builtInSceneLooksList() const {
+    QVariantList out;
+    for (const auto &look : builtInSceneLooks()) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), look.key},
+            {QStringLiteral("title"), look.title},
+            {QStringLiteral("uuid"), look.presetUuid},
+        });
+    }
+    return out;
 }
 
 QVariantList EditorInspectorController::groupListToVariant(
@@ -1372,8 +1434,12 @@ QVariantMap EditorInspectorController::cursorMap() const {
     }();
     return QVariantMap{
         {QStringLiteral("assetId"), c.assetId},
-        {QStringLiteral("isHidden"), c.assetId == QLatin1String("system.hidden")},
+        {QStringLiteral("isVisible"), c.effectivelyVisible()},
+        {QStringLiteral("isHidden"), !c.effectivelyVisible()},
         {QStringLiteral("size"), c.size},
+        {QStringLiteral("pressesOnClick"), c.pressesOnClick},
+        {QStringLiteral("timeOffset"), c.timeOffset},
+        {QStringLiteral("timeOffsetMs"), int(std::lround(c.timeOffset * 1000.0))},
         {QStringLiteral("hideWhenIdle"), c.hideWhenIdle},
         {QStringLiteral("idleDelay"), c.idleDelay},
         {QStringLiteral("hasPointerEvents"), hasPtr},
@@ -1389,6 +1455,19 @@ QVariantMap EditorInspectorController::cursorMap() const {
         {QStringLiteral("springMass"), m.cursorSpringMass},
         {QStringLiteral("springStiffness"), m.cursorSpringStiffness},
         {QStringLiteral("springDamping"), m.cursorSpringDamping},
+        {QStringLiteral("kbHintsVisible"), p ? p->canvas.keyboardHints.isVisible : true},
+        {QStringLiteral("kbHintsScale"), p ? p->canvas.keyboardHints.scale : 1.0},
+        {QStringLiteral("kbHintsOpacity"), p ? p->canvas.keyboardHints.opacity : 1.0},
+        {QStringLiteral("kbHintsBgOpacity"),
+         p ? p->canvas.keyboardHints.backgroundOpacity
+           : KeyboardHintStyle::defaultBackgroundOpacity},
+        {QStringLiteral("hasKeyboardEvents"),
+         m_media && m_media->prepared() &&
+             std::any_of(m_media->prepared()->request.pointerEvents.cbegin(),
+                         m_media->prepared()->request.pointerEvents.cend(), [](const PointerEvent &ev) {
+                             return ev.kind == QLatin1String("key_typing") ||
+                                    ev.kind == QLatin1String("key_shortcut");
+                         })},
     };
 }
 
@@ -1569,6 +1648,14 @@ QVariantMap EditorInspectorController::audioMap() const {
             if (it->isMicrophoneMuted) micMute = *it->isMicrophoneMuted;
         }
     }
+    const InteractionSoundMix &isound = base.interactionSound;
+    const bool hasKbEvents =
+        m_media && m_media->prepared() &&
+        std::any_of(m_media->prepared()->request.pointerEvents.cbegin(),
+                    m_media->prepared()->request.pointerEvents.cend(), [](const PointerEvent &ev) {
+                        return ev.kind == QLatin1String("key_typing") ||
+                               ev.kind == QLatin1String("key_shortcut");
+                    });
     return QVariantMap{
         {QStringLiteral("sourceHasAudio"), srcAudio},
         {QStringLiteral("microphoneHasAudio"), micAudio},
@@ -1583,6 +1670,58 @@ QVariantMap EditorInspectorController::audioMap() const {
         {QStringLiteral("systemMuted"), sysMute},
         {QStringLiteral("microphoneVolume"), micVol},
         {QStringLiteral("microphoneMuted"), micMute},
+        {QStringLiteral("typingEnabled"), isound.typingEnabled},
+        {QStringLiteral("typingVoice"), isound.typingEnabled
+                                            ? InteractionSoundMix::typingId(isound.typing)
+                                            : QStringLiteral("off")},
+        {QStringLiteral("typingVolume"), isound.typingVolume},
+        {QStringLiteral("clickEnabled"), isound.clickEnabled},
+        {QStringLiteral("clickVoice"), isound.clickEnabled
+                                           ? InteractionSoundMix::clickId(isound.click)
+                                           : QStringLiteral("off")},
+        {QStringLiteral("clickVolume"), isound.clickVolume},
+        {QStringLiteral("motionEnabled"), isound.motionEnabled},
+        {QStringLiteral("motionVoice"), isound.motionEnabled
+                                            ? InteractionSoundMix::motionId(isound.motion)
+                                            : QStringLiteral("off")},
+        {QStringLiteral("motionVolume"), isound.motionVolume},
+        {QStringLiteral("hasKeyboardEvents"), hasKbEvents},
+    };
+}
+
+QVariantList EditorInspectorController::interactionSoundVoices() const {
+    auto makeEntry = [](const QString &category, const QString &id, const QString &voiceKey,
+                        const QString &title) {
+        QVariantList bars;
+        for (double v : InteractionSoundBank::waveformPreviewBars(voiceKey, 16))
+            bars.append(v);
+        return QVariantMap{
+            {QStringLiteral("category"), category},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("voiceKey"), voiceKey},
+            {QStringLiteral("title"), title},
+            {QStringLiteral("bars"), bars},
+        };
+    };
+    return QVariantList{
+        makeEntry(QStringLiteral("typing"), QStringLiteral("felt"), QStringLiteral("typing.felt"),
+                  trText("毛毡")),
+        makeEntry(QStringLiteral("typing"), QStringLiteral("walnut"),
+                  QStringLiteral("typing.walnut"), trText("胡桃")),
+        makeEntry(QStringLiteral("typing"), QStringLiteral("laptop"),
+                  QStringLiteral("typing.laptop"), trText("轻薄本")),
+        makeEntry(QStringLiteral("typing"), QStringLiteral("typewriter"),
+                  QStringLiteral("typing.typewriter"), trText("打字机")),
+        makeEntry(QStringLiteral("click"), QStringLiteral("quiet"), QStringLiteral("click.quiet"),
+                  trText("静音微动")),
+        makeEntry(QStringLiteral("click"), QStringLiteral("crisp"), QStringLiteral("click.crisp"),
+                  trText("清脆微动")),
+        makeEntry(QStringLiteral("click"), QStringLiteral("trackpad"),
+                  QStringLiteral("click.trackpad"), trText("触控板")),
+        makeEntry(QStringLiteral("motion"), QStringLiteral("original"),
+                  QStringLiteral("motion.original.push"), trText("原生推进")),
+        makeEntry(QStringLiteral("motion"), QStringLiteral("bass"),
+                  QStringLiteral("motion.bass.push"), trText("低频推进")),
     };
 }
 
@@ -1933,6 +2072,149 @@ void EditorInspectorController::setScreenFrameText(const QString &field, const Q
                 c.screenFrameBrowserAddress = text;
         },
         false, QStringLiteral("修改样机标题"));
+}
+
+// MARK: - Screen optics, lens textures, picture color & built-in scene looks
+
+void EditorInspectorController::applyBuiltInSceneLook(const QString &lookId) {
+    if (!m_store)
+        return;
+    const auto parsed = parseSceneLookId(lookId);
+    if (!parsed)
+        return;
+    const auto &cur = m_store->project();
+    const bool cameraOnly = cur.capture.source == CaptureSource::cameraOnly || !cur.media ||
+                            cur.media->screen.relativePath.isEmpty();
+    const RecorderProject updated = applySceneLook(cur, *parsed, cameraOnly);
+    if (auto cmd = ProjectCommand::replacing(cur, updated))
+        performCommand(*cmd, QStringLiteral("应用内置场景风格"));
+}
+
+void EditorInspectorController::setPictureColorLook(const QString &lookId) {
+    const auto parsed = PictureColor::parseLook(lookId);
+    if (!parsed)
+        return;
+    mutateCanvas([look = *parsed](CanvasStyle &c) { c.pictureColor.look = look; }, false,
+                 QStringLiteral("切换画面调色风格"));
+}
+
+void EditorInspectorController::setPictureColorNumber(const QString &field, double value, bool live,
+                                                      const QString &actionName) {
+    if (!std::isfinite(value))
+        return;
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("saturation"))
+                c.pictureColor.saturation = std::clamp(value, 0.0, 1.8);
+            else if (field == QLatin1String("brightness"))
+                c.pictureColor.brightness = std::clamp(value, -0.5, 0.5);
+            else if (field == QLatin1String("contrast"))
+                c.pictureColor.contrast = std::clamp(value, 0.5, 1.5);
+            else if (field == QLatin1String("warmth"))
+                c.pictureColor.warmth = std::clamp(value, -1.0, 1.0);
+        },
+        live, actionName);
+}
+
+void EditorInspectorController::resetPictureColor() {
+    mutateCanvas([](CanvasStyle &c) { c.pictureColor = PictureColor{}; }, false,
+                 QStringLiteral("还原画面调色"));
+}
+
+void EditorInspectorController::setScreenLensScope(const QString &scopeId) {
+    const auto parsed = parseScreenEffectScope(scopeId);
+    if (!parsed)
+        return;
+    mutateCanvas([scope = *parsed](CanvasStyle &c) { c.lens.effectScope = scope; }, false,
+                 QStringLiteral("切换画面特效范围"));
+}
+
+void EditorInspectorController::setScreenLensTexture(const QString &textureId) {
+    const auto parsed = textureId == QLatin1String("none") ? std::optional<LensTexture>{}
+                                                           : parseLensTexture(textureId);
+    if (textureId != QLatin1String("none") && !parsed)
+        return;
+    mutateCanvas([tex = parsed](CanvasStyle &c) { c.lens.texture = tex; }, false,
+                 QStringLiteral("切换镜头质感"));
+}
+
+void EditorInspectorController::setScreenLensBool(const QString &field, bool value,
+                                                  const QString &actionName) {
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("usesDiagonalFocus"))
+                c.lens.usesDiagonalFocus = value;
+            else if (field == QLatin1String("motionBlur"))
+                c.lens.motionBlur = value;
+            else if (field == QLatin1String("tracksCursor"))
+                c.lens.tracksCursor = value;
+        },
+        false, actionName);
+}
+
+void EditorInspectorController::setScreenLensNumber(const QString &field, double value, bool live,
+                                                    const QString &actionName) {
+    if (!std::isfinite(value))
+        return;
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("depth"))
+                c.lens.depth = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("focusDirection"))
+                c.lens.focusDirection = std::clamp(value, -1.0, 1.0);
+            else if (field == QLatin1String("focusAngle"))
+                c.lens.focusAngle = std::clamp(value, -90.0, 90.0);
+            else if (field == QLatin1String("vignette"))
+                c.lens.vignette = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("motionBlurStrength"))
+                c.lens.motionBlurStrength = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("textureStrength"))
+                c.lens.textureStrength = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("scanlineStrength"))
+                c.lens.scanlineStrength = std::clamp(value, 0.0, 1.0);
+        },
+        live, actionName);
+}
+
+void EditorInspectorController::resetScreenLens() {
+    mutateCanvas([](CanvasStyle &c) { c.lens = RecordingLens{}; }, false,
+                 QStringLiteral("还原画面特效"));
+}
+
+void EditorInspectorController::addScreenEffectClipAtPlayhead() {
+    if (!m_store)
+        return;
+    const double outDur = std::max(outputDuration(), 0.5);
+    const double start = std::clamp(playbackTime(), 0.0, std::max(outDur - 0.5, 0.0));
+    const double dur = std::clamp(2.5, 0.25, std::max(outDur - start, 0.25));
+    auto project = m_store->project();
+    ScreenEffectClip clip;
+    clip.startTime = start;
+    clip.duration = dur;
+    clip.lens = project.canvas.lens;
+    if (!clip.lens.hasScreenEffects()) {
+        clip.lens.depth = 0.45;
+        clip.lens.vignette = 0.25;
+    }
+    clip.components = LensComponents::appearance;
+    project.timeline.screenEffectClips.append(clip);
+    if (auto cmd = ProjectCommand::replacing(m_store->project(), project))
+        performCommand(*cmd, QStringLiteral("添加画面特效片段"));
+}
+
+void EditorInspectorController::deleteScreenEffectClip(const QString &clipId) {
+    if (!m_store || clipId.isEmpty())
+        return;
+    auto project = m_store->project();
+    auto &clips = project.timeline.screenEffectClips;
+    const int before = clips.size();
+    clips.erase(std::remove_if(clips.begin(), clips.end(),
+                               [&clipId](const ScreenEffectClip &c) { return c.id == clipId; }),
+                clips.end());
+    if (clips.size() == before)
+        return;
+    if (auto cmd = ProjectCommand::replacing(m_store->project(), project))
+        performCommand(*cmd, QStringLiteral("删除画面特效片段"));
 }
 
 // MARK: - Crop numeric steppers
@@ -3358,8 +3640,16 @@ void EditorInspectorController::setCursorMotionStyle(const QString &style) {
 // MARK: - Cursor Inspector
 
 void EditorInspectorController::setCursorAsset(const QString &assetId) {
-    mutateCursor([assetId](CursorStyle &c) { c.assetId = assetId; }, false,
-                 QStringLiteral("调整光标样式"));
+    mutateCursor(
+        [assetId](CursorStyle &c) {
+            if (assetId == QLatin1String("system.hidden")) {
+                c.setVisible(false);
+            } else {
+                c.assetId = assetId;
+                c.isVisible = true;
+            }
+        },
+        false, QStringLiteral("调整光标样式"));
 }
 
 void EditorInspectorController::setCursorNumber(const QString &field, double value, bool live,
@@ -3370,6 +3660,8 @@ void EditorInspectorController::setCursorNumber(const QString &field, double val
         [field, value](CursorStyle &c) {
             if (field == QLatin1String("size")) c.size = std::clamp(value, 0.25, 6.0);
             else if (field == QLatin1String("idleDelay")) c.idleDelay = std::clamp(value, 0.2, 8.0);
+            else if (field == QLatin1String("timeOffset"))
+                c.timeOffset = std::clamp(value, -0.5, 0.5);
             else if (field == QLatin1String("clickOpacity"))
                 c.clickOpacity = std::clamp(value, 0.1, 1.0);
             else if (field == QLatin1String("clickScale"))
@@ -3380,9 +3672,26 @@ void EditorInspectorController::setCursorNumber(const QString &field, double val
         live, actionName);
 }
 
+void EditorInspectorController::setCursorVisible(bool visible) {
+    mutateCursor([visible](CursorStyle &c) { c.setVisible(visible); }, false,
+                 QStringLiteral("切换光标显示"));
+}
+
+void EditorInspectorController::setCursorPressesOnClick(bool presses) {
+    mutateCursor([presses](CursorStyle &c) { c.pressesOnClick = presses; }, false,
+                 QStringLiteral("切换点击按压缩放"));
+}
+
 void EditorInspectorController::setCursorHideWhenIdle(bool hide) {
     mutateCursor([hide](CursorStyle &c) { c.hideWhenIdle = hide; }, false,
                  QStringLiteral("切换静止隐藏"));
+}
+
+void EditorInspectorController::saveCursorStyleAsDefault() {
+    const auto *p = previewProject();
+    if (!p || !m_preferences)
+        return;
+    m_preferences->rememberRecordingCursorStyle(p->cursorStyle);
 }
 
 void EditorInspectorController::adjustCursorTimingMs(int deltaMs) {
@@ -3428,6 +3737,28 @@ void EditorInspectorController::setCursorClickColor(const QString &hex, bool liv
 void EditorInspectorController::resetCursorClickColor() {
     mutateCursor([](CursorStyle &c) { c.clickColor.reset(); }, false,
                  QStringLiteral("调整点击动画颜色"));
+}
+
+void EditorInspectorController::setKeyboardHintsVisible(bool visible) {
+    mutateCanvas([visible](CanvasStyle &c) { c.keyboardHints.isVisible = visible; }, false,
+                 QStringLiteral("切换键盘提示显示"));
+}
+
+void EditorInspectorController::setKeyboardHintsNumber(const QString &field, double value,
+                                                       bool live, const QString &actionName) {
+    if (!std::isfinite(value))
+        return;
+    mutateCanvas(
+        [field, value](CanvasStyle &c) {
+            if (field == QLatin1String("scale"))
+                c.keyboardHints.scale =
+                    std::clamp(value, KeyboardHintStyle::minScale, KeyboardHintStyle::maxScale);
+            else if (field == QLatin1String("opacity"))
+                c.keyboardHints.opacity = std::clamp(value, 0.0, 1.0);
+            else if (field == QLatin1String("backgroundOpacity"))
+                c.keyboardHints.backgroundOpacity = std::clamp(value, 0.0, 1.0);
+        },
+        live, actionName);
 }
 
 // MARK: - Camera, Camera Motion & Camera Sync
@@ -3901,6 +4232,125 @@ void EditorInspectorController::resetSelectedSegmentAudio() {
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
     }
+}
+
+void EditorInspectorController::setInteractionSoundVoice(const QString &category,
+                                                         const QString &voiceId) {
+    if (!m_store)
+        return;
+    const auto before = m_store->project().audio;
+    auto after = before;
+    const bool turnOff = (voiceId == QLatin1String("off") || voiceId.isEmpty());
+    if (category == QLatin1String("typing")) {
+        if (turnOff) {
+            after.interactionSound.typingEnabled = false;
+        } else if (auto v = InteractionSoundMix::parseTyping(voiceId)) {
+            after.interactionSound.typing = *v;
+            after.interactionSound.typingEnabled = true;
+        }
+    } else if (category == QLatin1String("click")) {
+        if (turnOff) {
+            after.interactionSound.clickEnabled = false;
+        } else if (auto v = InteractionSoundMix::parseClick(voiceId)) {
+            after.interactionSound.click = *v;
+            after.interactionSound.clickEnabled = true;
+        }
+    } else if (category == QLatin1String("motion")) {
+        if (turnOff) {
+            after.interactionSound.motionEnabled = false;
+        } else if (auto v = InteractionSoundMix::parseMotion(voiceId)) {
+            after.interactionSound.motion = *v;
+            after.interactionSound.motionEnabled = true;
+        }
+    } else {
+        return;
+    }
+    if (auto cmd = ProjectCommand::replacing(before, after))
+        performCommand(*cmd, QStringLiteral("调整交互音效"));
+}
+
+void EditorInspectorController::setInteractionSoundVolume(const QString &category, double value,
+                                                          bool live) {
+    if (!m_store || !std::isfinite(value))
+        return;
+    const double clamped = std::clamp(value, 0.0, 1.0);
+    auto apply = [category, clamped](AudioStyle &a) {
+        if (category == QLatin1String("typing"))
+            a.interactionSound.typingVolume = clamped;
+        else if (category == QLatin1String("click"))
+            a.interactionSound.clickVolume = clamped;
+        else if (category == QLatin1String("motion"))
+            a.interactionSound.motionVolume = clamped;
+    };
+    if (live) {
+        m_store->beginContinuousInteraction(EditorInteractionCommandScope::audio);
+        m_store->updateInteraction([apply](RecorderProject &p) { apply(p.audio); });
+    } else {
+        const auto before = m_store->project().audio;
+        auto after = before;
+        apply(after);
+        if (auto cmd = ProjectCommand::replacing(before, after))
+            performCommand(*cmd, QStringLiteral("调整交互音效音量"));
+    }
+}
+
+void EditorInspectorController::startInteractionSoundAudition(const QString &voiceKey) {
+    if (voiceKey.isEmpty()) {
+        stopInteractionSoundAudition();
+        return;
+    }
+    if (m_auditioningVoice == voiceKey && m_auditionTimer && m_auditionTimer->isActive())
+        return;
+    stopInteractionSoundAudition();
+    m_auditionWavBuffer = InteractionSoundBank::wavBytesForVoice(voiceKey);
+    m_auditioningVoice = voiceKey;
+    m_auditionProgress = 0.05;
+    const int pcmBytes = std::max(int(m_auditionWavBuffer.size()) - 44, 0);
+    const double rawMs = (double(pcmBytes) / double(InteractionSoundBank::sampleRate * 4)) * 1000.0;
+    m_auditionDurationMs = std::clamp(rawMs > 1.0 ? rawMs : 360.0, 260.0, 950.0);
+    m_auditionStartMs = QDateTime::currentMSecsSinceEpoch();
+    emit auditionChanged();
+
+#ifdef _WIN32
+    const QString platform = QGuiApplication::platformName();
+    if (!m_auditionWavBuffer.isEmpty() && platform != QLatin1String("offscreen") &&
+        platform != QLatin1String("minimal")) {
+        PlaySoundW(reinterpret_cast<LPCWSTR>(m_auditionWavBuffer.constData()), nullptr,
+                   SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+#endif
+    if (!m_auditionTimer) {
+        m_auditionTimer = new QTimer(this);
+        m_auditionTimer->setInterval(33);
+        connect(m_auditionTimer, &QTimer::timeout, this, [this] {
+            const double elapsed =
+                double(QDateTime::currentMSecsSinceEpoch() - m_auditionStartMs);
+            const double p = std::clamp(elapsed / std::max(m_auditionDurationMs, 1.0), 0.0, 1.0);
+            m_auditionProgress = p;
+            emit auditionChanged();
+            if (p >= 1.0)
+                stopInteractionSoundAudition();
+        });
+    }
+    m_auditionTimer->start();
+}
+
+void EditorInspectorController::stopInteractionSoundAudition() {
+    if (m_auditionTimer)
+        m_auditionTimer->stop();
+#ifdef _WIN32
+    const QString platform = QGuiApplication::platformName();
+    if (!m_auditioningVoice.isEmpty() && platform != QLatin1String("offscreen") &&
+        platform != QLatin1String("minimal")) {
+        PlaySoundW(nullptr, nullptr, 0);
+    }
+#endif
+    if (!m_auditioningVoice.isEmpty() || m_auditionProgress > 0.0) {
+        m_auditioningVoice.clear();
+        m_auditionProgress = 0.0;
+        emit auditionChanged();
+    }
+    m_auditionWavBuffer.clear();
 }
 
 // MARK: - Scene / Style Presets

@@ -446,6 +446,8 @@ void RecorderModel::initialize() {
             m_setup.setSurfaceVisibility(hidesFiles, hidesDock);
         if (m_preferences->windowCaptureCompactHevc())
             m_setup.setWindowCaptureCompactHevc(true);
+        if (m_preferences->recordsKeyboardHints())
+            m_setup.setRecordsKeyboardHints(true);
         const int savedFps =
             m_preferences->value(QStringLiteral("recording.capture-frame-rate"), 60).toInt();
         if (isSupportedFrameRate(savedFps))
@@ -457,6 +459,10 @@ void RecorderModel::initialize() {
             } else if (key == QLatin1String("recorder.window-compact-hevc")) {
                 if (m_phase == Phase::setup)
                     m_setup.setWindowCaptureCompactHevc(m_preferences->windowCaptureCompactHevc());
+                emit changed();
+            } else if (key == QLatin1String("recording.records-keyboard-hints")) {
+                if (m_phase == Phase::setup)
+                    m_setup.setRecordsKeyboardHints(m_preferences->recordsKeyboardHints());
                 emit changed();
             } else if (m_phase == Phase::setup &&
                        (key == QLatin1String("recording.hides-desktop-files") ||
@@ -1350,6 +1356,17 @@ void RecorderModel::setWindowCaptureCompactHevc(bool enabled) {
     emit changed();
 }
 
+bool RecorderModel::recordsKeyboardHints() const {
+    return m_setup.configuration().recordsKeyboardHints;
+}
+
+void RecorderModel::setRecordsKeyboardHints(bool enabled) {
+    if (m_preferences)
+        m_preferences->setRecordsKeyboardHints(enabled);
+    m_setup.setRecordsKeyboardHints(enabled);
+    emit changed();
+}
+
 qint64 RecorderModel::estimatedOneMinuteBytes() const {
     const auto &r = m_setup.readiness();
     const auto &c = m_setup.configuration();
@@ -1524,6 +1541,9 @@ void RecorderModel::beginCaptureNow() {
     if (m_preferences) {
         project.exportSettings.videoCodec = m_preferences->defaultExportVideoCodec();
         project.exportSettings.quality = m_preferences->defaultExportQuality();
+        m_preferences->applyNewRecordingCursorDefaults(project);
+    } else {
+        project.cursorStyle.size = CursorStyle::recordingDefaultSize;
     }
     const auto createdAt = QDateTime::currentDateTime();
     project.title = RecordingProjectNaming::title(plan->configuration, createdAt);

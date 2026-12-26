@@ -41,8 +41,16 @@ ProjectPointerTrack::ProjectPointerTrack(const TimelineMap &map, QVector<Pointer
         if (std::abs(resolved[i].sourceStart - previousEnd) > endpointEpsilon)
             discontinuities.insert(resolved[i].id);
     }
-    for (auto &g : map.mapPointerEvents(std::move(sourceEvents))) {
-        PointerTrack track(std::move(g.events));
+    m_mappedGroups = map.mapPointerEvents(std::move(sourceEvents));
+    m_keyboardMarkers = buildKeyboardMarkers(m_mappedGroups);
+    for (const auto &g : m_mappedGroups) {
+        QVector<PointerEvent> pointerOnly;
+        pointerOnly.reserve(g.events.size());
+        for (const auto &e : g.events) {
+            if (e.kind != QLatin1String("key_typing") && e.kind != QLatin1String("key_shortcut"))
+                pointerOnly.push_back(e);
+        }
+        PointerTrack track(std::move(pointerOnly));
         std::optional<double> first, last;
         const double segEnd = g.outputStart + g.outputDuration;
         for (const auto &e : track.events()) {
@@ -110,16 +118,19 @@ bool ProjectPointerTrack::automaticEntryStartsAfterCut(const ZoomClip &clip) con
 PointerTrackEvaluation
 ProjectPointerTrack::evaluation(double time, const MotionStyle &motion, const CursorStyle &style,
                                 std::optional<ZoomClip> automaticEntry) const {
-    const auto i = segmentIndex(time);
+    const double offset =
+        std::isfinite(style.timeOffset) ? std::clamp(style.timeOffset, -0.5, 0.5) : 0.0;
+    const double sampledTime = std::max(0.0, time + offset);
+    const auto i = segmentIndex(sampledTime);
     if (!i)
         return {};
     const auto &s = m_segments[*i];
     auto segmentStyle = style;
     segmentStyle.hideWhenIdle = false;
-    auto current = s.track.evaluation(time, motion, segmentStyle);
+    auto current = s.track.evaluation(sampledTime, motion, segmentStyle);
     if (style.hideWhenIdle) {
-        const auto upper = std::upper_bound(m_activity.cbegin(), m_activity.cend(), time);
-        if (upper != m_activity.cbegin() && time - *(upper - 1) > style.idleDelay)
+        const auto upper = std::upper_bound(m_activity.cbegin(), m_activity.cend(), sampledTime);
+        if (upper != m_activity.cbegin() && sampledTime - *(upper - 1) > style.idleDelay)
             current.cursor.reset();
     }
     // Only skip the cut bridge when a standalone automatic zoom hard-cuts

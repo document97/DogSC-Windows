@@ -113,6 +113,14 @@ void CaptureSetupController::setWindowCaptureCompactHevc(bool enabled) {
     refreshReadiness();
 }
 
+void CaptureSetupController::setRecordsKeyboardHints(bool enabled) {
+    if (m_configuration.recordsKeyboardHints == enabled)
+        return;
+    auto updated = m_configuration;
+    updated.recordsKeyboardHints = enabled;
+    publish(updated);
+}
+
 void CaptureSetupController::setSystemAudio(bool enabled, std::optional<SystemAudioScope> scope,
                                             std::optional<quint32> processId,
                                             std::optional<QString> appName) {

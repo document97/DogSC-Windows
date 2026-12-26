@@ -15,7 +15,15 @@
 #include <stdexcept>
 #include <thread>
 namespace dogsc {
-enum class ExportAssetRole { screenRecording, cameraRecording, microphoneRecording, wallpaper, sticker };
+enum class ExportAssetRole {
+    screenRecording,
+    cameraRecording,
+    microphoneRecording,
+    wallpaper,
+    sticker,
+    videoOverlay,
+    externalAudio
+};
 QString exportAssetRoleDisplayName(ExportAssetRole);
 enum class ExportMediaKind { video, audio };
 QString exportMediaKindDisplayName(ExportMediaKind);

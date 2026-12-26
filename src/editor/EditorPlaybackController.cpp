@@ -408,6 +408,13 @@ void EditorPlaybackController::updateSpeechRanges(
     m_primaryPlayer->setSpeechRanges(ranges);
 }
 
+void EditorPlaybackController::updateInteractionSound(
+    const InteractionSoundMix &mix, const QVector<InteractionSoundEvent> &events) {
+    if (!m_preparedMedia || !m_primaryPlayer)
+        return;
+    m_primaryPlayer->setInteractionSound(mix, events);
+}
+
 // Reviews a camera timing edit only after the rebuilt camera transport is
 // installed, so inspector and timeline edits share one cancellable audition.
 void EditorPlaybackController::scheduleCameraSyncAudition(double requestedOutputTime) {

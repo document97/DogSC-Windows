@@ -102,6 +102,11 @@ New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 Copy-Item $DogscExe $StageDir
 Copy-Item $CliExe   $StageDir
 Copy-Item (Join-Path $RepoRoot 'LICENSE') $StageDir
+$SoundtrackSrc = Join-Path $RepoRoot 'resources\soundtrack'
+if (Test-Path $SoundtrackSrc) {
+    New-Item -ItemType Directory -Path (Join-Path $StageDir 'resources') -Force | Out-Null
+    Copy-Item $SoundtrackSrc (Join-Path $StageDir 'resources\soundtrack') -Recurse -Force
+}
 
 # 2. Deploy Qt runtime via windeployqt (skip software OpenGL and DXC compiler)
 $QmlDir = Join-Path $RepoRoot 'src\app\qml'

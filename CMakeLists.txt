@@ -59,7 +59,11 @@ target_sources(dogsc_core PRIVATE src/core/MediaAnalysis.h src/core/MediaAnalysi
     src/core/IsoMediaTracks.h src/core/IsoMediaTracks.cpp
     src/core/CameraLetterbox.h src/core/CameraLetterbox.cpp
     src/core/CameraBeauty.h src/core/CameraBeauty.cpp
+    src/core/ScreenOptics.h src/core/ScreenOptics.cpp
+    src/core/KeyboardHints.h src/core/KeyboardHints.cpp
+    src/core/InteractionSound.h src/core/InteractionSound.cpp
     src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp)
+target_compile_definitions(dogsc_core PRIVATE DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(dogsc_core PUBLIC src)
 target_link_libraries(dogsc_core PUBLIC Qt6::Core Qt6::Gui)
 add_library(dogsc_storage STATIC src/storage/ProjectStore.h src/storage/ProjectStore.cpp
@@ -204,11 +208,15 @@ if(WIN32)
         src/app/EditorWindowController.h src/app/EditorWindowController.cpp)
     target_compile_definitions(dogsc_editor_ui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_editor_ui PUBLIC src)
-    target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network)
+    target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE winmm)
     set(DOGSC_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/dogsc.ico")
     configure_file(resources/dogsc.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dogsc.rc" @ONLY)
     qt_add_executable(dogsc WIN32 src/app/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/dogsc.rc")
     target_link_libraries(dogsc PRIVATE dogsc_shell dogsc_editor_ui dogsc_app Qt6::Quick)
+    add_custom_command(TARGET dogsc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/soundtrack"
+            "$<TARGET_FILE_DIR:dogsc>/resources/soundtrack")
     qt_add_executable(dogsc-cli src/cli/main.cpp)
     target_compile_definitions(dogsc-cli PRIVATE DOGSC_VERSION="${PROJECT_VERSION}")
     target_link_libraries(dogsc-cli PRIVATE Qt6::Core Qt6::Network)

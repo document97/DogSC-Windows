@@ -1072,9 +1072,137 @@ QVariantList EditorTimelineController::overlayClips() const {
             {QStringLiteral("label"), a.title.isEmpty() ? QStringLiteral("动效卡片") : a.title},
         });
     }
+    for (const auto &e : tl.screenEffectClips) {
+        const QString lbl = e.lens.texture ? QStringLiteral("特效 · %1").arg(lensTextureId(*e.lens.texture))
+                                           : QStringLiteral("画面特效");
+        result.push_back(QVariantMap{
+            {QStringLiteral("id"), e.id},
+            {QStringLiteral("kind"), QStringLiteral("screenEffect")},
+            {QStringLiteral("startTime"), e.startTime},
+            {QStringLiteral("endTime"), e.endTime()},
+            {QStringLiteral("selected"), false},
+            {QStringLiteral("multiSelected"), false},
+            {QStringLiteral("aboveCamera"), true},
+            {QStringLiteral("label"), lbl},
+        });
+    }
+    if (m_mediaSession && m_mediaSession->prepared()) {
+        for (const auto &marker : m_mediaSession->prepared()->plan().pointer.keyboardMarkers()) {
+            const QString key = marker.key();
+            const KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(key);
+            if (edit.removed)
+                continue;
+            QString lbl = marker.activity.displayTitle();
+            if (edit.hidden && edit.muted)
+                lbl += QStringLiteral(" (隐藏·静音)");
+            else if (edit.hidden)
+                lbl += QStringLiteral(" (隐藏)");
+            else if (edit.muted)
+                lbl += QStringLiteral(" (静音)");
+            result.push_back(QVariantMap{
+                {QStringLiteral("id"), key},
+                {QStringLiteral("kind"), QStringLiteral("keyboardHint")},
+                {QStringLiteral("startTime"), marker.startTime},
+                {QStringLiteral("endTime"), std::max(marker.endTime, marker.startTime + 0.35)},
+                {QStringLiteral("selected"), false},
+                {QStringLiteral("multiSelected"), false},
+                {QStringLiteral("aboveCamera"), true},
+                {QStringLiteral("hidden"), edit.hidden},
+                {QStringLiteral("muted"), edit.muted},
+                {QStringLiteral("isTyping"), marker.activity.isTyping()},
+                {QStringLiteral("label"), lbl},
+            });
+        }
+    }
     std::stable_sort(result.begin(), result.end(), [](const QVariant &a, const QVariant &b) {
         return a.toMap().value("startTime").toDouble() < b.toMap().value("startTime").toDouble();
     });
+    return result;
+}
+
+QVariantList EditorTimelineController::keyboardHintClips() const {
+    QVariantList result;
+    if (!m_store || !m_mediaSession || !m_mediaSession->prepared())
+        return result;
+    const auto &edits = m_store->previewProject().timeline.keyboardHintEdits;
+    for (const auto &marker : m_mediaSession->prepared()->plan().pointer.keyboardMarkers()) {
+        const QString key = marker.key();
+        const KeyboardHintEdit edit = edits.editForKey(key);
+        if (edit.removed)
+            continue;
+        result.push_back(QVariantMap{
+            {QStringLiteral("id"), key},
+            {QStringLiteral("startTime"), marker.startTime},
+            {QStringLiteral("endTime"), std::max(marker.endTime, marker.startTime + 0.35)},
+            {QStringLiteral("hidden"), edit.hidden},
+            {QStringLiteral("muted"), edit.muted},
+            {QStringLiteral("isTyping"), marker.activity.isTyping()},
+            {QStringLiteral("label"), marker.activity.displayTitle()},
+        });
+    }
+    return result;
+}
+
+int EditorTimelineController::keyboardHintCount() const {
+    return int(keyboardHintClips().size());
+}
+
+void EditorTimelineController::toggleKeyboardHintHidden(const QString &markerKey) {
+    if (!m_store || markerKey.isEmpty())
+        return;
+    ProjectTimeline tl = m_store->project().timeline;
+    KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(markerKey);
+    edit.hidden = !edit.hidden;
+    tl.keyboardHintEdits.setEditByKey(markerKey, edit);
+    try {
+        m_store->replaceTimeline(tl, edit.hidden ? QStringLiteral("隐藏键盘提示")
+                                                 : QStringLiteral("显示键盘提示"));
+    } catch (...) {
+    }
+}
+
+void EditorTimelineController::toggleKeyboardHintMuted(const QString &markerKey) {
+    if (!m_store || markerKey.isEmpty())
+        return;
+    ProjectTimeline tl = m_store->project().timeline;
+    KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(markerKey);
+    edit.muted = !edit.muted;
+    tl.keyboardHintEdits.setEditByKey(markerKey, edit);
+    try {
+        m_store->replaceTimeline(tl, edit.muted ? QStringLiteral("静音键盘提示音效")
+                                                : QStringLiteral("取消静音键盘提示音效"));
+    } catch (...) {
+    }
+}
+
+void EditorTimelineController::deleteKeyboardHint(const QString &markerKey) {
+    if (!m_store || markerKey.isEmpty())
+        return;
+    ProjectTimeline tl = m_store->project().timeline;
+    KeyboardHintEdit edit = tl.keyboardHintEdits.editForKey(markerKey);
+    edit.removed = true;
+    tl.keyboardHintEdits.setEditByKey(markerKey, edit);
+    try {
+        m_store->replaceTimeline(tl, QStringLiteral("删除键盘提示"));
+    } catch (...) {
+    }
+}
+
+QVariantList EditorTimelineController::screenEffectClips() const {
+    QVariantList result;
+    if (!m_store)
+        return result;
+    for (const auto &e : m_store->previewProject().timeline.screenEffectClips) {
+        result.push_back(QVariantMap{
+            {QStringLiteral("id"), e.id},
+            {QStringLiteral("startTime"), e.startTime},
+            {QStringLiteral("endTime"), e.endTime()},
+            {QStringLiteral("duration"), e.duration},
+            {QStringLiteral("texture"), e.lens.texture ? lensTextureId(*e.lens.texture) : QStringLiteral("none")},
+            {QStringLiteral("vignette"), e.lens.vignette},
+            {QStringLiteral("depth"), e.lens.depth},
+        });
+    }
     return result;
 }
 
@@ -1225,7 +1353,11 @@ int EditorTimelineController::overlayCount() const {
         return 0;
     const auto &tl = m_store->previewProject().timeline;
     return int(tl.mosaicClips.size() + tl.stickerClips.size() + tl.videoClips.size() +
-               tl.animationClips.size());
+               tl.animationClips.size() + tl.screenEffectClips.size());
+}
+
+int EditorTimelineController::screenEffectCount() const {
+    return m_store ? int(m_store->previewProject().timeline.screenEffectClips.size()) : 0;
 }
 
 int EditorTimelineController::audioClipCount() const {
@@ -1554,6 +1686,10 @@ void EditorTimelineController::selectOverlay(const QString &kind, const QString 
     if (!m_store) return;
     m_multiSelection.clear();
     m_selectedPrimaryIds.clear();
+    if (kind == QLatin1String("screenEffect")) {
+        m_store->setSelection(EditorSelection{EditorSelection::Kind::canvas});
+        return;
+    }
     const EditorSelection::Kind k = kind == QLatin1String("sticker")
                                         ? EditorSelection::Kind::sticker
                                         : (kind == QLatin1String("video")
@@ -1612,6 +1748,47 @@ QString EditorTimelineController::addAnimationAtPlayhead(const QString &template
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
         return {};
+    }
+}
+
+QString EditorTimelineController::addScreenEffectClipAtPlayhead() {
+    if (!m_store)
+        return {};
+    const double dur = duration();
+    const double start =
+        m_playback ? std::clamp(m_playback->outputTime(), 0.0, std::max(dur - 0.25, 0.0)) : 0.0;
+    const double clipDur = dur > 0.25 ? std::clamp(2.5, 0.25, std::max(dur - start, 0.25)) : 2.5;
+    ScreenEffectClip clip;
+    clip.startTime = start;
+    clip.duration = clipDur;
+    clip.lens = m_store->project().canvas.lens;
+    if (!clip.lens.hasScreenEffects())
+        clip.lens.vignette = 0.35;
+    clip.components = LensComponents::appearance;
+    try {
+        auto tl = m_store->project().timeline;
+        tl.screenEffectClips.push_back(clip);
+        m_store->replaceTimeline(tl, QStringLiteral("添加画面特效选区"));
+        setTrackVisible(QStringLiteral("overlays"), true);
+        emit timelineChanged();
+        emit selectionOrTimeChanged();
+        return clip.id;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return {};
+    }
+}
+
+void EditorTimelineController::removeScreenEffectClipById(const QString &id) {
+    if (!m_store)
+        return;
+    try {
+        auto tl = m_store->project().timeline;
+        tl.screenEffectClips.removeIf([&](const ScreenEffectClip &c) { return c.id == id; });
+        m_store->replaceTimeline(tl, QStringLiteral("删除画面特效选区"));
+        emit timelineChanged();
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
     }
 }
 
@@ -2705,7 +2882,7 @@ void EditorTimelineController::removeMotionById(const QString &track, const QStr
 void EditorTimelineController::beginOverlayDrag(const QString &kind, const QString &id,
                                                 const QString &mode) {
     cancelActiveGesture();
-    if (!m_store)
+    if (!m_store || kind == QLatin1String("screenEffect"))
         return;
     const auto &tl = m_store->project().timeline;
     const auto edge = edgeModeFromString(mode);
@@ -2876,6 +3053,8 @@ void EditorTimelineController::removeOverlayById(const QString &kind, const QStr
             tl.videoClips.removeIf([&](const VideoClip &c) { return c.id == id; });
         else if (kind == QLatin1String("animation"))
             tl.animationClips.removeIf([&](const AnimationClip &c) { return c.id == id; });
+        else if (kind == QLatin1String("screenEffect"))
+            tl.screenEffectClips.removeIf([&](const ScreenEffectClip &c) { return c.id == id; });
         else
             tl.mosaicClips.removeIf([&](const MosaicClip &c) { return c.id == id; });
         m_store->replaceTimeline(tl, QStringLiteral("删除叠加内容"));

@@ -5,6 +5,7 @@
 #pragma once
 #include "AudioLoudness.h"
 #include "TimelineComposition.h"
+#include "core/InteractionSound.h"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -94,6 +95,8 @@ class TimelineAudioMixRenderer {
                    std::unique_ptr<TimelineAudioTrackRenderer> microphone);
     void setAudioClips(std::vector<TimelineAudioClipTrack> clips);
     void setSpeechRanges(QVector<std::pair<double, double>> ranges);
+    void setInteractionSound(const InteractionSoundMix &mix,
+                             QVector<InteractionSoundEvent> events);
     void setMix(std::optional<TimelineAudioMix>);
     void setMicrophoneCalibrationGain(float gain);
     void seek(double outputTime);
@@ -135,5 +138,7 @@ class TimelineAudioMixRenderer {
     AudioSourceProcessor m_micProcessor;
     std::vector<std::unique_ptr<ClipState>> m_clips;
     QVector<std::pair<double, double>> m_speechRanges;
+    InteractionSoundMix m_interactionSoundMix;
+    QVector<InteractionSoundEvent> m_interactionSoundEvents;
 };
 } // namespace dogsc

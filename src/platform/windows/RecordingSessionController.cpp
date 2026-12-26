@@ -120,7 +120,7 @@ RecordingSessionController::start(const RecordingPlan &plan, const QString &work
                                          {plan.pointerCaptureFrame.x(), plan.pointerCaptureFrame.y(),
                                           plan.pointerCaptureFrame.width(),
                                           plan.pointerCaptureFrame.height()});
-            pointerStart = m_pointer.start(frame);
+            pointerStart = m_pointer.start(frame, configuration.recordsKeyboardHints);
             if (pointerStart) m_runs.markStarted(RecordingStartedTrack::pointer, runId);
         }
     } catch (...) {

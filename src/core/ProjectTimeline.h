@@ -99,6 +99,8 @@ struct ScreenMotionClip {
     ScreenMotionState target;
     std::optional<QString> groupID;
     std::optional<FocusEffect> focusEffect;
+    std::optional<RecordingLens> lens;
+    uint32_t lensComponents = 0;
     ZoomOrigin origin = ZoomOrigin::manual;
     bool dynamicTilt = false;
     MotionPaceMode paceMode = MotionPaceMode::hold;
@@ -351,6 +353,8 @@ struct ProjectTimeline {
     QVector<SubtitleCue> subtitleCues;
     std::optional<SubtitleStyle> subtitleStyle;
     QVector<AnimationClip> animationClips;
+    QVector<ScreenEffectClip> screenEffectClips;
+    KeyboardHintEdits keyboardHintEdits;
     QMap<QString, SegmentSceneStyle> segmentSceneStyles;
     QMap<QString, SegmentTransition> segmentTransitions;
     bool isPrimarySegmentAudioDetached(const QString &segmentId) const;

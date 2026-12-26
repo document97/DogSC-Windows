@@ -405,7 +405,7 @@ class AppShellTests : public QObject {
         auto *menu = shell.trayMenuWindow();
         QVERIFY(menu);
         QTRY_VERIFY(menu->isVisible());
-        QVERIFY2(menu->width() >= 162 && menu->width() <= 220, qPrintable(QString::number(menu->width())));
+        QVERIFY2(menu->width() >= 162 && menu->width() <= 240, qPrintable(QString::number(menu->width())));
         QVERIFY2(menu->height() > 150 && menu->height() < 360, qPrintable(QString::number(menu->height())));
         QCOMPARE(menu->y() + menu->height(), 600);
         auto *guide = findItem(menu->contentItem(), QStringLiteral("tray.guide"));

@@ -51,6 +51,8 @@ struct PointerEvent {
     QString kind = "move";
     QString cursorAsset;
     QStringList modifiers;
+    // Populated only for `kind == "key_shortcut"`. Strictly empty for `"key_typing"`.
+    QString keyboardShortcut;
     bool operator==(const PointerEvent &) const = default;
 };
 struct PointerGroup {

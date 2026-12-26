@@ -1039,6 +1039,310 @@ Column {
                 }
             }
         }
+
+        // 5d. EFFECTS, COLOR GRADING & SCENE LOOKS SUB-TAB
+        Column {
+            visible: insp.frameSubTab === "effects"
+            width: parent.width
+            spacing: 12
+
+            EditorSectionCard {
+                title: qsTr("内置场景风格")
+                iconKind: "sparkle"
+
+                Grid {
+                    width: parent.width
+                    columns: 3
+                    columnSpacing: 6
+                    rowSpacing: 6
+                    Repeater {
+                        model: insp.builtInSceneLooks
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: Math.floor((parent.width - 12) / 3)
+                            height: 30
+                            radius: 8
+                            color: Qt.alpha(theme.chrome, lookMa.containsMouse ? 0.12 : 0.05)
+                            border.width: 1
+                            border.color: Qt.alpha(theme.chrome, 0.10)
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.title
+                                font.family: theme.fontFamily
+                                font.pointSize: 8.5
+                                font.weight: Font.Medium
+                                color: theme.primaryText
+                            }
+                            MouseArea {
+                                id: lookMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: insp.applyBuiltInSceneLook(modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            EditorSectionCard {
+                title: qsTr("画面调色")
+                iconKind: "sparkle"
+
+                EditorSegmentedControl {
+                    currentId: root.c.pictureLook || "natural"
+                    options: [
+                        { id: "natural", title: qsTr("自然") },
+                        { id: "vivid", title: qsTr("鲜明") },
+                        { id: "monochrome", title: qsTr("黑白") }
+                    ]
+                    onSelected: id => insp.setPictureColorLook(id)
+                }
+
+                EditorBarSlider {
+                    visible: (root.c.pictureLook || "natural") !== "monochrome"
+                    title: qsTr("饱和度")
+                    value: root.c.pictureSaturation !== undefined ? root.c.pictureSaturation : 1.0
+                    minValue: 0.0; maxValue: 1.8; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setPictureColorNumber("saturation", v, true, qsTr("调整画面饱和度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整画面饱和度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorBarSlider {
+                    title: qsTr("亮度")
+                    value: root.c.pictureBrightness || 0.0
+                    minValue: -0.5; maxValue: 0.5; format: "decimal2"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setPictureColorNumber("brightness", v, true, qsTr("调整画面亮度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整画面亮度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorBarSlider {
+                    title: qsTr("对比度")
+                    value: root.c.pictureContrast !== undefined ? root.c.pictureContrast : 1.0
+                    minValue: 0.5; maxValue: 1.5; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setPictureColorNumber("contrast", v, true, qsTr("调整画面对比度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整画面对比度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorBarSlider {
+                    title: qsTr("色温")
+                    value: root.c.pictureWarmth || 0.0
+                    minValue: -1.0; maxValue: 1.0; format: "decimal2"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setPictureColorNumber("warmth", v, true, qsTr("调整画面色温"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整画面色温"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                Rectangle {
+                    visible: !root.c.pictureColorIsNeutral
+                    width: parent.width; height: 28; radius: 8
+                    color: Qt.alpha(theme.chrome, resetColorMa.containsMouse ? 0.10 : 0.05)
+                    Text { anchors.centerIn: parent; text: qsTr("还原调色"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
+                    MouseArea { id: resetColorMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: insp.resetPictureColor() }
+                }
+            }
+
+            EditorSectionCard {
+                title: qsTr("画面特效与镜头质感")
+                iconKind: "sparkle"
+
+                EditorSegmentedControl {
+                    currentId: root.c.lensScope || "whole"
+                    options: [
+                        { id: "whole", title: qsTr("全片生效") },
+                        { id: "shotsOnly", title: qsTr("仅镜头段") }
+                    ]
+                    onSelected: id => insp.setScreenLensScope(id)
+                }
+
+                EditorBarSlider {
+                    title: qsTr("景深模糊")
+                    value: root.c.lensDepth || 0.0
+                    minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("depth", v, true, qsTr("调整景深模糊"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整景深模糊"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorToggleSwitch {
+                    visible: (root.c.lensDepth || 0) > 0.001
+                    title: qsTr("对角线移轴景深")
+                    checked: !!root.c.lensDiagonalFocus
+                    onToggled: v => insp.setScreenLensBool("usesDiagonalFocus", v, qsTr("切换移轴景深"))
+                }
+
+                EditorBarSlider {
+                    visible: (root.c.lensDepth || 0) > 0.001 && !!root.c.lensDiagonalFocus
+                    title: qsTr("焦点偏移")
+                    value: root.c.lensFocusDirection || 0.0
+                    minValue: -1.0; maxValue: 1.0; format: "decimal2"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("focusDirection", v, true, qsTr("调整焦点偏移"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整焦点偏移"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorBarSlider {
+                    visible: (root.c.lensDepth || 0) > 0.001 && !!root.c.lensDiagonalFocus
+                    title: qsTr("移轴倾角")
+                    value: root.c.lensFocusAngle || 0.0
+                    minValue: -90.0; maxValue: 90.0; format: "degrees"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("focusAngle", v, true, qsTr("调整移轴倾角"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整移轴倾角"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorBarSlider {
+                    title: qsTr("暗角强度")
+                    value: root.c.lensVignette || 0.0
+                    minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("vignette", v, true, qsTr("调整暗角强度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整暗角强度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorToggleSwitch {
+                    title: qsTr("物理运动模糊")
+                    checked: !!root.c.lensMotionBlur
+                    onToggled: v => insp.setScreenLensBool("motionBlur", v, qsTr("切换物理运动模糊"))
+                }
+
+                EditorBarSlider {
+                    visible: !!root.c.lensMotionBlur
+                    title: qsTr("快门强度")
+                    value: root.c.lensMotionBlurStrength !== undefined ? root.c.lensMotionBlurStrength : 0.6
+                    minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("motionBlurStrength", v, true, qsTr("调整快门强度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整快门强度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                Text {
+                    text: qsTr("镜头质感")
+                    font.family: theme.fontFamily
+                    font.pointSize: 8.25
+                    color: theme.secondaryText
+                }
+
+                Grid {
+                    width: parent.width
+                    columns: 4
+                    columnSpacing: 6
+                    rowSpacing: 6
+                    Repeater {
+                        model: [
+                            { id: "none", title: qsTr("无") },
+                            { id: "crt", title: "CRT" },
+                            { id: "vhs", title: "VHS" },
+                            { id: "fisheye", title: qsTr("鱼眼") },
+                            { id: "film", title: qsTr("胶片") },
+                            { id: "macro", title: qsTr("微距") },
+                            { id: "prism", title: qsTr("棱镜") }
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool sel: (root.c.lensTexture || "none") === modelData.id
+                            width: Math.floor((parent.width - 18) / 4)
+                            height: 28
+                            radius: 7
+                            color: sel ? Qt.alpha(theme.platinumAccent, 0.22) : Qt.alpha(theme.chrome, texMa.containsMouse ? 0.10 : 0.05)
+                            border.width: sel ? 1.5 : 1
+                            border.color: sel ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.10)
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.title
+                                font.family: theme.fontFamily
+                                font.pointSize: 8.25
+                                color: sel ? theme.primaryText : theme.secondaryText
+                            }
+                            MouseArea {
+                                id: texMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: insp.setScreenLensTexture(modelData.id)
+                            }
+                        }
+                    }
+                }
+
+                EditorBarSlider {
+                    visible: (root.c.lensTexture || "none") !== "none"
+                    title: qsTr("质感强度")
+                    value: root.c.lensTextureStrength !== undefined ? root.c.lensTextureStrength : 0.55
+                    minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("textureStrength", v, true, qsTr("调整镜头质感强度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整镜头质感强度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                EditorBarSlider {
+                    visible: (root.c.lensTexture || "none") === "crt" || (root.c.lensTexture || "none") === "vhs"
+                    title: qsTr("扫描线强度")
+                    value: root.c.lensScanlineStrength !== undefined ? root.c.lensScanlineStrength : 0.45
+                    minValue: 0.0; maxValue: 1.0; format: "percent"
+                    onBeginEdit: insp.beginContinuousEdit("canvas")
+                    onValueMoved: v => insp.setScreenLensNumber("scanlineStrength", v, true, qsTr("调整扫描线强度"))
+                    onEndEdit: insp.commitContinuousEdit(qsTr("调整扫描线强度"))
+                    onCancelEdit: insp.cancelContinuousEdit()
+                }
+
+                Rectangle {
+                    visible: !!root.c.lensHasEffects
+                    width: parent.width; height: 28; radius: 8
+                    color: Qt.alpha(theme.chrome, resetLensMa.containsMouse ? 0.10 : 0.05)
+                    Text { anchors.centerIn: parent; text: qsTr("还原画面特效"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.secondaryText }
+                    MouseArea { id: resetLensMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: insp.resetScreenLens() }
+                }
+            }
+
+            EditorSectionCard {
+                title: qsTr("时间轴特效片段")
+                iconKind: "film"
+
+                Rectangle {
+                    width: parent.width; height: 30; radius: 8
+                    color: Qt.alpha(theme.chrome, addClipMa.containsMouse ? 0.12 : 0.06)
+                    border.width: 1; border.color: Qt.alpha(theme.chrome, 0.10)
+                    Text { anchors.centerIn: parent; text: qsTr("在播放头处添加特效片段"); font.family: theme.fontFamily; font.pointSize: 8.5; color: theme.primaryText }
+                    MouseArea { id: addClipMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: insp.addScreenEffectClipAtPlayhead() }
+                }
+
+                Repeater {
+                    model: root.c.screenEffectClips || []
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: parent.width; height: 30; radius: 7
+                        color: Qt.alpha(theme.chrome, 0.04)
+                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.08)
+                        Text {
+                            anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.rangeText + (modelData.texture !== "none" ? " · " + modelData.texture.toUpperCase() : "")
+                            font.family: "Consolas"; font.pointSize: 8.25; color: theme.primaryText
+                        }
+                        Rectangle {
+                            anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                            width: 40; height: 22; radius: 5
+                            color: Qt.alpha("#EF4444", delClipMa.containsMouse ? 0.22 : 0.10)
+                            Text { anchors.centerIn: parent; text: qsTr("删除"); font.family: theme.fontFamily; font.pointSize: 7.75; color: "#EF4444" }
+                            MouseArea { id: delClipMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: insp.deleteScreenEffectClip(modelData.id) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

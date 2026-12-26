@@ -25,12 +25,15 @@ class EditorLibraryController : public QObject {
     Q_PROPERTY(int mediaAssetCount READ mediaAssetCount NOTIFY libraryChanged)
     Q_PROPERTY(QString highlightedAssetId READ highlightedAssetId NOTIFY libraryChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList builtInSoundtracks READ builtInSoundtracks CONSTANT)
+    Q_PROPERTY(QString auditioningSoundtrackId READ auditioningSoundtrackId NOTIFY auditionChanged)
 
   public:
     using VideoDurationProber = std::function<std::optional<double>(const QString &)>;
     using MediaProber = std::function<ProjectMediaExchange::ProbedLibraryMedia(const QString &)>;
 
     explicit EditorLibraryController(QObject *parent = nullptr);
+    ~EditorLibraryController() override;
 
     void setProbers(VideoDurationProber videoProber, MediaProber mediaProber);
     void bind(EditorStore *store, EditorMediaSession *media, EditorPlaybackController *playback,
@@ -55,6 +58,10 @@ class EditorLibraryController : public QObject {
     QString statusMessage() const {
         return m_statusMessage;
     }
+    QVariantList builtInSoundtracks() const;
+    QString auditioningSoundtrackId() const {
+        return m_auditioningSoundtrackId;
+    }
 
     Q_INVOKABLE void togglePanel();
     Q_INVOKABLE void clearStatusMessage();
@@ -70,10 +77,14 @@ class EditorLibraryController : public QObject {
     Q_INVOKABLE void addMediaAssetToTimeline(const QString &assetId,
                                              const QString &targetMode = QStringLiteral("overlay"));
     Q_INVOKABLE void removeMediaAsset(const QString &assetId);
+    Q_INVOKABLE void auditionBuiltInSoundtrack(const QString &cueId);
+    Q_INVOKABLE void stopSoundtrackAudition();
+    Q_INVOKABLE QString addBuiltInSoundtrackToTimeline(const QString &cueId);
 
   signals:
     void stateChanged();
     void libraryChanged();
+    void auditionChanged();
     void errorOccurred(const QString &message);
 
   private:
@@ -87,6 +98,7 @@ class EditorLibraryController : public QObject {
     QString m_statusMessage;
     bool m_panelVisible = false;
     bool m_isImporting = false;
+    QString m_auditioningSoundtrackId;
     VideoDurationProber m_videoProber;
     MediaProber m_mediaProber;
 };

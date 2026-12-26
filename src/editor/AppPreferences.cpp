@@ -219,6 +219,12 @@ bool AppPreferences::windowCaptureCompactHevc() const {
 void AppPreferences::setWindowCaptureCompactHevc(bool enabled) {
     setValue("recorder.window-compact-hevc", enabled);
 }
+bool AppPreferences::recordsKeyboardHints() const {
+    return value("recording.records-keyboard-hints", false).toBool();
+}
+void AppPreferences::setRecordsKeyboardHints(bool enabled) {
+    setValue("recording.records-keyboard-hints", enabled);
+}
 bool AppPreferences::timelineHoverPreviewEnabled() const {
     return value("editor.timeline.hover-preview-enabled", false).toBool();
 }
@@ -381,6 +387,34 @@ void AppPreferences::applyRememberedStickerCreationDefaults(StickerClip &clip) c
     clip.backdropBlurIncludesCamera = defaults.backdropBlurIncludesCamera;
     clip.hidesScreen = defaults.hidesScreen;
     clip.hidesCamera = defaults.hidesCamera;
+}
+CursorStyle AppPreferences::defaultRecordingCursorStyle() const {
+    const auto raw = value("recording.cursor-style.v1").toByteArray();
+    if (!raw.isEmpty()) {
+        const auto doc = QJsonDocument::fromJson(raw);
+        if (doc.isObject()) {
+            try {
+                return CursorStyle::decode(doc.object());
+            } catch (const std::exception &) {
+            }
+        }
+    }
+    CursorStyle defaults;
+    defaults.size = CursorStyle::recordingDefaultSize;
+    return defaults;
+}
+void AppPreferences::rememberRecordingCursorStyle(const CursorStyle &style) {
+    setValue("recording.cursor-style.v1",
+             QJsonDocument(style.encode()).toJson(QJsonDocument::Compact));
+}
+void AppPreferences::clearRememberedRecordingCursorStyle() {
+    if (m_settings) {
+        m_settings->remove("recording.cursor-style.v1");
+        emit changed("recording.cursor-style.v1");
+    }
+}
+void AppPreferences::applyNewRecordingCursorDefaults(RecorderProject &project) const {
+    project.cursorStyle = defaultRecordingCursorStyle();
 }
 void AppPreferences::rememberStickerCreationDefaults(const StickerClip &clip) {
     setValue(stickerKey, QJsonDocument(intent(clip)).toJson(QJsonDocument::Compact));

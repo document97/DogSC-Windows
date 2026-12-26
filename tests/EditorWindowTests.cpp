@@ -12,6 +12,7 @@
 #include "app/EditorVisualWidgets.h"
 #include "app/EditorWindowController.h"
 #include "core/ScreenMotion.h"
+#include "editor/EditorExport.h"
 #include "preview/PreviewSurfaceItem.h"
 #include <QDir>
 #include <QFile>
@@ -2040,6 +2041,158 @@ class EditorWindowTests : public QObject {
         const int beforeOverlayCount = editor.editorStore()->project().timeline.videoClips.size();
         lib->insertRecordingToOverlayTrack(QString::fromLatin1(kPrimaryRecordingSourceId));
         QCOMPARE(editor.editorStore()->project().timeline.videoClips.size(), beforeOverlayCount + 1);
+    }
+
+    void phase6InspectorEffectsLooksCursorTimelineAndExportMissingMediaContracts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("Phase6Pkg"), false);
+        QSettings settings(dir.filePath(QStringLiteral("p6.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *insp = editor.inspector();
+        auto *tl = editor.timeline();
+        QVERIFY(insp && tl);
+
+        // 1. Inspector "effects" sub-tab, 6 built-in scene looks, PictureColor & ScreenOptics.
+        insp->setFrameSubTab(QStringLiteral("effects"));
+        QCOMPARE(insp->frameSubTab(), QStringLiteral("effects"));
+        QCOMPARE(insp->builtInSceneLooksList().size(), 6);
+
+        insp->applyBuiltInSceneLook(QStringLiteral("cinema"));
+        QCOMPARE(insp->canvasMap().value(QStringLiteral("pictureLook")).toString(),
+                 QStringLiteral("monochrome"));
+        QCOMPARE(editor.editorStore()->project().canvas.aspectRatio, CanvasAspectRatio::cinema);
+
+        insp->setPictureColorLook(QStringLiteral("vivid"));
+        insp->setPictureColorNumber(QStringLiteral("saturation"), 1.3, false, QStringLiteral("饱和度"));
+        QCOMPARE(insp->canvasMap().value(QStringLiteral("pictureLook")).toString(),
+                 QStringLiteral("vivid"));
+        QVERIFY(std::abs(insp->canvasMap().value(QStringLiteral("pictureSaturation")).toDouble() - 1.3) < 1e-4);
+        insp->resetPictureColor();
+        QCOMPARE(insp->canvasMap().value(QStringLiteral("pictureColorIsNeutral")).toBool(), true);
+
+        insp->setScreenLensScope(QStringLiteral("whole"));
+        insp->setScreenLensTexture(QStringLiteral("crt"));
+        insp->setScreenLensNumber(QStringLiteral("vignette"), 0.45, false, QStringLiteral("暗角"));
+        QCOMPARE(insp->canvasMap().value(QStringLiteral("lensScope")).toString(), QStringLiteral("whole"));
+        QCOMPARE(insp->canvasMap().value(QStringLiteral("lensTexture")).toString(), QStringLiteral("crt"));
+
+        // 2. Timeline ScreenEffectClip add & remove entry.
+        QCOMPARE(tl->screenEffectCount(), 0);
+        const QString clipId = tl->addScreenEffectClipAtPlayhead();
+        QVERIFY(!clipId.isEmpty());
+        QCOMPARE(tl->screenEffectCount(), 1);
+        bool foundInOverlay = false;
+        for (const QVariant &item : tl->overlayClips()) {
+            if (item.toMap().value(QStringLiteral("id")).toString() == clipId &&
+                item.toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("screenEffect")) {
+                foundInOverlay = true;
+                break;
+            }
+        }
+        QVERIFY(foundInOverlay);
+        tl->removeScreenEffectClipById(clipId);
+        QCOMPARE(tl->screenEffectCount(), 0);
+
+        // 3. Cursor visibility, press-on-click, timeOffset & save as default preference.
+        insp->setCursorAsset(QStringLiteral("system.pointer"));
+        insp->setCursorVisible(false);
+        QCOMPARE(insp->cursorMap().value(QStringLiteral("isVisible")).toBool(), false);
+        QCOMPARE(editor.editorStore()->project().cursorStyle.assetId, QStringLiteral("system.pointer"));
+        insp->setCursorVisible(true);
+        insp->setCursorPressesOnClick(false);
+        insp->setCursorNumber(QStringLiteral("timeOffset"), 0.25, false, QStringLiteral("时间偏移"));
+        QCOMPARE(insp->cursorMap().value(QStringLiteral("pressesOnClick")).toBool(), false);
+        QVERIFY(std::abs(insp->cursorMap().value(QStringLiteral("timeOffset")).toDouble() - 0.25) < 1e-4);
+        insp->saveCursorStyleAsDefault();
+        QCOMPARE(prefs.defaultRecordingCursorStyle().pressesOnClick, false);
+        QVERIFY(std::abs(prefs.defaultRecordingCursorStyle().timeOffset - 0.25) < 1e-4);
+
+        // 4. Export missing external/overlay media explicit error contract.
+        QVERIFY(!exportAssetRoleDisplayName(ExportAssetRole::videoOverlay).isEmpty());
+        QVERIFY(!exportAssetRoleDisplayName(ExportAssetRole::externalAudio).isEmpty());
+        const ExportError missingOverlayErr(ExportError::Kind::missingAssetFile,
+                                            ExportAssetRole::videoOverlay, ExportMediaKind::video,
+                                            QStringLiteral("missing_pip.mp4"));
+        QVERIFY(missingOverlayErr.message().contains(QStringLiteral("missing_pip.mp4")));
+        const ExportError missingAudioErr(ExportError::Kind::missingAssetFile,
+                                          ExportAssetRole::externalAudio, ExportMediaKind::audio,
+                                          QStringLiteral("missing_bgm.mp3"));
+        QVERIFY(missingAudioErr.message().contains(QStringLiteral("missing_bgm.mp3")));
+    }
+
+    void phase7InteractionSoundAuditionAndBuiltInScoreContracts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("Phase7Pkg"), false);
+        QSettings settings(dir.filePath(QStringLiteral("p7.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *insp = editor.inspector();
+        auto *lib = editor.library();
+        QVERIFY(insp && lib);
+
+        // 1. Hover audition does NOT mutate the selected interaction sound; click commit does.
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typingEnabled, false);
+        insp->startInteractionSoundAudition(QStringLiteral("typing.felt"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typingEnabled, false);
+        insp->stopInteractionSoundAudition();
+
+        insp->setInteractionSoundVoice(QStringLiteral("typing"), QStringLiteral("felt"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typingEnabled, true);
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.typing,
+                 InteractionSoundMix::Typing::felt);
+        insp->setInteractionSoundVoice(QStringLiteral("click"), QStringLiteral("crisp"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.clickEnabled, true);
+        insp->setInteractionSoundVoice(QStringLiteral("motion"), QStringLiteral("bass"));
+        QCOMPARE(editor.editorStore()->project().audio.interactionSound.motionEnabled, true);
+
+        // 2. Built-in Mono soundtrack cue adds to audio track AND copies portable file inside package.
+        const auto cues = InteractionSoundBank::builtInSoundtrackCues();
+        QCOMPARE(cues.size(), 4);
+        const QString addedClipId = lib->addBuiltInSoundtrackToTimeline(cues.first().id);
+        QVERIFY(!addedClipId.isEmpty());
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+        const QString relPath = editor.editorStore()->project().timeline.audioClips.first().sourcePath;
+        QVERIFY(!relPath.isEmpty());
+        QVERIFY(QFileInfo::exists(QDir(pkg).filePath(relPath)));
     }
 };
 

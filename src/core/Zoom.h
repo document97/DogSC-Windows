@@ -39,6 +39,8 @@ struct ZoomClip {
     ZoomBezierCurve customCurve{.65, 0, .35, 1};
     double enterDuration = .7, exitDuration = .7, enterProgressOffset = 0, exitProgressOffset = 0;
     std::optional<FocusEffect> focusEffect;
+    std::optional<RecordingLens> lens;
+    uint32_t lensComponents = 0;
     std::optional<double> preferredEnterDuration, preferredExitDuration;
     double duration() const {
         return std::max(endTime - startTime, 0.0);

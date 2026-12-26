@@ -140,6 +140,11 @@ ZoomClip ZoomClip::decode(const QJsonObject &o) {
     clip.exitProgressOffset = number(o, "exitProgressOffset", 0);
     if (present(o, "focusEffect"))
         clip.focusEffect = FocusEffect::decode(object(o, "focusEffect"));
+    if (present(o, "lens") && o.value("lens").isObject()) {
+        clip.lens = RecordingLens::decode(o.value("lens").toObject());
+        clip.lensComponents = static_cast<uint32_t>(std::clamp<qint64>(
+            integer(o, "lensComponents", LensComponents::appearance), 0, LensComponents::all));
+    }
     clip.preferredEnterDuration = optionalNumber(o, "preferredEnterDuration");
     clip.preferredExitDuration = optionalNumber(o, "preferredExitDuration");
     clip.normalize();
@@ -165,6 +170,11 @@ QJsonObject ZoomClip::encode() const {
         result["paceMode"] = QStringLiteral("缓缓推进");
     if (focusEffect)
         result["focusEffect"] = focusEffect->encode();
+    if (lens && lensComponents != LensComponents::none) {
+        result["lens"] = lens->encode();
+        if (lensComponents != LensComponents::appearance)
+            result["lensComponents"] = qint64(lensComponents);
+    }
     json::encodeOptional(result, "preferredEnterDuration", preferredEnterDuration);
     json::encodeOptional(result, "preferredExitDuration", preferredExitDuration);
     return result;

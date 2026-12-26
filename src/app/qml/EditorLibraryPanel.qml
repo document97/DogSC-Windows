@@ -228,11 +228,100 @@ Rectangle {
                     }
                 }
 
+                // Built-in Mono Soundtracks section (shown in Media tab).
+                Column {
+                    visible: root.activeTab === "media" && (lib.builtInSoundtracks || []).length > 0
+                    width: cardsCol.width
+                    spacing: 6
+
+                    Text {
+                        text: qsTr("内置配乐 · Mono")
+                        font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.DemiBold
+                        color: theme.secondaryText
+                        topPadding: 2
+                    }
+
+                    Repeater {
+                        model: root.activeTab === "media" ? (lib.builtInSoundtracks || []) : []
+                        delegate: Rectangle {
+                            id: cueCard
+                            required property var modelData
+                            readonly property bool isPlaying: lib.auditioningSoundtrackId === modelData.id
+                            width: cardsCol.width
+                            height: 40
+                            radius: 8
+                            color: isPlaying ? Qt.alpha(theme.platinumAccent, 0.12) : theme.cardFill
+                            border.width: 1
+                            border.color: isPlaying ? Qt.alpha(theme.platinumAccent, 0.45) : Qt.alpha(theme.chrome, 0.08)
+
+                            Row {
+                                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                                spacing: 6
+                                Rectangle {
+                                    width: 24; height: 24; radius: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: cueCard.isPlaying ? Qt.alpha(theme.platinumAccent, 0.28) : Qt.alpha(theme.chrome, cuePlayMa.containsMouse ? 0.14 : 0.07)
+                                    AppLineIcon {
+                                        anchors.centerIn: parent; width: 11; height: 11
+                                        kind: cueCard.isPlaying ? "pause" : "play"
+                                        color: cueCard.isPlaying ? theme.platinumAccent : theme.primaryText
+                                    }
+                                    MouseArea {
+                                        id: cuePlayMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        enabled: !!cueCard.modelData.available
+                                        onClicked: lib.auditionBuiltInSoundtrack(cueCard.modelData.id)
+                                    }
+                                }
+                                Column {
+                                    width: Math.max(parent.width - 104, 40)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: cueCard.modelData.title || ""
+                                        font.family: theme.fontFamily; font.pointSize: 8.25; font.weight: Font.Medium
+                                        color: theme.primaryText
+                                    }
+                                    Text {
+                                        text: cueCard.modelData.kindLabel || ""
+                                        font.family: theme.fontFamily; font.pointSize: 7
+                                        color: theme.tertiaryText
+                                    }
+                                }
+                                Rectangle {
+                                    width: 64; height: 24; radius: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: Qt.alpha("#10B981", cueAddMa.containsMouse ? 0.26 : 0.15)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTr("+ 音频轨")
+                                        font.family: theme.fontFamily; font.pointSize: 7.5; font.weight: Font.Medium
+                                        color: "#10B981"
+                                    }
+                                    MouseArea {
+                                        id: cueAddMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        enabled: !!cueCard.modelData.available
+                                        onClicked: lib.addBuiltInSoundtrackToTimeline(cueCard.modelData.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: lib.mediaAssetCount > 0
+                        text: qsTr("外部媒体")
+                        font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.DemiBold
+                        color: theme.secondaryText
+                        topPadding: 4
+                    }
+                }
+
                 // External Media Assets list.
                 Text {
                     visible: root.activeTab === "media" && lib.mediaAssetCount === 0
                     width: cardsCol.width
-                    topPadding: 24
+                    topPadding: 14
                     horizontalAlignment: Text.AlignHCenter
                     text: qsTr("尚未导入外部媒体\n点击下方按钮导入视频、音频或图片")
                     font.family: theme.fontFamily; font.pointSize: 8.5

@@ -1422,6 +1422,74 @@ class RecorderControlTests : public QObject {
             QCOMPARE(restored.windowCaptureCompactHevc(), true);
         }
     }
+
+    void phase6NewRecordingCursorDefaultsAndInheritanceContracts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings store(dir.filePath(QStringLiteral("p6_cursor.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+
+        // 1. Fresh preferences default new recordings to 1.3x cursor size, while legacy JSON stays 1.25x.
+        const CursorStyle freshDefault = prefs.defaultRecordingCursorStyle();
+        QCOMPARE(freshDefault.size, CursorStyle::recordingDefaultSize);
+        QCOMPARE(freshDefault.isVisible, true);
+        QCOMPARE(freshDefault.pressesOnClick, true);
+
+        const CursorStyle legacyDecoded = CursorStyle::decode(QJsonObject{});
+        QCOMPARE(legacyDecoded.size, CursorStyle::legacyDefaultSize);
+
+        RecorderProject freshProject;
+        QCOMPARE(freshProject.cursorStyle.size, CursorStyle::legacyDefaultSize);
+        prefs.applyNewRecordingCursorDefaults(freshProject);
+        QCOMPARE(freshProject.cursorStyle.size, CursorStyle::recordingDefaultSize);
+
+        // 2. Remembered cursor style is inherited by subsequent new recordings and cleared cleanly.
+        CursorStyle remembered;
+        remembered.assetId = QStringLiteral("system.pointer");
+        remembered.size = 1.65;
+        remembered.pressesOnClick = false;
+        remembered.timeOffset = -0.15;
+        remembered.clickEffectStyle = CursorClickEffectStyle::ripple;
+        prefs.rememberRecordingCursorStyle(remembered);
+
+        RecorderProject nextProject;
+        prefs.applyNewRecordingCursorDefaults(nextProject);
+        QCOMPARE(nextProject.cursorStyle.assetId, QStringLiteral("system.pointer"));
+        QVERIFY(std::abs(nextProject.cursorStyle.size - 1.65) < 1e-4);
+        QCOMPARE(nextProject.cursorStyle.pressesOnClick, false);
+        QVERIFY(std::abs(nextProject.cursorStyle.timeOffset - (-0.15)) < 1e-4);
+        QCOMPARE(nextProject.cursorStyle.clickEffectStyle, CursorClickEffectStyle::ripple);
+
+        prefs.clearRememberedRecordingCursorStyle();
+        RecorderProject resetProject;
+        prefs.applyNewRecordingCursorDefaults(resetProject);
+        QCOMPARE(resetProject.cursorStyle.size, CursorStyle::recordingDefaultSize);
+        QCOMPARE(resetProject.cursorStyle.pressesOnClick, true);
+    }
+
+    void phase7KeyboardHintsPreferenceDefaultOffAndPersistenceContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString iniPath = dir.filePath(QStringLiteral("p7-kb.ini"));
+        {
+            QSettings store(iniPath, QSettings::IniFormat);
+            AppPreferences prefs(&store);
+            QCOMPARE(prefs.recordsKeyboardHints(), false);
+            prefs.setRecordsKeyboardHints(true);
+            QCOMPARE(prefs.recordsKeyboardHints(), true);
+        }
+        {
+            QSettings store(iniPath, QSettings::IniFormat);
+            AppPreferences prefs(&store);
+            QCOMPARE(prefs.recordsKeyboardHints(), true);
+        }
+        CaptureConfiguration cfg;
+        QCOMPARE(cfg.recordsKeyboardHints, false);
+        QVERIFY(!cfg.encode().contains(QStringLiteral("recordsKeyboardHints")));
+        cfg.recordsKeyboardHints = true;
+        const auto decoded = CaptureConfiguration::decode(cfg.encode());
+        QCOMPARE(decoded.recordsKeyboardHints, true);
+    }
 };
 
 QTEST_MAIN(RecorderControlTests)

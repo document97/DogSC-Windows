@@ -22,7 +22,8 @@ float linear(double srgb) {
     return float(srgb <= .04045 ? srgb / 12.92 : std::pow((srgb + .055) / 1.055, 2.4));
 }
 enum Mode { layerMode = 0, readbackMode = 2, blurX = 3, blurY = 4, repeatMode = 5,
-            presentMode = 7, nv12YMode = 8, nv12UVMode = 9, beautyMode = 10 };
+            presentMode = 7, nv12YMode = 8, nv12UVMode = 9, beautyMode = 10,
+            screenOpticsMode = 11, screenShutterMode = 12 };
 struct alignas(16) Parameters {
     float canvas[4]{}, targetExtent[4]{}, rect[4]{}, source[4]{}, color[4]{}, row0[4]{}, row1[4]{},
         row2[4]{}, maskRect[4]{}, options[4]{}, maskA[4]{}, maskAInfo[4]{}, maskB[4]{},
@@ -87,9 +88,157 @@ float faceEllipseMask(float2 uv,float4 fr,float op) {
     float wNeck=(1.0-smoothstep(0.60,1.12,length(nd)))*0.88;
     return max(wFace,wNeck)*saturate(op);
 }
+float hash12(float2 p) {
+    float3 p3=frac(float3(p.xyx)*0.1031);
+    p3+=dot(p3,p3.yzx+33.33);
+    return frac((p3.x+p3.y)*p3.z);
+}
+float3 sampleSRGB(Texture2D<float4> tex,float2 uv,out float outAlpha) {
+    float4 s=tex.SampleLevel(filtering,saturate(uv),0);
+    outAlpha=s.a;
+    return s.a<=1e-7?float3(0,0,0):encode(s.rgb/s.a);
+}
 float4 ps(Vertex v):SV_Target {
     float2 p=v.position.xy;
     float mode=options.w;
+    if(mode==12) {
+        float2 uv=p/canvas.xy;
+        float2 uvn=uv*2.0-1.0;
+        float2 flow=grad0.xy+uvn.x*grad0.zw+uvn.y*grad1.xy
+            +(uvn.x*uvn.x)*grad1.zw+(uvn.y*uvn.y)*gradColor0.xy+(uvn.x*uvn.y)*gradColor0.zw;
+        float cap=clamp(canvas.y/160.0,2.0,14.0);
+        float2 d=flow*(0.25*cap/sqrt(cap*cap+dot(flow,flow)))/max(canvas.xy,float2(1,1));
+        float4 acc=picture.SampleLevel(filtering,uv,0)*1.5;
+        [unroll] for(int i=1;i<=4;++i) {
+            float w=1.5-0.2*float(i);
+            float2 off=d*float(i);
+            acc+=picture.SampleLevel(filtering,saturate(uv+off),0)*w;
+            acc+=picture.SampleLevel(filtering,saturate(uv-off),0)*w;
+        }
+        return acc/9.5;
+    }
+    if(mode==11) {
+        float2 uv=p/canvas.xy;
+        float unit=min(canvas.x,canvas.y);
+        float aspect=canvas.x/max(canvas.y,1.0);
+        float depthAmt=options.x;
+        float vigAmt=options.y;
+        int texKind=(int)round(options.z);
+        float diagFocus=flags.x;
+        float focusDir=flags.y;
+        float focusAngle=flags.z;
+        float texAmt=flags.w;
+        float2 focusPt=grad0.xy;
+        float scanAmt=grad0.z;
+        float mag=max(grad0.w,1.0);
+        float tSec=grad1.x;
+        float colorOn=grad1.y;
+        int colorLook=(int)round(grad1.z);
+        float colorSat=grad1.w;
+        float colorBright=gradColor0.x;
+        float colorContrast=gradColor0.y;
+        float colorWarmth=gradColor0.z;
+        float2 sampleUV=uv;
+        float alpha=1.0;
+        float3 rgb=float3(0,0,0);
+        if(texKind==1 && texAmt>0.001) {
+            float2 centered=uv*2.0-1.0;
+            float r2=dot(centered,centered);
+            float curv=0.0575*texAmt;
+            sampleUV=0.5+centered*(1.0+curv*r2)*0.5;
+            if(any(sampleUV<0.0)||any(sampleUV>1.0)) return float4(0,0,0,1);
+            rgb=sampleSRGB(picture,sampleUV,alpha);
+            float pitch=max(3.2,unit/284.0)*mag;
+            float scan=0.5+0.5*cos(p.y*6.2831853/pitch);
+            float sweep=smoothstep(0.0,0.08,frac(uv.y-tSec*0.18))*(1.0-smoothstep(0.08,0.22,frac(uv.y-tSec*0.18)));
+            float shade=1.0-scanAmt*texAmt*0.36*(1.0-scan)+sweep*0.05*texAmt;
+            rgb=rgb*shade*lerp(float3(1,1,1),float3(0.95,1.03,0.96),texAmt*0.45);
+        } else if(texKind==2 && texAmt>0.001) {
+            float tick=floor(tSec*18.0);
+            float wave=sin(uv.y*28.0+tSec*7.0)*0.0018*texAmt;
+            float drift=(hash12(float2(floor(uv.y*120.0),tick))-0.5)*0.0045*texAmt;
+            sampleUV=float2(uv.x+wave+drift,uv.y);
+            rgb=sampleSRGB(picture,sampleUV,alpha);
+            float ca;
+            float3 cLag=sampleSRGB(picture,sampleUV+float2(0.0045*texAmt,0.0),ca);
+            float luma=dot(rgb,float3(0.299,0.587,0.114));
+            float lumaLag=dot(cLag,float3(0.299,0.587,0.114));
+            float3 chroma=cLag-lumaLag;
+            rgb=lerp(rgb,luma+chroma*0.78,texAmt*0.85);
+            float snow=(hash12(floor(p*0.5)+tick*13.7)-0.5)*0.11*texAmt;
+            rgb=lerp(rgb,float3(luma,luma,luma),0.12*texAmt)*float3(0.97,0.99,1.03)+snow;
+        } else if(texKind==3 && texAmt>0.001) {
+            float2 delta=uv-focusPt;
+            float2 scaled=float2(delta.x*aspect,delta.y);
+            float rad=length(scaled)/0.72;
+            float bulge=max(0.0,1.0-rad*rad);
+            sampleUV=uv-delta*(0.58*texAmt*bulge*bulge);
+            rgb=sampleSRGB(picture,sampleUV,alpha);
+        } else if(texKind==4 && texAmt>0.001) {
+            rgb=sampleSRGB(picture,uv,alpha);
+            float luma=dot(rgb,float3(0.299,0.587,0.114));
+            float3 stock=lerp(float3(luma,luma,luma),rgb,0.84)*float3(1.02,0.96,0.84)+float3(0.018,0.022,0.029)*(1.0-luma);
+            float tick=floor(tSec*24.0);
+            float cell=max(unit/810.0,1.0);
+            float grain=(hash12(floor(p/cell)+tick*19.3)-0.5)*0.10*texAmt*(0.55+0.45*(1.0-abs(luma-0.5)*2.0));
+            rgb=lerp(rgb,stock,texAmt)+grain;
+        } else if(texKind==5 && texAmt>0.001) {
+            rgb=sampleSRGB(picture,uv,alpha);
+            float2 dF=float2((uv.x-focusPt.x)*aspect,uv.y-focusPt.y);
+            float edge=smoothstep(0.13,0.53,length(dF));
+            float pitch=max(6.0,unit/155.0)*mag;
+            float2 cell=frac(p/pitch);
+            float sub=cell.x*3.0;
+            float3 emit=float3(smoothstep(0.0,0.2,1.0-abs(sub-0.5)),smoothstep(0.0,0.2,1.0-abs(sub-1.5)),smoothstep(0.0,0.2,1.0-abs(sub-2.5)));
+            float rowGap=0.72+0.28*smoothstep(0.0,0.18,cell.y)*(1.0-smoothstep(0.82,1.0,cell.y));
+            rgb=lerp(rgb,rgb*(0.58+0.78*emit)*rowGap,edge*texAmt*0.75);
+        } else if(texKind==6 && texAmt>0.001) {
+            float2 dF=float2((uv.x-focusPt.x)*aspect,uv.y-focusPt.y);
+            float2 centered=uv*2.0-1.0;
+            float edge=smoothstep(0.55,1.32,length(centered))*smoothstep(0.17,0.44,length(dF));
+            float2 dir=normalize(uv-focusPt+float2(1e-5,1e-5));
+            float shift=0.014*texAmt*edge;
+            float ar,ab;
+            float3 rS=sampleSRGB(picture,uv+dir*shift,ar);
+            float3 gS=sampleSRGB(picture,uv,alpha);
+            float3 bS=sampleSRGB(picture,uv-dir*shift,ab);
+            rgb=float3(rS.r,gS.g,bS.b);
+        } else {
+            rgb=sampleSRGB(picture,uv,alpha);
+        }
+        if(alpha<=1e-7) return 0;
+        if(depthAmt>0.001) {
+            float ba;
+            float3 blurRGB=sampleSRGB(mixBase,sampleUV,ba);
+            float2 dF=float2((uv.x-focusPt.x)*aspect,uv.y-focusPt.y);
+            float dofMask=0.0;
+            if(diagFocus>0.5) {
+                float2 nrm=float2(-sin(focusAngle),cos(focusAngle));
+                float sd=dot(dF,nrm)-focusDir*0.25;
+                dofMask=smoothstep(0.14,0.52,abs(sd))*depthAmt;
+            } else {
+                dofMask=smoothstep(0.18,0.62,length(dF))*depthAmt;
+            }
+            rgb=lerp(rgb,blurRGB,saturate(dofMask));
+        }
+        if(colorOn>0.5) {
+            float effSat=colorSat;
+            float effCon=colorContrast;
+            if(colorLook==1) { effSat=colorSat*1.25; effCon=colorContrast*1.08; }
+            else if(colorLook==2) { effSat=0.0; effCon=colorContrast*1.18; }
+            rgb=rgb+colorBright;
+            rgb=rgb*float3(1.0+colorWarmth*0.12,1.0+colorWarmth*0.02,1.0-colorWarmth*0.12);
+            rgb=(rgb-0.5)*effCon+0.5;
+            float luma=dot(rgb,float3(0.2126,0.7152,0.0722));
+            rgb=lerp(float3(luma,luma,luma),rgb,effSat);
+        }
+        if(vigAmt>0.001) {
+            float2 vc=(uv-0.5)*float2(1.0,canvas.y/max(canvas.x,1.0))*2.0;
+            float vMask=smoothstep(0.45,1.35,length(vc));
+            rgb*=(1.0-vMask*vigAmt*0.78);
+        }
+        return float4(decodeSRGB(saturate(rgb))*alpha,alpha);
+    }
     if(mode==10) {
         float2 uv=p/canvas.xy;
         float4 srcVal=picture.SampleLevel(filtering,uv,0);
@@ -890,6 +1039,70 @@ GpuImage D3D11ImagePipeline::applyCameraBeauty(const GpuImage &source,
     }
     d->draw(target, p, source.view.Get(), nullptr, false, false,
             {nullptr, nullptr, nullptr, nullptr, blurTex.view.Get()});
+    return target;
+}
+GpuImage D3D11ImagePipeline::applyScreenOptics(const GpuImage &source, const ScreenLook &look,
+                                               const PictureColor &rawColor, CompositionPoint focus,
+                                               double magnification, double time) {
+    const auto color = rawColor.clamped();
+    const bool hasOptics = look.isActive();
+    const bool hasColor = !color.isNeutral();
+    if ((!hasOptics && !hasColor) || !source.isValid() || !source.premultiplied ||
+        source.size.width() < 2 || source.size.height() < 2)
+        return source;
+    GpuImage blurTex = source;
+    if (look.hasDepth()) {
+        const double minEdge = double(std::min(source.size.width(), source.size.height()));
+        const double sigma = std::clamp(look.depth * 18.0 * minEdge / 1080.0, 1.0, 28.0);
+        blurTex = blur(source, sigma, true);
+    }
+    auto target = d->pooled(source.size, source.extent);
+    auto p = params(target);
+    p.options[0] = float(std::clamp(look.depth, 0.0, 1.0));
+    p.options[1] = float(std::clamp(look.vignette, 0.0, 1.0));
+    p.options[2] = look.hasTexture() ? float(int(*look.texture) + 1) : 0.0f;
+    p.options[3] = float(screenOpticsMode);
+    p.flags[0] = look.usesDiagonalFocus ? 1.0f : 0.0f;
+    p.flags[1] = float(std::clamp(look.focusDirection, -1.0, 1.0));
+    p.flags[2] = float(std::clamp(look.focusAngle, -45.0, 45.0) * 3.14159265358979323846 / 180.0);
+    p.flags[3] = float(std::clamp(look.textureStrength, 0.0, 1.0));
+    p.grad0[0] = float(std::clamp(focus.x, 0.0, 1.0));
+    p.grad0[1] = float(std::clamp(focus.y, 0.0, 1.0));
+    p.grad0[2] = float(std::clamp(look.scanlineStrength, 0.0, 1.0));
+    p.grad0[3] = float(std::max(magnification, 1.0));
+    p.grad1[0] = float(std::isfinite(time) ? time : 0.0);
+    p.grad1[1] = hasColor ? 1.0f : 0.0f;
+    p.grad1[2] = float(int(color.look));
+    p.grad1[3] = float(color.saturation);
+    p.gradColor0[0] = float(color.brightness);
+    p.gradColor0[1] = float(color.contrast);
+    p.gradColor0[2] = float(color.warmth);
+    d->draw(target, p, source.view.Get(), nullptr, false, false,
+            {nullptr, nullptr, nullptr, nullptr, blurTex.view.Get()});
+    return target;
+}
+GpuImage D3D11ImagePipeline::applyScreenExposure(const GpuImage &source,
+                                                 const ScreenExposure &exposure) {
+    if (!exposure.isActive() || !source.isValid() || !source.premultiplied ||
+        source.size.width() < 2 || source.size.height() < 2)
+        return source;
+    auto target = d->pooled(source.size, source.extent);
+    auto p = params(target);
+    p.options[0] = float(std::clamp(exposure.strength, 0.0, 1.0));
+    p.options[3] = float(screenShutterMode);
+    p.grad0[0] = float(exposure.constant.x);
+    p.grad0[1] = float(exposure.constant.y);
+    p.grad0[2] = float(exposure.linearX.x);
+    p.grad0[3] = float(exposure.linearX.y);
+    p.grad1[0] = float(exposure.linearY.x);
+    p.grad1[1] = float(exposure.linearY.y);
+    p.grad1[2] = float(exposure.quadXX.x);
+    p.grad1[3] = float(exposure.quadXX.y);
+    p.gradColor0[0] = float(exposure.quadYY.x);
+    p.gradColor0[1] = float(exposure.quadYY.y);
+    p.gradColor0[2] = float(exposure.quadXY.x);
+    p.gradColor0[3] = float(exposure.quadXY.y);
+    d->draw(target, p, source.view.Get(), nullptr, false);
     return target;
 }
 GpuImage D3D11ImagePipeline::blur(const GpuImage &source, double sigma, bool clampEdges) {

@@ -58,6 +58,38 @@ void PointerRecordingBuffer::receive(double timestamp, QPointF point, QString ki
         return;
     append({time, *location, std::move(kind), m_asset, std::move(modifiers)});
 }
+void PointerRecordingBuffer::receiveKeyboardShortcut(double timestamp, const QString &shortcut) {
+    const QString label = shortcut.trimmed();
+    if (label.isEmpty())
+        return;
+    QMutexLocker lock(&m_mutex);
+    if (!m_started || m_paused)
+        return;
+    const double time = timestamp - *m_started - m_pausedDuration;
+    if (!std::isfinite(time) || time < 0)
+        return;
+    const QPointF loc = m_records.isEmpty() ? QPointF(0.5, 0.5) : m_records.back().location;
+    PointerEvent ev;
+    ev.time = time;
+    ev.location = loc;
+    ev.kind = QStringLiteral("key_shortcut");
+    ev.keyboardShortcut = label;
+    append(std::move(ev));
+}
+void PointerRecordingBuffer::receiveKeyboardTyping(double timestamp) {
+    QMutexLocker lock(&m_mutex);
+    if (!m_started || m_paused)
+        return;
+    const double time = timestamp - *m_started - m_pausedDuration;
+    if (!std::isfinite(time) || time < 0)
+        return;
+    const QPointF loc = m_records.isEmpty() ? QPointF(0.5, 0.5) : m_records.back().location;
+    PointerEvent ev;
+    ev.time = time;
+    ev.location = loc;
+    ev.kind = QStringLiteral("key_typing");
+    append(std::move(ev));
+}
 void PointerRecordingBuffer::shapeChanged(double timestamp, QPointF point, QString asset) {
     QMutexLocker lock(&m_mutex);
     if (!m_started || m_paused || asset == m_asset)

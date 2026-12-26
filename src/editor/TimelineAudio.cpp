@@ -265,6 +265,13 @@ void TimelineAudioMixRenderer::setSpeechRanges(QVector<std::pair<double, double>
     m_speechRanges = SpeechActivityDetector::mergeRanges(std::move(ranges), 0.10);
 }
 
+void TimelineAudioMixRenderer::setInteractionSound(const InteractionSoundMix &mix,
+                                                   QVector<InteractionSoundEvent> events) {
+    std::lock_guard lock(m_mixMutex);
+    m_interactionSoundMix = mix.clamped();
+    m_interactionSoundEvents = std::move(events);
+}
+
 QVector<std::pair<double, double>> TimelineAudioMixRenderer::mapSourceRangesToTrack(
     const QVector<std::pair<double, double>> &sourceRanges,
     const TimelineCompositionTrack &track) {
@@ -291,7 +298,8 @@ QVector<std::pair<double, double>> TimelineAudioMixRenderer::mapSourceRangesToTr
 
 bool TimelineAudioMixRenderer::hasTracks() const {
     std::lock_guard lock(m_mixMutex);
-    return m_system || m_microphone || !m_clips.empty();
+    return m_system || m_microphone || !m_clips.empty() ||
+           (m_interactionSoundMix.isActive() && !m_interactionSoundEvents.isEmpty());
 }
 
 void TimelineAudioMixRenderer::setMix(std::optional<TimelineAudioMix> mix) {
@@ -453,6 +461,19 @@ void TimelineAudioMixRenderer::render(float *out, int frames) {
                     out[dst + ch] += buf[src + ch] * g;
             }
         }
+    }
+
+    InteractionSoundMix soundMix;
+    QVector<InteractionSoundEvent> soundEvents;
+    {
+        std::lock_guard lock(m_mixMutex);
+        soundMix = m_interactionSoundMix;
+        soundEvents = m_interactionSoundEvents;
+    }
+    if (soundMix.isActive() && !soundEvents.isEmpty()) {
+        InteractionSoundBank::mixIntoBuffer(out, frames, m_rate, m_channels,
+                                            double(m_cursor) / double(m_rate), soundMix,
+                                            soundEvents);
     }
 
     for (size_t i = 0; i < samples; ++i)
