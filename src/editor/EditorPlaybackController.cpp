@@ -623,7 +623,10 @@ void EditorPlaybackController::startPlaybackFromCurrentPosition() {
         m_pausedCameraImage.reset();
         emit framesChanged();
         resetPlaybackAnchor(target);
-        m_primaryPlayer->play();
+        if (std::abs(m_playbackRate - 1.0f) < 1e-4f)
+            m_primaryPlayer->play();
+        else
+            m_primaryPlayer->playImmediately(m_playbackRate);
         synchronizeCamera(target, true);
         notifyTimeline();
         return;
@@ -661,11 +664,32 @@ void EditorPlaybackController::startPlaybackFromCurrentPosition() {
         // SYNC-002: both transports start on one future host-clock edge.
         const double hostTime = c.m_uptime() + 0.015;
         if (c.m_primaryPlayer)
-            c.m_primaryPlayer->play(target, hostTime, 1);
+            c.m_primaryPlayer->play(target, hostTime, c.m_playbackRate);
         if (c.m_cameraPlayer)
-            c.m_cameraPlayer->play(target, hostTime, 1);
+            c.m_cameraPlayer->play(target, hostTime, c.m_playbackRate);
         c.notifyTimeline();
     });
+}
+
+void EditorPlaybackController::setPlaybackRate(float rate) {
+    const float clamped = std::isfinite(rate) ? std::clamp(rate, 0.5f, 2.0f) : 1.0f;
+    if (std::abs(clamped - m_playbackRate) < 1e-4f)
+        return;
+    m_playbackRate = clamped;
+    if (m_isPlaying && m_primaryPlayer) {
+        const double current = EditorPlaybackClockPolicy::clampedTime(m_latestOutputTime, m_duration);
+        resetPlaybackAnchor(current);
+        m_primaryPlayer->playImmediately(m_playbackRate);
+        synchronizeCamera(current, true);
+    }
+    emit stateChanged();
+}
+
+void EditorPlaybackController::setLoopPlaybackEnabled(bool enabled) {
+    if (m_loopPlaybackEnabled == enabled)
+        return;
+    m_loopPlaybackEnabled = enabled;
+    emit stateChanged();
 }
 
 // The controller owns editing playback only; export has its own readers.
@@ -951,7 +975,11 @@ void EditorPlaybackController::installObservers() {
         [self] {
             QMetaObject::invokeMethod(
                 self, [self] {
-                    if (self)
+                    if (!self)
+                        return;
+                    if (self->m_loopPlaybackEnabled && self->m_isPreviewActive && self->canPlay())
+                        self->seek(0, true, true, false);
+                    else
                         self->seek(0, true);
                 },
                 Qt::QueuedConnection);

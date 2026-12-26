@@ -213,9 +213,11 @@ struct AudioClip {
     double fadeIn = 0;
     double fadeOut = 0;
     QString name;
+    QString role;
     int lane = 0;
     bool ducksUnderSpeech = false;
     std::optional<VideoAudioOrigin> videoOrigin;
+    bool isVoiceover() const { return role == QLatin1String("voiceover"); }
     static AudioClip decode(const QJsonObject &);
     QJsonObject encode() const;
 };
@@ -338,6 +340,24 @@ HexColor mixHexColor(HexColor a, HexColor b, double t);
 CanvasStyle blendCanvasStyle(const CanvasStyle &from, const CanvasStyle &to, double t);
 CameraStyle blendCameraStyle(const CameraStyle &from, const CameraStyle &to, double t);
 double smoothstepTransition(double elapsed, double duration);
+struct TimelineTrackLocks {
+    bool operator==(const TimelineTrackLocks &) const = default;
+    bool primary = false;
+    bool zoom = false;
+    bool screenMotion = false;
+    bool cameraMotion = false;
+    bool overlays = false;
+    bool audio = false;
+    bool subtitles = false;
+    bool isEmpty() const {
+        return !primary && !zoom && !screenMotion && !cameraMotion && !overlays && !audio &&
+               !subtitles;
+    }
+    bool isLocked(const QString &track) const;
+    void setLocked(const QString &track, bool locked);
+    static TimelineTrackLocks decode(const QJsonObject &);
+    QJsonObject encode() const;
+};
 struct ProjectTimeline {
     bool operator==(const ProjectTimeline &) const = default;
     SourceSequence sourceSequence;
@@ -355,6 +375,7 @@ struct ProjectTimeline {
     QVector<AnimationClip> animationClips;
     QVector<ScreenEffectClip> screenEffectClips;
     KeyboardHintEdits keyboardHintEdits;
+    TimelineTrackLocks trackLocks;
     QMap<QString, SegmentSceneStyle> segmentSceneStyles;
     QMap<QString, SegmentTransition> segmentTransitions;
     bool isPrimarySegmentAudioDetached(const QString &segmentId) const;

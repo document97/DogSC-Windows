@@ -2156,4 +2156,79 @@ void EditorCanvasInteractionController::adjustCameraFramingScale(double wheelDel
     }
 }
 
+bool EditorCanvasInteractionController::scaleSelectedTargetByWheel(double angleDeltaY,
+                                                                   bool ctrlHeld) {
+    if (!m_store || !ctrlHeld || !std::isfinite(angleDeltaY) || std::abs(angleDeltaY) < 1e-3)
+        return false;
+    const double steps = angleDeltaY / 120.0;
+    const double factor = std::pow(1.08, steps);
+    const auto sel = m_store->selection();
+    RecorderProject next = m_store->project();
+    QString actionName;
+    bool changed = false;
+
+    if (sel && sel->kind == EditorSelection::Kind::sticker) {
+        for (auto &s : next.timeline.stickerClips) {
+            if (s.id == sel->id) {
+                const double w = std::clamp(s.width * factor, 0.06, 1.40);
+                if (std::abs(w - s.width) > 1e-4) {
+                    s.width = w;
+                    changed = true;
+                    actionName = QStringLiteral("滚轮缩放贴图");
+                }
+                break;
+            }
+        }
+    } else if (sel && sel->kind == EditorSelection::Kind::videoClip) {
+        for (auto &v : next.timeline.videoClips) {
+            if (v.id == sel->id) {
+                const double w = std::clamp(v.width * factor, 0.08, 1.40);
+                if (std::abs(w - v.width) > 1e-4) {
+                    v.width = w;
+                    changed = true;
+                    actionName = QStringLiteral("滚轮缩放画中画");
+                }
+                break;
+            }
+        }
+    } else if (sel && sel->kind == EditorSelection::Kind::animation) {
+        for (auto &a : next.timeline.animationClips) {
+            if (a.id == sel->id) {
+                const double w = std::clamp(a.width * factor, 0.12, 1.20);
+                if (std::abs(w - a.width) > 1e-4) {
+                    a.width = w;
+                    changed = true;
+                    actionName = QStringLiteral("滚轮缩放动效");
+                }
+                break;
+            }
+        }
+    } else if (sel && sel->kind == EditorSelection::Kind::camera) {
+        const double sz = std::clamp(next.camera.size * factor, 0.05, 0.80);
+        if (std::abs(sz - next.camera.size) > 1e-4) {
+            next.camera.size = sz;
+            changed = true;
+            actionName = QStringLiteral("滚轮缩放摄像头");
+        }
+    } else {
+        const double sc = std::clamp(next.canvas.contentScale * factor, 0.20, 2.00);
+        if (std::abs(sc - next.canvas.contentScale) > 1e-4) {
+            next.canvas.contentScale = sc;
+            changed = true;
+            actionName = QStringLiteral("滚轮缩放画面");
+        }
+    }
+
+    if (!changed)
+        return false;
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, actionName);
+        return true;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
 } // namespace dogsc

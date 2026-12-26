@@ -11,6 +11,17 @@ Item {
     readonly property var insp: editor.inspector
     visible: !editor.isCropping && editor.open
 
+    // Ctrl + Wheel scales the currently selected overlay target (or screen canvas).
+    WheelHandler {
+        acceptedModifiers: Qt.ControlModifier
+        onWheel: event => {
+            if (!ov.cameraFramingMode) {
+                if (ov.scaleSelectedTargetByWheel(event.angleDelta.y, true))
+                    event.accepted = true
+            }
+        }
+    }
+
     // 1. Screen selection visual frame (lowest layer)
     Item {
         visible: !!ov.screenTarget.visible

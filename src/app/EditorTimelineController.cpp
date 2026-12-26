@@ -5,10 +5,13 @@
 #include "core/ScreenMotion.h"
 #include "core/SubtitleSrt.h"
 #include "platform/windows/MediaAnalyzer.h"
+#include "platform/windows/WindowsMicrophoneRecorder.h"
 #include "storage/ProjectMediaExchange.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFutureWatcher>
+#include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
@@ -490,12 +493,47 @@ void EditorTimelineMath::normalizeCameraMotionOrder(QVector<CameraMotionClip> &c
 
 // MARK: - EditorTimelineController
 
+namespace {
+class WindowsVoiceoverBackend final : public VoiceoverRecorderBackend {
+  public:
+    bool start(const QString &outputPath, QString *errorOut) override {
+        try {
+            m_recorder.start(outputPath);
+            return true;
+        } catch (const std::exception &e) {
+            if (errorOut)
+                *errorOut = QString::fromUtf8(e.what());
+            return false;
+        }
+    }
+    double currentPeakLevel() const override {
+        return std::clamp(m_recorder.normalizedInputLevel(), 0.0, 1.0);
+    }
+    void stop() override {
+        try {
+            m_recorder.stop();
+        } catch (...) {
+        }
+    }
+
+  private:
+    WindowsMicrophoneRecorder m_recorder;
+};
+} // namespace
+
 EditorTimelineController::EditorTimelineController(AppPreferences *preferences, QObject *parent)
     : QObject(parent), m_preferences(preferences) {
     m_waveformAnalyzer = [](const QString &path, qsizetype sampleCount,
                             const std::function<bool()> &cancelled) {
         return MediaAnalyzer::waveform(path, sampleCount, cancelled);
     };
+    m_voiceoverFactory = []() -> std::unique_ptr<VoiceoverRecorderBackend> {
+        return std::make_unique<WindowsVoiceoverBackend>();
+    };
+}
+
+EditorTimelineController::~EditorTimelineController() {
+    cancelVoiceoverRecording();
 }
 
 void EditorTimelineController::bind(std::shared_ptr<const EditorSessionContext> context,
@@ -518,6 +556,7 @@ void EditorTimelineController::bind(std::shared_ptr<const EditorSessionContext> 
 }
 
 void EditorTimelineController::unbind() {
+    cancelVoiceoverRecording();
     cancelActiveGesture();
     m_context.reset();
     m_store = nullptr;
@@ -894,22 +933,23 @@ QVariantList EditorTimelineController::primarySegments() const {
 QVariantList EditorTimelineController::cutSeams() const {
     QVariantList result;
     const auto map = currentTimelineMap();
-    if (!map)
+    if (!map || !m_store)
         return result;
+    const auto &tl = m_store->previewProject().timeline;
+    const double fullDur = fullSourceDuration();
     const auto &segs = map->segments();
     for (int i = 0; i + 1 < segs.size(); ++i) {
         const auto &prev = segs[i];
         const auto &next = segs[i + 1];
-        const double gap = next.sourceStart - prev.sourceEnd();
-        const bool canMerge = std::abs(gap) < 1e-4 &&
-                              std::abs(prev.playbackRate - next.playbackRate) < 1e-4;
-        const bool hasGap = gap > 0.01;
+        const auto seam = inspectPrimarySeam(tl, prev.id, next.id, fullDur);
         result.push_back(QVariantMap{
             {QStringLiteral("previousId"), prev.id},
             {QStringLiteral("nextId"), next.id},
             {QStringLiteral("outputTime"), prev.outputEnd()},
-            {QStringLiteral("canMerge"), canMerge},
-            {QStringLiteral("hasGap"), hasGap},
+            {QStringLiteral("sameSource"), seam.sameSource},
+            {QStringLiteral("canMerge"), seam.canJoin},
+            {QStringLiteral("hasGap"), seam.canRecoverGap},
+            {QStringLiteral("gapDuration"), seam.gapDuration},
         });
     }
     return result;
@@ -2447,7 +2487,7 @@ void EditorTimelineController::trimPrimaryEdge(const QString &segmentId, const Q
 }
 
 void EditorTimelineController::removePrimarySegmentById(const QString &segmentId) {
-    if (!m_store || fullSourceDuration() <= 0.0)
+    if (!m_store || fullSourceDuration() <= 0.0 || isTrackLocked(QStringLiteral("primary")))
         return;
     try {
         const auto next = removePrimarySegment(
@@ -2627,7 +2667,7 @@ void EditorTimelineController::createZoomRange(double startTime, double endTime)
 
 void EditorTimelineController::beginZoomDrag(const QString &id, const QString &mode) {
     cancelActiveGesture();
-    if (!m_store)
+    if (!m_store || isTrackLocked(QStringLiteral("zoom")))
         return;
     for (const auto &c : m_store->project().timeline.zoomClips) {
         if (c.id == id) {
@@ -3666,6 +3706,38 @@ void EditorTimelineController::seekRecordingMarker(const QString &id) {
     }
 }
 
+QString EditorTimelineController::addSourceAwareMarkerAtPlayhead(const QString &label) {
+    if (!m_store)
+        return {};
+    const auto map = currentTimelineMap();
+    if (!map)
+        return {};
+    const double playhead = m_playback ? std::clamp(m_playback->outputTime(), 0.0, map->duration()) : 0.0;
+    const auto seg = map->segmentAt(playhead);
+    if (!seg)
+        return {};
+    const double srcTime = std::max(seg->sourceStart + (playhead - seg->outputStart) * seg->playbackRate, 0.0);
+    RecorderProject next = m_store->project();
+    qint64 maxNum = 0;
+    for (const auto &m : next.recordingMarkers)
+        maxNum = std::max(maxNum, m.number);
+    RecordingMarker marker;
+    marker.sourceTime = srcTime;
+    marker.number = maxNum + 1;
+    marker.sourceId = seg->resolvedSourceId();
+    marker.label = label.trimmed();
+    next.recordingMarkers.push_back(marker);
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, QStringLiteral("添加时间线标记"));
+        emit timelineChanged();
+        return marker.id;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return {};
+    }
+}
+
 void EditorTimelineController::removeRecordingMarker(const QString &id) {
     if (!m_store)
         return;
@@ -3677,6 +3749,210 @@ void EditorTimelineController::removeRecordingMarker(const QString &id) {
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
     }
+}
+
+bool EditorTimelineController::canJoinSeam(const QString &leftId, const QString &rightId) const {
+    if (!m_store || fullSourceDuration() <= 0.0)
+        return false;
+    return inspectPrimarySeam(m_store->previewProject().timeline, leftId, rightId,
+                              fullSourceDuration())
+        .canJoin;
+}
+
+bool EditorTimelineController::canRecoverSeamGap(const QString &leftId,
+                                                 const QString &rightId) const {
+    if (!m_store || fullSourceDuration() <= 0.0)
+        return false;
+    return inspectPrimarySeam(m_store->previewProject().timeline, leftId, rightId,
+                              fullSourceDuration())
+        .canRecoverGap;
+}
+
+bool EditorTimelineController::joinSegmentsAtSeam(const QString &leftId, const QString &rightId) {
+    if (!canJoinSeam(leftId, rightId) || isTrackLocked(QStringLiteral("primary")))
+        return false;
+    mergeAdjacentSegments(leftId, rightId);
+    return true;
+}
+
+bool EditorTimelineController::recoverSeamGap(const QString &leftId, const QString &rightId) {
+    if (!canRecoverSeamGap(leftId, rightId) || isTrackLocked(QStringLiteral("primary")))
+        return false;
+    restoreCutGap(leftId, rightId);
+    return true;
+}
+
+QVariantMap EditorTimelineController::trackLocks() const {
+    const TimelineTrackLocks locks = m_store ? m_store->previewProject().timeline.trackLocks
+                                             : TimelineTrackLocks{};
+    return QVariantMap{
+        {QStringLiteral("primary"), locks.primary},
+        {QStringLiteral("zoom"), locks.zoom},
+        {QStringLiteral("screenMotion"), locks.screenMotion},
+        {QStringLiteral("cameraMotion"), locks.cameraMotion},
+        {QStringLiteral("overlays"), locks.overlays},
+        {QStringLiteral("audio"), locks.audio},
+        {QStringLiteral("subtitles"), locks.subtitles},
+    };
+}
+
+bool EditorTimelineController::isTrackLocked(const QString &trackName) const {
+    return m_store && m_store->previewProject().timeline.trackLocks.isLocked(trackName);
+}
+
+void EditorTimelineController::setTrackLocked(const QString &trackName, bool locked) {
+    if (!m_store)
+        return;
+    auto tl = m_store->project().timeline;
+    if (tl.trackLocks.isLocked(trackName) == locked)
+        return;
+    tl.trackLocks.setLocked(trackName, locked);
+    try {
+        m_store->replaceTimeline(tl, locked ? QStringLiteral("锁定轨道") : QStringLiteral("解锁轨道"));
+        emit timelineChanged();
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+}
+
+void EditorTimelineController::toggleTrackLock(const QString &trackName) {
+    setTrackLocked(trackName, !isTrackLocked(trackName));
+}
+
+bool EditorTimelineController::startVoiceoverRecording() {
+    if (!m_store || m_voiceoverRecording || isTrackLocked(QStringLiteral("audio")))
+        return false;
+    if (!m_voiceoverFactory)
+        return false;
+    const QString fileId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8).toLower();
+    const QString relPath = QStringLiteral("media/voiceover/voiceover-%1.m4a").arg(fileId);
+    QString absPath;
+    const QString pkgPath =
+        (m_context && m_context->resources.session) ? m_context->resources.session->packagePath : QString();
+    if (!pkgPath.isEmpty()) {
+        const QString voDir = QDir(pkgPath).filePath(QStringLiteral("media/voiceover"));
+        QDir().mkpath(voDir);
+        absPath = QDir(pkgPath).filePath(relPath);
+    } else {
+        absPath = QDir::temp().filePath(QStringLiteral("dogsc-voiceover-%1.m4a").arg(fileId));
+    }
+    auto recorder = m_voiceoverFactory();
+    QString err;
+    if (!recorder || !recorder->start(absPath, &err)) {
+        emit errorOccurred(err.isEmpty() ? QStringLiteral("无法启动旁白麦克风录制。") : err);
+        return false;
+    }
+    m_voiceoverRecorder = std::move(recorder);
+    m_voiceoverRelPath = relPath;
+    m_voiceoverAbsPath = absPath;
+    m_voiceoverStartTime = m_playback ? std::max(m_playback->outputTime(), 0.0) : 0.0;
+    m_voiceoverDuration = 0.0;
+    m_voiceoverStartedMs = QDateTime::currentMSecsSinceEpoch();
+    m_voiceoverLivePeaks.clear();
+    m_voiceoverRecording = true;
+    m_voiceoverStartedPlayback = false;
+    setTrackVisible(QStringLiteral("audio"), true);
+    if (m_playback && m_playback->canPlay() && !m_playback->isPlaying()) {
+        m_playback->play();
+        m_voiceoverStartedPlayback = true;
+    }
+    if (!m_voiceoverTimer) {
+        m_voiceoverTimer = new QTimer(this);
+        m_voiceoverTimer->setInterval(50);
+        connect(m_voiceoverTimer, &QTimer::timeout, this, [this] {
+            if (!m_voiceoverRecording || !m_voiceoverRecorder)
+                return;
+            const double elapsed =
+                double(QDateTime::currentMSecsSinceEpoch() - m_voiceoverStartedMs) / 1000.0;
+            m_voiceoverDuration = std::max(elapsed, 0.0);
+            const double peak = std::clamp(m_voiceoverRecorder->currentPeakLevel(), 0.04, 1.0);
+            m_voiceoverLivePeaks.append(peak);
+            if (m_voiceoverLivePeaks.size() > 160)
+                m_voiceoverLivePeaks.removeFirst();
+            emit voiceoverChanged();
+        });
+    }
+    m_voiceoverLivePeaks.append(std::clamp(m_voiceoverRecorder->currentPeakLevel(), 0.04, 1.0));
+    m_voiceoverTimer->start();
+    emit voiceoverChanged();
+    return true;
+}
+
+QString EditorTimelineController::stopVoiceoverRecording() {
+    if (!m_voiceoverRecording)
+        return {};
+    if (m_voiceoverTimer)
+        m_voiceoverTimer->stop();
+    if (m_voiceoverRecorder) {
+        m_voiceoverRecorder->stop();
+        m_voiceoverRecorder.reset();
+    }
+    if (m_voiceoverStartedPlayback && m_playback && m_playback->isPlaying())
+        m_playback->pause();
+    m_voiceoverStartedPlayback = false;
+    const double elapsed =
+        double(QDateTime::currentMSecsSinceEpoch() - m_voiceoverStartedMs) / 1000.0;
+    const double finalDur = std::max({m_voiceoverDuration, elapsed, 0.25});
+    const double startTime = m_voiceoverStartTime;
+    const QString relPath = m_voiceoverRelPath;
+    m_voiceoverRecording = false;
+    m_voiceoverDuration = 0.0;
+    m_voiceoverLivePeaks.clear();
+    m_voiceoverRelPath.clear();
+    m_voiceoverAbsPath.clear();
+    emit voiceoverChanged();
+
+    if (!m_store)
+        return {};
+    try {
+        auto tl = m_store->project().timeline;
+        ProjectMediaAsset asset;
+        asset.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+        asset.kind = ProjectMediaAsset::Kind::audio;
+        asset.name = QStringLiteral("旁白");
+        asset.relativePath = relPath;
+        asset.duration = finalDur;
+        tl.mediaAssets.push_back(asset);
+
+        AudioClip clip;
+        clip.name = QStringLiteral("旁白");
+        clip.role = QStringLiteral("voiceover");
+        clip.sourcePath = relPath;
+        clip.timing = OverlayTiming{startTime, finalDur};
+        clip.volume = 1.0;
+        clip.ducksUnderSpeech = false;
+        tl.audioClips.push_back(clip);
+        m_store->replaceTimeline(tl, QStringLiteral("录制旁白"));
+        setTrackVisible(QStringLiteral("audio"), true);
+        selectAudioClip(clip.id);
+        emit timelineChanged();
+        return clip.id;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return {};
+    }
+}
+
+void EditorTimelineController::cancelVoiceoverRecording() {
+    if (!m_voiceoverRecording)
+        return;
+    if (m_voiceoverTimer)
+        m_voiceoverTimer->stop();
+    if (m_voiceoverRecorder) {
+        m_voiceoverRecorder->stop();
+        m_voiceoverRecorder.reset();
+    }
+    if (m_voiceoverStartedPlayback && m_playback && m_playback->isPlaying())
+        m_playback->pause();
+    m_voiceoverStartedPlayback = false;
+    if (!m_voiceoverAbsPath.isEmpty())
+        QFile::remove(m_voiceoverAbsPath);
+    m_voiceoverRecording = false;
+    m_voiceoverDuration = 0.0;
+    m_voiceoverLivePeaks.clear();
+    m_voiceoverRelPath.clear();
+    m_voiceoverAbsPath.clear();
+    emit voiceoverChanged();
 }
 
 void EditorTimelineController::cancelActiveGesture() {

@@ -256,6 +256,42 @@ Item {
                     MouseArea { id: delTlArea; anchors.fill: parent; hoverEnabled: true; enabled: tl.canDelete; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: tl.deleteSelection() }
                 }
 
+                // Source-aware marker at playhead.
+                Item {
+                    objectName: "editor.timeline.add-marker"
+                    width: 28; height: 28; opacity: tl.duration > 0 ? 1.0 : 0.35
+                    Rectangle { anchors.fill: parent; radius: 7; color: Qt.alpha(theme.chrome, mkAddArea.pressed ? 0.12 : mkAddArea.containsMouse ? 0.07 : 0) }
+                    AppLineIcon { anchors.centerIn: parent; width: 14; height: 14; kind: "pin"; color: theme.secondaryText }
+                    MouseArea { id: mkAddArea; anchors.fill: parent; hoverEnabled: true; enabled: tl.duration > 0; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: tl.addSourceAwareMarkerAtPlayhead() }
+                    ToolTip.visible: mkAddArea.containsMouse
+                    ToolTip.text: qsTr("在播放头添加源感知标记")
+                }
+
+                // Voiceover record / stop toggle.
+                Rectangle {
+                    objectName: "editor.timeline.voiceover"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: voRow.implicitWidth + 14; height: 26; radius: 8
+                    color: tl.voiceoverRecording ? Qt.alpha("#EF4444", 0.24) : Qt.alpha(theme.chrome, voArea.containsMouse ? 0.10 : 0.05)
+                    border.width: 1; border.color: tl.voiceoverRecording ? "#EF4444" : Qt.alpha(theme.chrome, 0.10)
+                    Row {
+                        id: voRow; anchors.centerIn: parent; spacing: 4
+                        AppLineIcon { anchors.verticalCenter: parent.verticalCenter; width: 12; height: 12; kind: "microphone"; color: tl.voiceoverRecording ? "#EF4444" : theme.secondaryText }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: tl.voiceoverRecording ? qsTr("停止旁白") : qsTr("补录旁白")
+                            font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.Medium
+                            color: tl.voiceoverRecording ? "#EF4444" : theme.primaryText
+                        }
+                    }
+                    MouseArea {
+                        id: voArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: tl.voiceoverRecording ? tl.stopVoiceoverRecording() : tl.startVoiceoverRecording()
+                    }
+                    ToolTip.visible: voArea.containsMouse
+                    ToolTip.text: tl.voiceoverRecording ? qsTr("停止录制并生成旁白片段") : qsTr("边看画面边补录旁白")
+                }
+
                 Item { width: 10; height: 28; Rectangle { anchors.centerIn: parent; width: 1; height: 14; color: theme.hairline } }
 
                 // Filmstrip / Waveform clip mode toggle.
@@ -1790,6 +1826,34 @@ Item {
                                         visible: audClip.modelData.selected || (audioLaneMa.hoverId === audClip.modelData.id && audClip.width >= 22)
                                         anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
                                         width: 3; height: 14; radius: 1.5; color: "#10B981"
+                                    }
+                                }
+                            }
+
+                            // Live voiceover recording bar with real-time RMS peaks.
+                            Rectangle {
+                                visible: tl.voiceoverRecording
+                                x: root.docXForTime(tl.voiceoverStartTime)
+                                y: 4
+                                width: Math.max(root.docXForTime(tl.voiceoverStartTime + Math.max(tl.voiceoverDuration, 0.15)) - x, 28)
+                                height: audioLane.height - 8
+                                radius: 8
+                                z: 5
+                                color: Qt.alpha("#EF4444", 0.24)
+                                border.width: 1.5; border.color: "#EF4444"
+                                clip: true
+                                Row {
+                                    anchors.fill: parent; anchors.margins: 4; spacing: 2
+                                    Repeater {
+                                        model: tl.voiceoverLivePeaks || []
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 2
+                                            height: Math.max(Math.round((audioLane.height - 16) * Number(modelData)), 3)
+                                            radius: 1
+                                            color: "#FCA5A5"
+                                        }
                                     }
                                 }
                             }

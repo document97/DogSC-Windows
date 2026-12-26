@@ -89,6 +89,8 @@ class EditorWindowController : public QObject {
 
     Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playbackChanged)
     Q_PROPERTY(bool canPlay READ canPlay NOTIFY playbackChanged)
+    Q_PROPERTY(double monitorPlaybackRate READ monitorPlaybackRate WRITE setMonitorPlaybackRate NOTIFY playbackChanged)
+    Q_PROPERTY(bool loopPlaybackEnabled READ loopPlaybackEnabled WRITE setLoopPlaybackEnabled NOTIFY playbackChanged)
     Q_PROPERTY(double outputTime READ outputTime NOTIFY timeChanged)
     Q_PROPERTY(double outputDuration READ outputDuration NOTIFY mediaChanged)
     Q_PROPERTY(QString currentTimeText READ currentTimeText NOTIFY timeChanged)
@@ -205,6 +207,12 @@ class EditorWindowController : public QObject {
 
     bool isPlaying() const;
     bool canPlay() const;
+    double monitorPlaybackRate() const;
+    bool loopPlaybackEnabled() const;
+    Q_INVOKABLE void setMonitorPlaybackRate(double rate);
+    Q_INVOKABLE void cycleMonitorPlaybackRate();
+    Q_INVOKABLE void setLoopPlaybackEnabled(bool enabled);
+    Q_INVOKABLE void toggleLoopPlayback();
     double outputTime() const;
     double outputDuration() const;
     QString currentTimeText() const;

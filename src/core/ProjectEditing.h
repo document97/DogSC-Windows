@@ -29,6 +29,15 @@ ProjectTimeline restorePrimaryTrailingGap(const ProjectTimeline &, const QString
                                           double fullSourceDuration);
 ProjectTimeline mergeAdjacentPrimarySegments(const ProjectTimeline &, const QString &previousId,
                                              const QString &nextId, double fullSourceDuration);
+struct SeamActionAvailability {
+    bool operator==(const SeamActionAvailability &) const = default;
+    bool sameSource = false;
+    bool canJoin = false;
+    bool canRecoverGap = false;
+    double gapDuration = 0.0;
+};
+SeamActionAvailability inspectPrimarySeam(const ProjectTimeline &, const QString &leftId,
+                                          const QString &rightId, double fullSourceDuration);
 ProjectTimeline repairingPersistedRippleTransitions(const ProjectTimeline &,
                                                     double defaultTransitionDuration = .7);
 ProjectTimeline insertingScreenMotion(const ProjectTimeline &, const ScreenMotionClip &);

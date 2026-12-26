@@ -1249,6 +1249,67 @@ Window {
                                         color: theme.tertiaryText
                                     }
                                 }
+
+                                Rectangle {
+                                    width: 1; height: 16; anchors.verticalCenter: parent.verticalCenter
+                                    color: theme.hairline
+                                }
+
+                                // Independent monitor playback speed pill (0.5x – 2.0x; preview-only).
+                                Rectangle {
+                                    width: speedLbl.implicitWidth + 14; height: 24; radius: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: Math.abs((editor.monitorPlaybackRate || 1.0) - 1.0) > 0.01
+                                        ? Qt.alpha(theme.platinumAccent, 0.22)
+                                        : Qt.alpha(theme.chrome, speedMa.containsMouse ? 0.10 : 0.04)
+                                    border.width: 1
+                                    border.color: Math.abs((editor.monitorPlaybackRate || 1.0) - 1.0) > 0.01
+                                        ? Qt.alpha(theme.platinumAccent, 0.50)
+                                        : Qt.alpha(theme.chrome, 0.08)
+                                    Text {
+                                        id: speedLbl
+                                        anchors.centerIn: parent
+                                        text: Number(editor.monitorPlaybackRate || 1.0).toFixed(
+                                            Math.abs((editor.monitorPlaybackRate || 1.0) % 1) < 0.01 ? 0
+                                            : Math.abs(((editor.monitorPlaybackRate || 1.0) * 10) % 1) < 0.01 ? 1 : 2) + "×"
+                                        font.family: "Consolas"; font.pointSize: 8.5; font.weight: Font.DemiBold
+                                        color: Math.abs((editor.monitorPlaybackRate || 1.0) - 1.0) > 0.01
+                                            ? theme.platinumAccent : theme.secondaryText
+                                    }
+                                    MouseArea {
+                                        id: speedMa; anchors.fill: parent; hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: editor.cycleMonitorPlaybackRate()
+                                    }
+                                    ToolTip.visible: speedMa.containsMouse
+                                    ToolTip.text: qsTr("监视器预览倍速（仅影响预览，不影响导出）")
+                                }
+
+                                // Independent monitor loop playback toggle.
+                                Rectangle {
+                                    width: 26; height: 24; radius: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: editor.loopPlaybackEnabled
+                                        ? Qt.alpha(theme.platinumAccent, 0.22)
+                                        : Qt.alpha(theme.chrome, loopMa.containsMouse ? 0.10 : 0.04)
+                                    border.width: 1
+                                    border.color: editor.loopPlaybackEnabled
+                                        ? Qt.alpha(theme.platinumAccent, 0.50)
+                                        : Qt.alpha(theme.chrome, 0.08)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "↻"
+                                        font.family: theme.fontFamily; font.pointSize: 10.5; font.weight: Font.DemiBold
+                                        color: editor.loopPlaybackEnabled ? theme.platinumAccent : theme.secondaryText
+                                    }
+                                    MouseArea {
+                                        id: loopMa; anchors.fill: parent; hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: editor.toggleLoopPlayback()
+                                    }
+                                    ToolTip.visible: loopMa.containsMouse
+                                    ToolTip.text: editor.loopPlaybackEnabled ? qsTr("循环播放：开") : qsTr("循环播放：关")
+                                }
                             }
                         }
                     }

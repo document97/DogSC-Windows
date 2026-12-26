@@ -507,6 +507,7 @@ AudioClip AudioClip::decode(const QJsonObject &o) {
     c.fadeIn = std::max(number(o, "fadeIn", 0), 0.0);
     c.fadeOut = std::max(number(o, "fadeOut", 0), 0.0);
     c.name = string(o, "name");
+    c.role = string(o, "role");
     c.lane = int(std::max<qint64>(integer(o, "lane", 0), 0));
     c.ducksUnderSpeech = boolean(o, "ducksUnderSpeech", false);
     if (present(o, "videoOrigin"))
@@ -526,6 +527,8 @@ QJsonObject AudioClip::encode() const {
                   {"lane", lane}};
     if (!name.isEmpty())
         o["name"] = name;
+    if (!role.isEmpty())
+        o["role"] = role;
     if (ducksUnderSpeech)
         o["ducksUnderSpeech"] = true;
     if (videoOrigin)
@@ -984,7 +987,50 @@ ProjectTimeline ProjectTimeline::decode(const QJsonObject &o) {
                 SegmentTransition::decode(it.value().toObject());
         }
     }
+    if (present(o, "trackLocks"))
+        t.trackLocks = TimelineTrackLocks::decode(object(o, "trackLocks"));
     return t;
+}
+bool TimelineTrackLocks::isLocked(const QString &track) const {
+    if (track == QLatin1String("primary")) return primary;
+    if (track == QLatin1String("zoom")) return zoom;
+    if (track == QLatin1String("screenMotion")) return screenMotion;
+    if (track == QLatin1String("cameraMotion")) return cameraMotion;
+    if (track == QLatin1String("overlays") || track == QLatin1String("overlay")) return overlays;
+    if (track == QLatin1String("audio")) return audio;
+    if (track == QLatin1String("subtitles") || track == QLatin1String("subtitle")) return subtitles;
+    return false;
+}
+void TimelineTrackLocks::setLocked(const QString &track, bool locked) {
+    if (track == QLatin1String("primary")) primary = locked;
+    else if (track == QLatin1String("zoom")) zoom = locked;
+    else if (track == QLatin1String("screenMotion")) screenMotion = locked;
+    else if (track == QLatin1String("cameraMotion")) cameraMotion = locked;
+    else if (track == QLatin1String("overlays") || track == QLatin1String("overlay")) overlays = locked;
+    else if (track == QLatin1String("audio")) audio = locked;
+    else if (track == QLatin1String("subtitles") || track == QLatin1String("subtitle")) subtitles = locked;
+}
+TimelineTrackLocks TimelineTrackLocks::decode(const QJsonObject &o) {
+    TimelineTrackLocks l;
+    l.primary = boolean(o, "primary", false);
+    l.zoom = boolean(o, "zoom", false);
+    l.screenMotion = boolean(o, "screenMotion", false);
+    l.cameraMotion = boolean(o, "cameraMotion", false);
+    l.overlays = boolean(o, "overlays", false);
+    l.audio = boolean(o, "audio", false);
+    l.subtitles = boolean(o, "subtitles", false);
+    return l;
+}
+QJsonObject TimelineTrackLocks::encode() const {
+    QJsonObject o;
+    if (primary) o["primary"] = true;
+    if (zoom) o["zoom"] = true;
+    if (screenMotion) o["screenMotion"] = true;
+    if (cameraMotion) o["cameraMotion"] = true;
+    if (overlays) o["overlays"] = true;
+    if (audio) o["audio"] = true;
+    if (subtitles) o["subtitles"] = true;
+    return o;
 }
 QJsonObject ProjectTimeline::encode() const {
     QJsonArray overrides;
@@ -1016,6 +1062,8 @@ QJsonObject ProjectTimeline::encode() const {
         o["screenEffectClips"] = encodeClips(screenEffectClips);
     if (!keyboardHintEdits.isEmpty())
         o["keyboardHintEdits"] = keyboardHintEdits.encode();
+    if (!trackLocks.isEmpty())
+        o["trackLocks"] = trackLocks.encode();
     if (!segmentSceneStyles.isEmpty()) {
         QJsonObject styles;
         for (auto it = segmentSceneStyles.cbegin(); it != segmentSceneStyles.cend(); ++it)

@@ -539,6 +539,27 @@ void RecorderModel::initialize() {
     m_controller.onStage = [this](RecorderTransitionStage stage) {
         QMetaObject::invokeMethod(this, [this, stage] { setStage(stage); });
     };
+    m_controller.onMicrophoneInterruption = [this](const QString &message) {
+        QMetaObject::invokeMethod(this, [this, message] {
+            reportMicrophoneNotice(message, QStringLiteral("warning"));
+        });
+    };
+    m_takeReviewTimer.setInterval(50);
+    connect(&m_takeReviewTimer, &QTimer::timeout, this, [this] {
+        if (!m_takeReviewPlaying) {
+            m_takeReviewTimer.stop();
+            return;
+        }
+        const double next = m_takeReviewPosition + 0.05;
+        if (m_takeReviewDuration > 0.0 && next >= m_takeReviewDuration) {
+            m_takeReviewPosition = 0.0;
+            m_takeReviewPlaying = false;
+            m_takeReviewTimer.stop();
+        } else {
+            m_takeReviewPosition = next;
+        }
+        emit takeReviewChanged();
+    });
     applySavedSystemAudioPreference();
     m_deviceLifecycle.start();
 }
@@ -1555,6 +1576,7 @@ void RecorderModel::beginCaptureNow() {
         project.canvas.padding = 0;
         project.canvas.cornerRadius = 0;
     }
+    clearMicrophoneNotice();
     QPointer<RecorderModel> self(this);
     m_pool.start([this, self, plan = *plan, project] {
         std::optional<QUuid> runId;
@@ -1756,8 +1778,14 @@ void RecorderModel::finishRecording(RecordingSessionController::Finished finishe
     m_stage = RecorderTransitionStage::idle;
     if (finished.recordingPath) {
         m_completedPath = completedPath;
+        m_takeReviewHasCamera = finished.project.media && finished.project.media->camera.has_value();
+        m_takeReviewPosition = 0.0;
+        m_takeReviewDuration = 0.0;
+        m_takeReviewPlaying = false;
+        m_takeReviewTimer.stop();
         m_completed = std::move(finished);
         setPhase(Phase::recordingComplete);
+        emit takeReviewChanged();
         loadCompletionPreview();
     } else {
         resumeLiveInputsForSetup();
@@ -1768,13 +1796,18 @@ void RecorderModel::finishRecording(RecordingSessionController::Finished finishe
 void RecorderModel::finishCompletedRecording() {
     if (m_phase != Phase::recordingComplete)
         return;
+    stopTakeReview();
+    clearMicrophoneNotice();
     m_completed.reset();
     m_resolvingCompleted = false;
     m_directExportingCompleted = false;
     ++m_completionPreviewSerial;
     m_completionPreview = {};
     m_completionPreviewLoading = false;
+    m_takeReviewHasCamera = false;
+    m_takeReviewDuration = 0.0;
     emit completionPreviewChanged();
+    emit takeReviewChanged();
     m_titleDraft.clear();
     resumeLiveInputsForSetup();
     setPhase(Phase::setup);
@@ -1973,10 +2006,92 @@ void RecorderModel::loadCompletionPreview() {
                         return;
                     self->m_completionPreview = preview;
                     self->m_completionPreviewLoading = false;
+                    if (preview.duration && std::isfinite(*preview.duration) && *preview.duration > 0.0) {
+                        self->m_takeReviewDuration = *preview.duration;
+                        emit self->takeReviewChanged();
+                    }
                     emit self->completionPreviewChanged();
                 },
                 Qt::QueuedConnection);
         });
+}
+
+void RecorderModel::reportMicrophoneNotice(const QString &message, const QString &severity) {
+    const QString trimmed = message.trimmed();
+    const QString normalizedSeverity = severity.trimmed().isEmpty() ? QStringLiteral("warning") : severity.trimmed();
+    if (m_microphoneNotice == trimmed && m_microphoneNoticeSeverity == normalizedSeverity)
+        return;
+    m_microphoneNotice = trimmed;
+    m_microphoneNoticeSeverity = trimmed.isEmpty() ? QString() : normalizedSeverity;
+    emit microphoneNoticeChanged();
+}
+
+void RecorderModel::clearMicrophoneNotice() {
+    if (m_microphoneNotice.isEmpty() && m_microphoneNoticeSeverity.isEmpty())
+        return;
+    m_microphoneNotice.clear();
+    m_microphoneNoticeSeverity.clear();
+    emit microphoneNoticeChanged();
+}
+
+void RecorderModel::toggleTakeReviewPlayback() {
+    if (m_phase != Phase::recordingComplete || !m_completed)
+        return;
+    m_takeReviewPlaying = !m_takeReviewPlaying;
+    if (m_takeReviewPlaying) {
+        if (m_takeReviewDuration > 0.0 && m_takeReviewPosition >= m_takeReviewDuration)
+            m_takeReviewPosition = 0.0;
+        m_takeReviewTimer.start();
+    } else {
+        m_takeReviewTimer.stop();
+    }
+    emit takeReviewChanged();
+}
+
+void RecorderModel::seekTakeReview(double seconds) {
+    if (m_phase != Phase::recordingComplete || !m_completed || !std::isfinite(seconds))
+        return;
+    const double clamped = m_takeReviewDuration > 0.0
+                               ? std::clamp(seconds, 0.0, m_takeReviewDuration)
+                               : std::max(0.0, seconds);
+    if (qFuzzyCompare(m_takeReviewPosition + 1.0, clamped + 1.0))
+        return;
+    m_takeReviewPosition = clamped;
+    emit takeReviewChanged();
+}
+
+void RecorderModel::stopTakeReview() {
+    const bool changedState = m_takeReviewPlaying || m_takeReviewPosition != 0.0;
+    m_takeReviewPlaying = false;
+    m_takeReviewPosition = 0.0;
+    m_takeReviewTimer.stop();
+    if (changedState)
+        emit takeReviewChanged();
+}
+
+void RecorderModel::returnToSetupPreservingTake() {
+    if (m_phase != Phase::recordingComplete || !m_completed || m_resolvingCompleted)
+        return;
+    // Explicitly preserve the take package on disk rather than discarding or overwriting it.
+    m_preservedTakePath = m_completed->session.packagePath;
+    setErrorMessage({});
+    finishCompletedRecording();
+}
+
+void RecorderModel::presentCompletedTakeForReview(const RecordingSession &session,
+                                                  const RecorderProject &project,
+                                                  const QString &recordingPath,
+                                                  double durationSeconds) {
+    RecordingSessionController::Finished finished{session, project, {}, recordingPath, {}};
+    m_completedPath = session.packagePath;
+    m_takeReviewHasCamera = project.media && project.media->camera.has_value();
+    m_takeReviewPosition = 0.0;
+    m_takeReviewDuration = std::max(0.0, durationSeconds);
+    m_takeReviewPlaying = false;
+    m_takeReviewTimer.stop();
+    m_completed = std::move(finished);
+    setPhase(Phase::recordingComplete);
+    emit takeReviewChanged();
 }
 
 void RecorderModel::restartCurrentRecording() {

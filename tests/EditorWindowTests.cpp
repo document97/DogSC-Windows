@@ -2194,6 +2194,97 @@ class EditorWindowTests : public QObject {
         QVERIFY(!relPath.isEmpty());
         QVERIFY(QFileInfo::exists(QDir(pkg).filePath(relPath)));
     }
+
+    void phase8VoiceoverLocksSeamAndWheelScaleContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase8-demo"), false);
+        QSettings settings(dir.filePath(QStringLiteral("p8.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *canvas = editor.canvasOverlay();
+        QVERIFY(tl && canvas);
+
+        // 1. Voiceover recording lifecycle with injected stub backend: live RMS peaks -> undoable voiceover AudioClip.
+        struct StubVoiceoverBackend final : VoiceoverRecorderBackend {
+            bool active = false;
+            bool start(const QString &outputPath, QString *) override {
+                QFile f(outputPath);
+                if (f.open(QIODevice::WriteOnly)) {
+                    f.write("stub-voiceover");
+                    f.close();
+                }
+                active = true;
+                return true;
+            }
+            double currentPeakLevel() const override {
+                return active ? 0.65 : 0.0;
+            }
+            void stop() override {
+                active = false;
+            }
+        };
+        tl->setVoiceoverRecorderFactory([] { return std::make_unique<StubVoiceoverBackend>(); });
+
+        QVERIFY(tl->startVoiceoverRecording());
+        QVERIFY(tl->voiceoverRecording());
+        QTest::qWait(80);
+        QVERIFY(!tl->voiceoverLivePeaks().isEmpty());
+        QVERIFY(!tl->stopVoiceoverRecording().isEmpty());
+        QVERIFY(!tl->voiceoverRecording());
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.first().role,
+                 QStringLiteral("voiceover"));
+        QVERIFY(editor.editorStore()->project().timeline.audioClips.first().isVoiceover());
+
+        editor.undo();
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 0);
+
+        // 2. Track lock intercepts primary segment deletion & seam join; unlocking permits seam join.
+        auto splitTl = splitPrimarySegment(editor.editorStore()->project().timeline, 4.0,
+                                           QStringLiteral("seg-right"), 10.0);
+        editor.editorStore()->replaceTimeline(splitTl, QStringLiteral("split"));
+        QVERIFY(editor.editorStore()->project().timeline.sourceSequence.segments.has_value());
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+        const QString leftId = (*editor.editorStore()->project().timeline.sourceSequence.segments)[0].id;
+        const QString rightId = (*editor.editorStore()->project().timeline.sourceSequence.segments)[1].id;
+
+        tl->setTrackLocked(QStringLiteral("primary"), true);
+        QVERIFY(tl->isTrackLocked(QStringLiteral("primary")));
+        tl->removePrimarySegmentById(rightId);
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+        QVERIFY(!tl->joinSegmentsAtSeam(leftId, rightId));
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+
+        tl->setTrackLocked(QStringLiteral("primary"), false);
+        QVERIFY(tl->joinSegmentsAtSeam(leftId, rightId));
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 1);
+
+        // 3. Ctrl+Wheel target scaling scales selected canvas content only when Ctrl is held.
+        const double beforeScale = editor.editorStore()->project().canvas.contentScale;
+        QVERIFY(!canvas->scaleSelectedTargetByWheel(120.0, false));
+        QCOMPARE(editor.editorStore()->project().canvas.contentScale, beforeScale);
+        QVERIFY(canvas->scaleSelectedTargetByWheel(120.0, true));
+        QVERIFY(editor.editorStore()->project().canvas.contentScale > beforeScale);
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

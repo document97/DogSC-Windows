@@ -85,8 +85,12 @@ RecordingSessionController::start(const RecordingPlan &plan, const QString &work
     });
     m_microphone.setUnexpectedStop([this, runId](const QString &message) {
         if (!m_runs.isCurrent(runId)) return;
-        QMutexLocker lock(&m_warningMutex);
-        m_interruptions << QStringLiteral("麦克风连接已中断：%1").arg(message);
+        const QString notice = QStringLiteral("麦克风连接已中断：%1").arg(message);
+        {
+            QMutexLocker lock(&m_warningMutex);
+            m_interruptions << notice;
+        }
+        if (onMicrophoneInterruption) onMicrophoneInterruption(notice);
     });
 
     auto stage = [this](RecorderTransitionStage value) {

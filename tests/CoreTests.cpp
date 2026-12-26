@@ -2589,6 +2589,110 @@ class CoreTests : public QObject {
         QCOMPARE(pushCount, 1);
         QCOMPARE(relCount, 1);
     }
+
+    void phase8TrackLocksMarkersAndSeamContract() {
+        // 1. TimelineTrackLocks omitted from JSON when empty; round-trips when populated.
+        ProjectTimeline defaultTimeline;
+        QVERIFY(defaultTimeline.trackLocks.isEmpty());
+        QVERIFY(!defaultTimeline.encode().contains(QStringLiteral("trackLocks")));
+
+        TimelineTrackLocks locks;
+        locks.setLocked(QStringLiteral("zoom"), true);
+        locks.setLocked(QStringLiteral("audio"), true);
+        locks.setLocked(QStringLiteral("subtitles"), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("zoom")), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("audio")), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("subtitles")), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("primary")), false);
+        const auto decodedLocks = TimelineTrackLocks::decode(locks.encode());
+        QCOMPARE(decodedLocks, locks);
+
+        // 2. Ripple deletion skips locked zoom & audio tracks while still rippling unlocked tracks.
+        ProjectTimeline tl = materializedTimeline(ProjectTimeline{}, 12.0);
+        tl = splitPrimarySegment(tl, 4.0, QStringLiteral("seg-mid"), 12.0);
+        tl = splitPrimarySegment(tl, 8.0, QStringLiteral("seg-right"), 12.0);
+        ZoomClip z;
+        z.id = QStringLiteral("z-1");
+        z.startTime = 9.0;
+        z.endTime = 11.0;
+        z.scale = 1.6;
+        tl.zoomClips = {z};
+        AudioClip a;
+        a.id = QStringLiteral("a-1");
+        a.role = QStringLiteral("voiceover");
+        a.sourcePath = QStringLiteral("media/voiceover/a.m4a");
+        a.timing = {9.0, 2.0};
+        tl.audioClips = {a};
+        SubtitleCue sub;
+        sub.id = QStringLiteral("s-1");
+        sub.timing = {9.0, 2.0};
+        sub.text = QStringLiteral("subtitle");
+        tl.subtitleCues = {sub};
+
+        tl.trackLocks.zoom = true;
+        tl.trackLocks.audio = true;
+        tl.trackLocks.subtitles = false;
+
+        const ProjectTimeline afterRemove = removePrimarySegment(tl, QStringLiteral("seg-mid"), 12.0);
+        QVERIFY(afterRemove.sourceSequence.segments.has_value());
+        QCOMPARE(afterRemove.sourceSequence.segments->size(), 2);
+        // Locked zoom & audio remain untouched at 9.0s; unlocked subtitle ripples by -4.0s to 5.0s.
+        QCOMPARE(afterRemove.zoomClips.size(), 1);
+        QVERIFY(std::abs(afterRemove.zoomClips.first().startTime - 9.0) < 1e-4);
+        QCOMPARE(afterRemove.audioClips.size(), 1);
+        QVERIFY(std::abs(afterRemove.audioClips.first().timing.startTime - 9.0) < 1e-4);
+        QCOMPARE(afterRemove.audioClips.first().isVoiceover(), true);
+        QCOMPARE(afterRemove.subtitleCues.size(), 1);
+        QVERIFY(std::abs(afterRemove.subtitleCues.first().timing.startTime - 5.0) < 1e-4);
+
+        // 3. Source-aware RecordingMarker round-trips label, sourceId, and sourceTime.
+        RecordingMarker m;
+        m.id = QStringLiteral("00000000-0000-4000-8000-000000000101");
+        m.sourceTime = 3.25;
+        m.number = 1;
+        m.sourceId = QStringLiteral("00000000-0000-4000-8000-000000000202");
+        m.label = QStringLiteral("关键演示");
+        RecorderProject markerProj;
+        markerProj.createdAt = QDateTime::currentDateTimeUtc();
+        markerProj.recordingMarkers = {m};
+        const auto decodedMarkerProj = RecorderProject::decode(markerProj.encode());
+        QCOMPARE(decodedMarkerProj.recordingMarkers.size(), 1);
+        QCOMPARE(decodedMarkerProj.recordingMarkers.first(), m);
+
+        // 4. Seam inspection, gap recovery, and adjacent join enforce same resolvedSourceId.
+        const auto &afterSegs = *afterRemove.sourceSequence.segments;
+        const QString leftId = afterSegs[0].id;
+        const QString rightId = afterSegs[1].id;
+        const auto gapSeam = inspectPrimarySeam(afterRemove, leftId, rightId, 12.0);
+        QCOMPARE(gapSeam.sameSource, true);
+        QCOMPARE(gapSeam.canJoin, false);
+        QCOMPARE(gapSeam.canRecoverGap, true);
+        QVERIFY(std::abs(gapSeam.gapDuration - 4.0) < 1e-4);
+
+        const ProjectTimeline recovered =
+            restorePrimaryGap(afterRemove, leftId, rightId, QStringLiteral("seg-restored"), 12.0);
+        QVERIFY(recovered.sourceSequence.segments.has_value());
+        QCOMPARE(recovered.sourceSequence.segments->size(), 3);
+        const auto flushSeam = inspectPrimarySeam(recovered, leftId, QStringLiteral("seg-restored"), 12.0);
+        QCOMPARE(flushSeam.sameSource, true);
+        QCOMPARE(flushSeam.canJoin, true);
+        QCOMPARE(flushSeam.canRecoverGap, false);
+
+        const ProjectTimeline joined =
+            mergeAdjacentPrimarySegments(recovered, leftId, QStringLiteral("seg-restored"), 12.0);
+        QVERIFY(joined.sourceSequence.segments.has_value());
+        QCOMPARE(joined.sourceSequence.segments->size(), 2);
+
+        // Different sourceId seam must disallow both join and gap recovery.
+        ProjectTimeline crossSource = recovered;
+        (*crossSource.sourceSequence.segments)[1].sourceId = QStringLiteral("other-source");
+        const auto &crossSegs = *crossSource.sourceSequence.segments;
+        const auto crossSeam =
+            inspectPrimarySeam(crossSource, crossSegs[0].id, crossSegs[1].id, 12.0);
+        QCOMPARE(crossSeam.sameSource, false);
+        QCOMPARE(crossSeam.canJoin, false);
+        QCOMPARE(crossSeam.canRecoverGap, false);
+    }
 };
 QTEST_GUILESS_MAIN(CoreTests)
 #include "CoreTests.moc"

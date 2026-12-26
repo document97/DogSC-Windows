@@ -497,6 +497,45 @@ bool EditorWindowController::canPlay() const {
     return m_playbackController && m_playbackController->canPlay();
 }
 
+double EditorWindowController::monitorPlaybackRate() const {
+    return m_playbackController ? double(m_playbackController->playbackRate()) : 1.0;
+}
+
+bool EditorWindowController::loopPlaybackEnabled() const {
+    return m_playbackController && m_playbackController->loopPlaybackEnabled();
+}
+
+void EditorWindowController::setMonitorPlaybackRate(double rate) {
+    if (!m_playbackController)
+        return;
+    m_playbackController->setPlaybackRate(float(rate));
+    emit playbackChanged();
+}
+
+void EditorWindowController::cycleMonitorPlaybackRate() {
+    static constexpr double kRates[] = {0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+    const double cur = monitorPlaybackRate();
+    double next = kRates[0];
+    for (int i = 0; i < 6; ++i) {
+        if (std::abs(cur - kRates[i]) < 0.05) {
+            next = kRates[(i + 1) % 6];
+            break;
+        }
+    }
+    setMonitorPlaybackRate(next);
+}
+
+void EditorWindowController::setLoopPlaybackEnabled(bool enabled) {
+    if (!m_playbackController)
+        return;
+    m_playbackController->setLoopPlaybackEnabled(enabled);
+    emit playbackChanged();
+}
+
+void EditorWindowController::toggleLoopPlayback() {
+    setLoopPlaybackEnabled(!loopPlaybackEnabled());
+}
+
 double EditorWindowController::outputTime() const {
     return m_playbackController ? m_playbackController->outputTime() : 0.0;
 }

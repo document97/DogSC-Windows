@@ -155,6 +155,13 @@ class RecorderModel : public QObject {
     Q_PROPERTY(QString completedPreview READ completedPreview NOTIFY completionPreviewChanged)
     Q_PROPERTY(QString completedMetadata READ completedMetadata NOTIFY completionPreviewChanged)
     Q_PROPERTY(bool completedPreviewLoading READ completedPreviewLoading NOTIFY completionPreviewChanged)
+    Q_PROPERTY(QString microphoneNotice READ microphoneNotice NOTIFY microphoneNoticeChanged)
+    Q_PROPERTY(QString microphoneNoticeSeverity READ microphoneNoticeSeverity NOTIFY microphoneNoticeChanged)
+    Q_PROPERTY(bool takeReviewPlaying READ takeReviewPlaying NOTIFY takeReviewChanged)
+    Q_PROPERTY(double takeReviewPosition READ takeReviewPosition NOTIFY takeReviewChanged)
+    Q_PROPERTY(double takeReviewDuration READ takeReviewDuration NOTIFY takeReviewChanged)
+    Q_PROPERTY(bool takeReviewHasCamera READ takeReviewHasCamera NOTIFY takeReviewChanged)
+    Q_PROPERTY(QString preservedTakePath READ preservedTakePath NOTIFY changed)
     Q_PROPERTY(RecorderSelectorBridge *selector READ selector CONSTANT)
     Q_PROPERTY(dogsc::CameraPreviewController *cameraPreview READ cameraPreview CONSTANT)
 
@@ -351,6 +358,39 @@ class RecorderModel : public QObject {
     QImage completedPreviewImage() const {
         return m_completionPreview.image;
     }
+    QString microphoneNotice() const {
+        return m_microphoneNotice;
+    }
+    QString microphoneNoticeSeverity() const {
+        return m_microphoneNoticeSeverity;
+    }
+    Q_INVOKABLE void reportMicrophoneNotice(const QString &message,
+                                            const QString &severity = QStringLiteral("warning"));
+    Q_INVOKABLE void clearMicrophoneNotice();
+    bool takeReviewPlaying() const {
+        return m_takeReviewPlaying;
+    }
+    double takeReviewPosition() const {
+        return m_takeReviewPosition;
+    }
+    double takeReviewDuration() const {
+        return m_takeReviewDuration;
+    }
+    bool takeReviewHasCamera() const {
+        return m_takeReviewHasCamera;
+    }
+    QString preservedTakePath() const {
+        return m_preservedTakePath;
+    }
+    Q_INVOKABLE void toggleTakeReviewPlayback();
+    Q_INVOKABLE void seekTakeReview(double seconds);
+    Q_INVOKABLE void stopTakeReview();
+    // Returns to setup while guaranteeing the completed take stays preserved on disk.
+    Q_INVOKABLE void returnToSetupPreservingTake();
+    void presentCompletedTakeForReview(const RecordingSession &session,
+                                       const RecorderProject &project,
+                                       const QString &recordingPath,
+                                       double durationSeconds = 0.0);
     // "restart" or "discard": asks first, then abandons the running take.
     Q_INVOKABLE void confirmAbandon(const QString &action);
     // Setup errors become a dialog with the recovery the message calls for.
@@ -377,6 +417,8 @@ class RecorderModel : public QObject {
     void selectionPresentationEnded();
     void focusRestorationRequested();
     void completionPreviewChanged();
+    void microphoneNoticeChanged();
+    void takeReviewChanged();
     void editorRequested(const QString &projectPath);
     void directExportCompleted(const QString &outputPath);
 
@@ -451,7 +493,11 @@ class RecorderModel : public QObject {
     QVector<RecordingMarker> m_markers;
     bool m_markerShortcutAvailable = false;
     RecordingQualityWarningMonitor m_quality;
-    QString m_error, m_completedPath, m_lastDirectExportPath;
+    QString m_error, m_completedPath, m_lastDirectExportPath, m_preservedTakePath;
+    QString m_microphoneNotice, m_microphoneNoticeSeverity;
+    QTimer m_takeReviewTimer;
+    bool m_takeReviewPlaying = false, m_takeReviewHasCamera = false;
+    double m_takeReviewPosition = 0.0, m_takeReviewDuration = 0.0;
     std::optional<RecordingSessionController::Finished> m_completed;
     bool m_resolvingCompleted = false, m_directExportingCompleted = false,
          m_completionPreviewLoading = false;
