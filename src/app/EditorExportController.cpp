@@ -4,8 +4,11 @@
 #include "EditorExportController.h"
 #include "EditorWindowController.h"
 #include "core/ExportPolicy.h"
+#include "export/PreparedVideoCache.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <algorithm>
@@ -99,7 +102,16 @@ EditorExportController::EditorExportController(EditorWindowController *owner,
         });
     }
     connect(m_exporter.get(), &VideoExporter::changed, this, &EditorExportController::stateChanged);
-    connect(m_exporter.get(), &VideoExporter::finished, this, &EditorExportController::stateChanged);
+    connect(m_exporter.get(), &VideoExporter::finished, this, [this] {
+        if (m_exporter && !m_exporter->lastExportPath().isEmpty() && m_exporter->errorMessage().isEmpty() &&
+            !m_activeExportFingerprint.isEmpty() && m_preferences && m_preferences->exportCacheEnabled()) {
+            PreparedVideoCache cache(PreparedVideoCache::defaultCacheDirectory());
+            cache.store(m_activeExportFingerprint, m_exporter->lastExportPath(),
+                        qint64(m_preferences->exportCacheLimitMB()) * 1024LL * 1024LL);
+        }
+        m_activeExportFingerprint.clear();
+        emit stateChanged();
+    });
 }
 
 EditorExportController::~EditorExportController() {
@@ -116,6 +128,8 @@ void EditorExportController::bind(EditorStore *store, EditorMediaSession *media,
     m_customBaseName.reset();
     m_outputNameError.clear();
     m_requestErrorMessage.clear();
+    m_activeExportFingerprint.clear();
+    m_cachedCompletedPath.clear();
     m_exporter->resetResultForNewEditorSession();
     if (m_store) {
         connect(m_store, &EditorStore::committed, this, [this] {
@@ -418,6 +432,8 @@ QString EditorExportController::completedExportPath() const {
     if (!m_exporter || m_exporter->isExporting() || !m_exporter->errorMessage().isEmpty() ||
         !m_requestErrorMessage.isEmpty())
         return {};
+    if (!m_cachedCompletedPath.isEmpty())
+        return m_cachedCompletedPath;
     return m_exporter->lastExportPath();
 }
 
@@ -686,6 +702,7 @@ void EditorExportController::refreshSuggestedOutputPath() {
 }
 
 void EditorExportController::resetCompletionIfNeeded() {
+    m_cachedCompletedPath.clear();
     if (m_exporter && !m_exporter->isExporting() && !m_exporter->lastExportPath().isEmpty())
         m_exporter->resetResultForNewExportSelection();
 }
@@ -721,6 +738,8 @@ void EditorExportController::startExport() {
     if (!m_store || !m_media || isExporting())
         return;
     m_requestErrorMessage.clear();
+    m_cachedCompletedPath.clear();
+    m_activeExportFingerprint.clear();
     m_store->prepareForExternalAction();
     const auto &prepared = m_media->prepared();
     if (!prepared) {
@@ -743,6 +762,66 @@ void EditorExportController::startExport() {
             resolveWallpaperPath(project.canvas.backgroundSource), resolveStickerPaths(project),
             m_selectedOutputPath, m_outputKind, m_scope.outputRange());
         req.packagePath = m_packagePath;
+        if (m_outputKind == ExportOutputKind::video && m_preferences && m_preferences->exportCacheEnabled()) {
+            ExportFingerprintInput fpInput;
+            fpInput.sourcePath = m_packagePath;
+            const QFileInfo pkgJsonInfo(QDir(m_packagePath).filePath(QStringLiteral("project.json")));
+            if (pkgJsonInfo.exists()) {
+                fpInput.sourceSize = pkgJsonInfo.size();
+                fpInput.sourceMtimeMs = pkgJsonInfo.lastModified().toMSecsSinceEpoch();
+                QFile jf(pkgJsonInfo.absoluteFilePath());
+                if (jf.open(QIODevice::ReadOnly))
+                    fpInput.timelineDigest = QString::fromLatin1(
+                        QCryptographicHash::hash(jf.readAll(), QCryptographicHash::Sha256).toHex());
+            }
+            if (req.outputRange) {
+                fpInput.trimStart = req.outputRange->start;
+                fpInput.trimEnd = req.outputRange->start + req.outputRange->duration;
+            } else {
+                fpInput.trimStart = 0.0;
+                fpInput.trimEnd = req.mediaPlan ? req.mediaPlan->timeline.duration() : 0.0;
+            }
+            const QSizeF src = m_media ? m_media->sourceDisplaySize() : QSizeF{};
+            QSize dims;
+            if (src.width() > 0 && src.height() > 0) {
+                const auto &canvas = req.project.canvas;
+                const auto crop = canvas.crop.clamped();
+                const double aspect = (src.width() / src.height()) * crop.width / crop.height;
+                const QSize srcPx(std::max(int(std::lround(src.width())), 2),
+                                  std::max(int(std::lround(src.height())), 2));
+                const QSize requestedDims =
+                    canvas.pixelDimensions(req.project.exportSettings.resolution, aspect, srcPx);
+                dims = req.project.exportSettings.outputDimensions(requestedDims,
+                                                                   defaultVideoCodec());
+            }
+            fpInput.codec = videoCodec();
+            fpInput.width = dims.width();
+            fpInput.height = dims.height();
+            fpInput.fps = frameRate();
+            fpInput.quality = quality();
+            if (!fpInput.timelineDigest.isEmpty()) {
+                const QString fp = PreparedVideoCache::computeFingerprint(fpInput);
+                PreparedVideoCache cache(PreparedVideoCache::defaultCacheDirectory());
+                if (const auto hit = cache.lookup(fp); hit && QFileInfo::exists(*hit)) {
+                    const QString tmpOut = m_selectedOutputPath + QStringLiteral(".cache.tmp");
+                    QFile::remove(tmpOut);
+                    if (QFile::copy(*hit, tmpOut)) {
+                        QFile::remove(m_selectedOutputPath);
+                        if (QFile::rename(tmpOut, m_selectedOutputPath)) {
+                            m_cachedCompletedPath = m_selectedOutputPath;
+#ifdef _WIN32
+                            if (m_preferences->exportCompletionSoundEnabled())
+                                MessageBeep(MB_OK);
+#endif
+                            emit stateChanged();
+                            return;
+                        }
+                        QFile::remove(tmpOut);
+                    }
+                }
+                m_activeExportFingerprint = fp;
+            }
+        }
         m_exporter->startExport(req);
     } catch (const std::exception &e) {
         m_requestErrorMessage = QString::fromUtf8(e.what());

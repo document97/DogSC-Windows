@@ -317,6 +317,135 @@ Rectangle {
                     }
                 }
 
+                // Title Style Presets shelf (portable PNG artwork with glyph-shaped shadows).
+                Column {
+                    visible: root.activeTab === "media" && (lib.titlePresets || []).length > 0
+                    width: cardsCol.width
+                    spacing: 6
+                    Text {
+                        text: qsTr("标题样式（便携可再编辑）")
+                        font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
+                        color: theme.secondaryText
+                    }
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+                        Repeater {
+                            model: root.activeTab === "media" ? (lib.titlePresets || []) : []
+                            delegate: Rectangle {
+                                required property var modelData
+                                height: 24
+                                width: presetLbl.implicitWidth + 16
+                                radius: 12
+                                color: presetMa.containsMouse ? Qt.alpha(theme.platinumAccent, 0.22) : theme.cardFill
+                                border.width: 1
+                                border.color: Qt.alpha(theme.chrome, 0.12)
+                                Text {
+                                    id: presetLbl
+                                    anchors.centerIn: parent
+                                    text: "+ " + (modelData.name || "")
+                                    font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.Medium
+                                    color: theme.primaryText
+                                }
+                                MouseArea {
+                                    id: presetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: lib.insertTitlePreset(modelData.id, modelData.sampleText || "")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Recent Recordings quick import.
+                Column {
+                    visible: root.activeTab === "recordings" && (lib.recentRecordings || []).length > 0
+                    width: cardsCol.width
+                    spacing: 6
+                    Row {
+                        width: parent.width
+                        Text {
+                            width: parent.width - 42
+                            text: qsTr("最近录制")
+                            font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
+                            color: theme.secondaryText
+                        }
+                        Text {
+                            text: qsTr("刷新")
+                            font.family: theme.fontFamily; font.pixelSize: 11
+                            color: theme.platinumAccent
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: lib.refreshRecentRecordings()
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: root.activeTab === "recordings" ? (lib.recentRecordings || []) : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: cardsCol.width; height: 36; radius: 8
+                            color: recImportMa.containsMouse ? Qt.alpha(theme.platinumAccent, 0.12) : theme.cardFill
+                            border.width: 1; border.color: Qt.alpha(theme.chrome, 0.08)
+                            Row {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 6
+                                Text {
+                                    width: parent.width - 78
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.title || ""
+                                    elide: Text.ElideRight
+                                    font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.Medium
+                                    color: theme.primaryText
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.modifiedText || ""
+                                    font.family: "Consolas"; font.pixelSize: 10
+                                    color: theme.tertiaryText
+                                }
+                            }
+                            MouseArea {
+                                id: recImportMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: lib.importRecentRecording(modelData.path)
+                            }
+                        }
+                    }
+                }
+
+                // Media Folders filter chips.
+                Flow {
+                    visible: root.activeTab === "media"
+                    width: cardsCol.width
+                    spacing: 5
+                    Rectangle {
+                        height: 22; width: allFolderLbl.implicitWidth + 14; radius: 11
+                        color: lib.activeFolderId === "" ? Qt.alpha(theme.platinumAccent, 0.24) : theme.cardFill
+                        border.width: 1; border.color: lib.activeFolderId === "" ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.10)
+                        Text { id: allFolderLbl; anchors.centerIn: parent; text: qsTr("全部"); font.family: theme.fontFamily; font.pixelSize: 11; color: theme.primaryText }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: lib.activeFolderId = "" }
+                    }
+                    Repeater {
+                        model: root.activeTab === "media" ? (lib.mediaFolders || []) : []
+                        delegate: Rectangle {
+                            required property var modelData
+                            height: 22; width: fLbl.implicitWidth + 14; radius: 11
+                            color: modelData.active ? Qt.alpha(theme.platinumAccent, 0.24) : theme.cardFill
+                            border.width: 1; border.color: modelData.active ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.10)
+                            Text { id: fLbl; anchors.centerIn: parent; text: modelData.name + " (" + modelData.count + ")"; font.family: theme.fontFamily; font.pixelSize: 11; color: theme.primaryText }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: lib.activeFolderId = modelData.id }
+                        }
+                    }
+                    Rectangle {
+                        height: 22; width: newFolderLbl.implicitWidth + 14; radius: 11
+                        color: newFolderMa.containsMouse ? Qt.alpha(theme.chrome, 0.14) : theme.cardFill
+                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.10)
+                        Text { id: newFolderLbl; anchors.centerIn: parent; text: qsTr("+ 文件夹"); font.family: theme.fontFamily; font.pixelSize: 11; color: theme.secondaryText }
+                        MouseArea {
+                            id: newFolderMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: lib.createMediaFolder(qsTr("素材夹 %1").arg((lib.mediaFolders || []).length + 1))
+                        }
+                    }
+                }
+
                 // External Media Assets list.
                 Text {
                     visible: root.activeTab === "media" && lib.mediaAssetCount === 0
@@ -385,6 +514,57 @@ Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: assetCard.modelData.durationText || ""
                                     font.family: "Consolas"; font.pointSize: 7.75; color: theme.tertiaryText
+                                }
+                            }
+
+                            // Compact in/out range pre-trimming bar for video & audio assets.
+                            Row {
+                                visible: !assetCard.modelData.missing && assetCard.modelData.kind !== "image" && (assetCard.modelData.duration || 0) > 0.4
+                                width: parent.width
+                                spacing: 6
+                                Rectangle {
+                                    id: trimTrack
+                                    width: parent.width - (assetCard.modelData.hasTrimRange ? 36 : 0)
+                                    height: 16
+                                    radius: 4
+                                    color: Qt.alpha(theme.chrome, 0.08)
+                                    readonly property real dur: Math.max(assetCard.modelData.duration || 1, 0.2)
+                                    readonly property real inRatio: Math.max(0, Math.min(0.95, (assetCard.modelData.trimIn || 0) / dur))
+                                    readonly property real outRatio: Math.max(inRatio + 0.05, Math.min(1, (assetCard.modelData.trimOut || dur) / dur))
+                                    Rectangle {
+                                        x: trimTrack.width * trimTrack.inRatio
+                                        width: Math.max(6, trimTrack.width * (trimTrack.outRatio - trimTrack.inRatio))
+                                        height: parent.height
+                                        radius: 4
+                                        color: Qt.alpha(theme.platinumAccent, 0.35)
+                                        border.width: 1
+                                        border.color: theme.platinumAccent
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: function(mouse) {
+                                            const ratio = Math.max(0, Math.min(1, mouse.x / Math.max(trimTrack.width, 1)))
+                                            const t = ratio * trimTrack.dur
+                                            const curIn = assetCard.modelData.trimIn || 0
+                                            const curOut = assetCard.modelData.trimOut || trimTrack.dur
+                                            if (Math.abs(t - curIn) <= Math.abs(t - curOut))
+                                                lib.setAssetTrimRange(assetCard.modelData.id, Math.min(t, curOut - 0.1), curOut)
+                                            else
+                                                lib.setAssetTrimRange(assetCard.modelData.id, curIn, Math.max(t, curIn + 0.1))
+                                        }
+                                    }
+                                }
+                                Text {
+                                    visible: !!assetCard.modelData.hasTrimRange
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("重置")
+                                    font.family: theme.fontFamily; font.pixelSize: 10
+                                    color: theme.platinumAccent
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: lib.clearAssetTrimRange(assetCard.modelData.id)
+                                    }
                                 }
                             }
 

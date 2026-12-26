@@ -243,54 +243,67 @@ ProjectTimeline rippleTimeline(const ProjectTimeline &timeline, QVector<Segment>
     pruneBySegments(result.primarySegmentAudioOverrides);
     pruneBySegments(result.segmentSceneStyles);
     pruneBySegments(result.segmentTransitions);
-    result.zoomClips.clear();
-    for (auto clip : timeline.zoomClips)
-        if (auto mapped = ripple(clip, deletion, tail))
-            result.zoomClips.push_back(*mapped);
-    result.screenMotionClips = rippleTimed(timeline.screenMotionClips, deletion, tail);
-    result.cameraMotionClips = rippleTimed(timeline.cameraMotionClips, deletion, tail);
-    result.mosaicClips = rippleTimed(timeline.mosaicClips, deletion, tail);
-    result.stickerClips = rippleTimed(timeline.stickerClips, deletion, tail);
-    result.audioClips = rippleTimed(timeline.audioClips, deletion, tail);
-    result.videoClips = rippleTimed(timeline.videoClips, deletion, tail);
-    result.subtitleCues = rippleTimed(timeline.subtitleCues, deletion, tail);
-    result.animationClips = rippleTimed(timeline.animationClips, deletion, tail);
+    const auto &locks = timeline.trackLocks;
+    if (!locks.zoom) {
+        result.zoomClips.clear();
+        for (auto clip : timeline.zoomClips)
+            if (auto mapped = ripple(clip, deletion, tail))
+                result.zoomClips.push_back(*mapped);
+    }
+    if (!locks.screenMotion)
+        result.screenMotionClips = rippleTimed(timeline.screenMotionClips, deletion, tail);
+    if (!locks.cameraMotion)
+        result.cameraMotionClips = rippleTimed(timeline.cameraMotionClips, deletion, tail);
+    if (!locks.overlays) {
+        result.mosaicClips = rippleTimed(timeline.mosaicClips, deletion, tail);
+        result.stickerClips = rippleTimed(timeline.stickerClips, deletion, tail);
+        result.videoClips = rippleTimed(timeline.videoClips, deletion, tail);
+        result.animationClips = rippleTimed(timeline.animationClips, deletion, tail);
+    }
+    if (!locks.audio)
+        result.audioClips = rippleTimed(timeline.audioClips, deletion, tail);
+    if (!locks.subtitles)
+        result.subtitleCues = rippleTimed(timeline.subtitleCues, deletion, tail);
     sortMotion(result);
     if (!tail) {
-        for (qsizetype index = 0; index < result.zoomClips.size(); ++index) {
-            auto &current = result.zoomClips[index];
-            const auto it = std::find_if(timeline.zoomClips.cbegin(), timeline.zoomClips.cend(),
-                                         [&](const auto &clip) { return clip.id == current.id; });
-            if (it == timeline.zoomClips.cend())
-                continue;
-            const auto &old = *it;
-            if (restoreEntry(old.startTime, std::min(old.enterDuration, old.duration()),
-                             deletion)) {
-                current.enterDuration = std::min(old.requestedEnterDuration(), current.duration());
-                current.enterProgressOffset =
-                    old.startTime >= deletion.start - epsilon ? 0 : old.enterProgressOffset;
+        if (!locks.zoom) {
+            for (qsizetype index = 0; index < result.zoomClips.size(); ++index) {
+                auto &current = result.zoomClips[index];
+                const auto it = std::find_if(timeline.zoomClips.cbegin(), timeline.zoomClips.cend(),
+                                             [&](const auto &clip) { return clip.id == current.id; });
+                if (it == timeline.zoomClips.cend())
+                    continue;
+                const auto &old = *it;
+                if (restoreEntry(old.startTime, std::min(old.enterDuration, old.duration()),
+                                 deletion)) {
+                    current.enterDuration = std::min(old.requestedEnterDuration(), current.duration());
+                    current.enterProgressOffset =
+                        old.startTime >= deletion.start - epsilon ? 0 : old.enterProgressOffset;
+                }
+                const double requested = old.requestedExitDuration(defaultTransition);
+                current.preferredExitDuration = requested;
+                const std::optional<double> gap =
+                    index + 1 < result.zoomClips.size()
+                        ? std::optional(
+                              std::max(result.zoomClips[index + 1].startTime - current.endTime, 0.0))
+                        : std::nullopt;
+                if (gap && *gap <= zoomAdjacencyTolerance)
+                    continue;
+                current.exitDuration = std::min(requested, gap.value_or(requested));
+                current.exitProgressOffset =
+                    old.endTime >= deletion.start - epsilon && old.endTime < deletion.end - epsilon
+                        ? 0
+                        : old.exitProgressOffset;
+                if (old.exitDuration <= epsilon)
+                    current.exitProgressOffset = 0;
             }
-            const double requested = old.requestedExitDuration(defaultTransition);
-            current.preferredExitDuration = requested;
-            const std::optional<double> gap =
-                index + 1 < result.zoomClips.size()
-                    ? std::optional(
-                          std::max(result.zoomClips[index + 1].startTime - current.endTime, 0.0))
-                    : std::nullopt;
-            if (gap && *gap <= zoomAdjacencyTolerance)
-                continue;
-            current.exitDuration = std::min(requested, gap.value_or(requested));
-            current.exitProgressOffset =
-                old.endTime >= deletion.start - epsilon && old.endTime < deletion.end - epsilon
-                    ? 0
-                    : old.exitProgressOffset;
-            if (old.exitDuration <= epsilon)
-                current.exitProgressOffset = 0;
         }
-        restoreTransitions(timeline.screenMotionClips, result.screenMotionClips, deletion,
-                           defaultTransition);
-        restoreTransitions(timeline.cameraMotionClips, result.cameraMotionClips, deletion,
-                           defaultTransition);
+        if (!locks.screenMotion)
+            restoreTransitions(timeline.screenMotionClips, result.screenMotionClips, deletion,
+                               defaultTransition);
+        if (!locks.cameraMotion)
+            restoreTransitions(timeline.cameraMotionClips, result.cameraMotionClips, deletion,
+                               defaultTransition);
     }
     validateTimeline(result, duration);
     return result;
@@ -491,15 +504,22 @@ ProjectTimeline movePrimarySegment(const ProjectTimeline &timeline, const QStrin
         starts[segment.id] = segment.outputStart;
     auto result = timeline;
     result.sourceSequence.segments = segments;
-    result.zoomClips = remapZoom(timeline.zoomClips, oldMap, starts, newMap.duration());
-    result.screenMotionClips =
-        remapTimed(timeline.screenMotionClips, oldMap, starts, newMap.duration());
-    result.cameraMotionClips =
-        remapTimed(timeline.cameraMotionClips, oldMap, starts, newMap.duration());
-    result.mosaicClips = remapTimed(timeline.mosaicClips, oldMap, starts, newMap.duration());
-    result.stickerClips = remapTimed(timeline.stickerClips, oldMap, starts, newMap.duration());
-    result.subtitleCues = remapTimed(timeline.subtitleCues, oldMap, starts, newMap.duration());
-    result.animationClips = remapTimed(timeline.animationClips, oldMap, starts, newMap.duration());
+    const auto &locks = timeline.trackLocks;
+    if (!locks.zoom)
+        result.zoomClips = remapZoom(timeline.zoomClips, oldMap, starts, newMap.duration());
+    if (!locks.screenMotion)
+        result.screenMotionClips =
+            remapTimed(timeline.screenMotionClips, oldMap, starts, newMap.duration());
+    if (!locks.cameraMotion)
+        result.cameraMotionClips =
+            remapTimed(timeline.cameraMotionClips, oldMap, starts, newMap.duration());
+    if (!locks.overlays) {
+        result.mosaicClips = remapTimed(timeline.mosaicClips, oldMap, starts, newMap.duration());
+        result.stickerClips = remapTimed(timeline.stickerClips, oldMap, starts, newMap.duration());
+        result.animationClips = remapTimed(timeline.animationClips, oldMap, starts, newMap.duration());
+    }
+    if (!locks.subtitles)
+        result.subtitleCues = remapTimed(timeline.subtitleCues, oldMap, starts, newMap.duration());
     validateTimeline(result, duration);
     return result;
 }
@@ -511,11 +531,16 @@ ProjectTimeline restorePrimaryGap(const ProjectTimeline &timeline, const QString
     const auto index = junctionIndex(map, previous, next);
     const auto &before = map.segments()[index];
     const auto &after = map.segments()[index + 1];
+    require(!before.isFreezeFrame && !after.isFreezeFrame && !before.isExternalMedia() &&
+                !after.isExternalMedia() && before.resolvedSourceId() == after.resolvedSourceId(),
+            "只能恢复同一录屏源之间的已删除区间。");
     const double restoredDuration = after.sourceStart - before.sourceEnd();
     require(restoredDuration > epsilon, "连接点没有可恢复的源素材。");
     auto result = insertOutput(timeline, before.outputEnd(), restoredDuration);
     auto segments = authored(map);
-    segments.insert(index + 1, {restoredId, before.sourceEnd(), restoredDuration, 1});
+    Segment restored{restoredId, before.sourceEnd(), restoredDuration, 1};
+    restored.sourceId = before.sourceId;
+    segments.insert(index + 1, restored);
     result.sourceSequence.segments = segments;
     copyAudio(result, previous, restoredId);
     validateTimeline(result, duration);
@@ -559,6 +584,9 @@ ProjectTimeline mergeAdjacentPrimarySegments(const ProjectTimeline &timeline,
     const auto index = junctionIndex(map, previous, next);
     const auto &a = map.segments()[index];
     const auto &b = map.segments()[index + 1];
+    require(!a.isFreezeFrame && !b.isFreezeFrame && !a.isExternalMedia() && !b.isExternalMedia() &&
+                a.resolvedSourceId() == b.resolvedSourceId(),
+            "无法合并不同录屏源的主片段。");
     require(std::abs(b.sourceStart - a.sourceEnd()) <= epsilon, "无法合并包含已删除素材的连接点。");
     require(std::abs(b.playbackRate - a.playbackRate) <= epsilon, "无法合并播放速度不同的主片段。");
     const auto audioA = timeline.primarySegmentAudioOverrides.value(previous),
@@ -578,6 +606,44 @@ ProjectTimeline mergeAdjacentPrimarySegments(const ProjectTimeline &timeline,
     result.segmentTransitions.remove(next);
     validateTimeline(result, duration);
     return result;
+}
+SeamActionAvailability inspectPrimarySeam(const ProjectTimeline &timeline, const QString &leftId,
+                                          const QString &rightId, double fullSourceDuration) {
+    SeamActionAvailability out;
+    try {
+        TimelineMap map(fullSourceDuration, timeline.sourceSequence.segments);
+        const auto &segs = map.segments();
+        qsizetype idx = -1;
+        for (qsizetype i = 0; i + 1 < segs.size(); ++i) {
+            if (segs[i].id == leftId && segs[i + 1].id == rightId) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0)
+            return out;
+        const auto &a = segs[idx];
+        const auto &b = segs[idx + 1];
+        if (a.isFreezeFrame || b.isFreezeFrame || a.isExternalMedia() || b.isExternalMedia())
+            return out;
+        out.sameSource = (a.resolvedSourceId() == b.resolvedSourceId());
+        if (!out.sameSource)
+            return out;
+        const double gap = b.sourceStart - a.sourceEnd();
+        if (gap > epsilon) {
+            out.canRecoverGap = true;
+            out.gapDuration = gap;
+        } else if (std::abs(gap) <= epsilon && std::abs(b.playbackRate - a.playbackRate) <= epsilon) {
+            const auto audioA = timeline.primarySegmentAudioOverrides.value(leftId);
+            const auto audioB = timeline.primarySegmentAudioOverrides.value(rightId);
+            out.canJoin = (audioA.systemVolume == audioB.systemVolume &&
+                           audioA.microphoneVolume == audioB.microphoneVolume &&
+                           audioA.isSystemMuted == audioB.isSystemMuted &&
+                           audioA.isMicrophoneMuted == audioB.isMicrophoneMuted);
+        }
+    } catch (...) {
+    }
+    return out;
 }
 ProjectTimeline freezePrimarySegment(const ProjectTimeline &timeline, const QString &segmentId,
                                      double outputTime, double freezeDuration,

@@ -7,10 +7,12 @@
 #include "AppLocalization.h"
 #include "EditorPresentation.h"
 #include "EditorWindowController.h"
+#include "core/HtmlMotionEditing.h"
 #include "core/InteractionSound.h"
 #include "core/KeyboardHints.h"
 #include "core/ProjectEditing.h"
 #include "core/Timeline.h"
+#include "core/TitleArtworkRenderer.h"
 #include "platform/windows/CursorAssetLibrary.h"
 #include "render/WebView2HtmlRenderer.h"
 #include "storage/ProjectStore.h"
@@ -1055,6 +1057,16 @@ QVariantMap EditorInspectorController::stickerMap() const {
                 {QStringLiteral("layerRank"), rank},
                 {QStringLiteral("layerCount"), int(ordered.size())},
                 {QStringLiteral("aboveCamera"), c.aboveCamera},
+                {QStringLiteral("isTitle"), c.isTitle()},
+                {QStringLiteral("titleText"), c.titleSpec ? c.titleSpec->text : QString()},
+                {QStringLiteral("titleSubtitle"), c.titleSpec ? c.titleSpec->subtitle : QString()},
+                {QStringLiteral("titlePreset"), c.titleSpec ? c.titleSpec->preset : QStringLiteral("clean")},
+                {QStringLiteral("titleFontWeight"), c.titleSpec ? c.titleSpec->fontWeight : 700},
+                {QStringLiteral("titleTextColor"), c.titleSpec ? c.titleSpec->textColor.hexString() : QStringLiteral("#FFFFFF")},
+                {QStringLiteral("titleAccentColor"), c.titleSpec ? c.titleSpec->accentColor.hexString() : QStringLiteral("#3B82F6")},
+                {QStringLiteral("titleAlignment"), c.titleSpec ? c.titleSpec->alignment : QStringLiteral("center")},
+                {QStringLiteral("titleGlyphShadowEnabled"), c.titleSpec ? c.titleSpec->glyphShadowEnabled : true},
+                {QStringLiteral("titleGlyphShadowRadius"), c.titleSpec ? c.titleSpec->glyphShadowRadius : 18.0},
             };
         }
     }
@@ -2901,6 +2913,7 @@ void EditorInspectorController::setAnimationHtmlSource(const QString &htmlSource
     if (!sel || sel->kind != EditorSelection::Kind::animation)
         return;
     const auto id = sel->id;
+    WebView2HtmlRenderer::shared().clearCache();
     mutateTimelineSelection(
         [id, htmlSource](ProjectTimeline &tl) {
             for (auto &c : tl.animationClips) {
@@ -4517,4 +4530,171 @@ void EditorInspectorController::setDefaultStylePreset(const QString &presetId) {
     emit presetsChanged();
 }
 
+bool EditorInspectorController::updateSelectedTitleSpec(const QVariantMap &patch) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!m_store || !sel || sel->kind != EditorSelection::Kind::sticker || m_packagePath.isEmpty())
+        return false;
+    const QString id = sel->id;
+    bool updated = false;
+    QString renderedRelPath;
+    EditableTitleSpec updatedSpec;
+    for (const auto &c : m_store->project().timeline.stickerClips) {
+        if (c.id == id && c.titleSpec) {
+            updatedSpec = *c.titleSpec;
+            if (patch.contains(QStringLiteral("preset"))) {
+                const QString nextPreset = patch.value(QStringLiteral("preset")).toString();
+                const QString keepText = updatedSpec.text;
+                const QString keepSub = updatedSpec.subtitle;
+                updatedSpec = TitleArtworkRenderer::defaultSpecForPreset(nextPreset, keepText);
+                updatedSpec.subtitle = keepSub;
+            }
+            if (patch.contains(QStringLiteral("text")))
+                updatedSpec.text = patch.value(QStringLiteral("text")).toString();
+            if (patch.contains(QStringLiteral("subtitle")))
+                updatedSpec.subtitle = patch.value(QStringLiteral("subtitle")).toString();
+            if (patch.contains(QStringLiteral("fontWeight")))
+                updatedSpec.fontWeight = std::clamp(patch.value(QStringLiteral("fontWeight")).toInt(), 400, 900);
+            if (patch.contains(QStringLiteral("textColor"))) {
+                if (const auto col = HexColor::parse(patch.value(QStringLiteral("textColor")).toString()))
+                    updatedSpec.textColor = *col;
+            }
+            if (patch.contains(QStringLiteral("accentColor"))) {
+                if (const auto col = HexColor::parse(patch.value(QStringLiteral("accentColor")).toString()))
+                    updatedSpec.accentColor = *col;
+            }
+            if (patch.contains(QStringLiteral("alignment")))
+                updatedSpec.alignment = patch.value(QStringLiteral("alignment")).toString();
+            if (patch.contains(QStringLiteral("glyphShadowEnabled")))
+                updatedSpec.glyphShadowEnabled = patch.value(QStringLiteral("glyphShadowEnabled")).toBool();
+            if (patch.contains(QStringLiteral("glyphShadowRadius")))
+                updatedSpec.glyphShadowRadius = std::clamp(patch.value(QStringLiteral("glyphShadowRadius")).toDouble(), 0.0, 96.0);
+            renderedRelPath = c.relativePath.isEmpty()
+                                  ? QStringLiteral("media/titles/%1.png").arg(c.id.toLower())
+                                  : c.relativePath;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated)
+        return false;
+    const QString absPath = QDir(m_packagePath).filePath(renderedRelPath);
+    if (!TitleArtworkRenderer::writePng(updatedSpec, absPath))
+        return false;
+    mutateTimelineSelection(
+        [id, updatedSpec, renderedRelPath](ProjectTimeline &tl) {
+            for (auto &c : tl.stickerClips) {
+                if (c.id == id) {
+                    c.titleSpec = updatedSpec;
+                    c.relativePath = renderedRelPath;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("编辑标题样式"));
+    return true;
+}
+
+QVariantList EditorInspectorController::motionEditableTexts() const {
+    QVariantList out;
+    const auto *p = previewProject();
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!p || !sel || sel->kind != EditorSelection::Kind::animation)
+        return out;
+    for (const auto &c : p->timeline.animationClips) {
+        if (c.id == sel->id && c.templateKind == AnimationTemplate::customHtml) {
+            for (const auto &item : HtmlMotionEditing::parseEditableTexts(c.htmlSource)) {
+                out.push_back(QVariantMap{
+                    {QStringLiteral("id"), item.id},
+                    {QStringLiteral("label"), item.label},
+                    {QStringLiteral("text"), item.text},
+                });
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+QVariantList EditorInspectorController::motionColorSwatches() const {
+    QVariantList out;
+    const auto *p = previewProject();
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!p || !sel || sel->kind != EditorSelection::Kind::animation)
+        return out;
+    for (const auto &c : p->timeline.animationClips) {
+        if (c.id == sel->id && c.templateKind == AnimationTemplate::customHtml) {
+            for (const auto &sw : HtmlMotionEditing::parseColorSwatches(c.htmlSource)) {
+                out.push_back(QVariantMap{
+                    {QStringLiteral("id"), sw.id},
+                    {QStringLiteral("label"), sw.label},
+                    {QStringLiteral("hexColor"), sw.hexColor},
+                    {QStringLiteral("count"), sw.occurrenceCount},
+                });
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+bool EditorInspectorController::updateMotionText(const QString &paramId, const QString &text) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!m_store || !sel || sel->kind != EditorSelection::Kind::animation)
+        return false;
+    const QString id = sel->id;
+    bool changed = false;
+    QString nextHtml;
+    for (const auto &c : m_store->project().timeline.animationClips) {
+        if (c.id == id && c.templateKind == AnimationTemplate::customHtml) {
+            nextHtml = HtmlMotionEditing::applyTextEdit(c.htmlSource, paramId, text);
+            changed = (nextHtml != c.htmlSource);
+            break;
+        }
+    }
+    if (!changed)
+        return false;
+    WebView2HtmlRenderer::shared().clearCache();
+    mutateTimelineSelection(
+        [id, nextHtml](ProjectTimeline &tl) {
+            for (auto &c : tl.animationClips) {
+                if (c.id == id) {
+                    c.htmlSource = nextHtml;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("编辑动效文本"));
+    return true;
+}
+
+bool EditorInspectorController::updateMotionColorSwatch(const QString &swatchId,
+                                                        const QString &hexColor) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!m_store || !sel || sel->kind != EditorSelection::Kind::animation)
+        return false;
+    const QString id = sel->id;
+    bool changed = false;
+    QString nextHtml;
+    for (const auto &c : m_store->project().timeline.animationClips) {
+        if (c.id == id && c.templateKind == AnimationTemplate::customHtml) {
+            nextHtml = HtmlMotionEditing::applyColorSwatchEdit(c.htmlSource, swatchId, hexColor);
+            changed = (nextHtml != c.htmlSource);
+            break;
+        }
+    }
+    if (!changed)
+        return false;
+    WebView2HtmlRenderer::shared().clearCache();
+    mutateTimelineSelection(
+        [id, nextHtml](ProjectTimeline &tl) {
+            for (auto &c : tl.animationClips) {
+                if (c.id == id) {
+                    c.htmlSource = nextHtml;
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("编辑动效配色"));
+    return true;
+}
 } // namespace dogsc

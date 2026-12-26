@@ -114,4 +114,74 @@ Column {
             }
         }
     }
+    SettingsControlLine {
+        width: page.innerWidth
+        title: "导出缓存"
+        Item {
+            width: parent.width
+            height: 30
+            Text {
+                anchors.left: parent.left
+                anchors.right: cacheToggle.left
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("复用相同规格的导出成片，加速重复导出")
+                font.pixelSize: 11
+                color: theme.muted
+                elide: Text.ElideRight
+            }
+            SettingsToggle {
+                id: cacheToggle
+                objectName: "settings.editor.export-cache-enabled"
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                accessibleName: "启用导出缓存"
+                checked: settings.exportCacheEnabled
+                onToggled: checked => settings.exportCacheEnabled = checked
+            }
+        }
+    }
+    SettingsControlLine {
+        visible: settings.exportCacheEnabled
+        width: page.innerWidth
+        title: "缓存上限"
+        SettingsSegmented {
+            width: parent.width
+            accessibleName: "导出缓存上限"
+            options: [
+                { value: "512", label: "512 MB" },
+                { value: "2048", label: "2 GB" },
+                { value: "4096", label: "4 GB" },
+                { value: "8192", label: "8 GB" }
+            ]
+            selection: String(settings.exportCacheLimitMB)
+            onSelected: value => settings.exportCacheLimitMB = Number(value)
+        }
+    }
+    SettingsControlLine {
+        width: page.innerWidth
+        title: "缓存占用"
+        Item {
+            width: parent.width
+            height: 30
+            Text {
+                objectName: "settings.editor.export-cache-usage"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: settings.exportCacheUsageText
+                font.pixelSize: 12
+                font.weight: Font.Medium
+                color: theme.ink
+            }
+            SettingsPillButton {
+                objectName: "settings.editor.export-cache-clear"
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                compact: true
+                enabled: settings.exportCacheUsageBytes > 0
+                text: qsTr("清理缓存")
+                onClicked: settings.clearExportCache()
+            }
+        }
+    }
 }

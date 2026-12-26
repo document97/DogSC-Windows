@@ -2,6 +2,10 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include "EditorAiAssistantController.h"
 #include "EditorWindowController.h"
+#include "WindowsSpeechTranscriber.h"
+#include "core/SpeechAnalysis.h"
+#include <algorithm>
+#include <cmath>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -84,11 +88,17 @@ void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *m
     if (m_storeHistoryConnection)
         disconnect(m_storeHistoryConnection);
     m_store = store;
+    m_playback = playback;
     m_timeline = timeline;
     m_packagePath = packagePath;
     m_lastEditCanUndo = false;
     m_lastAiEditRevision.reset();
     m_transientStatus.clear();
+    m_speechReviewItems.clear();
+    m_speechReviewSummary.clear();
+    m_speechReviewScanning = false;
+    m_transcribingSpeech = false;
+    emit speechReviewChanged();
     if (m_store) {
         m_storeHistoryConnection =
             connect(m_store, &EditorStore::historyChanged, this, [this] {
@@ -113,10 +123,15 @@ void EditorAiAssistantController::unbind() {
     if (m_storeHistoryConnection)
         disconnect(m_storeHistoryConnection);
     m_store = nullptr;
+    m_playback = nullptr;
     m_timeline = nullptr;
     m_packagePath.clear();
     m_lastEditCanUndo = false;
     m_lastAiEditRevision.reset();
+    m_speechReviewItems.clear();
+    m_speechReviewSummary.clear();
+    m_speechReviewScanning = false;
+    m_transcribingSpeech = false;
     m_messages.clear();
     m_bridge->unbind();
     emit messagesChanged();
@@ -399,6 +414,38 @@ void EditorAiAssistantController::copyBridgeInfo() {
     emit stateChanged();
 }
 
+QString EditorAiAssistantController::asrAvailabilityBadge() const {
+    return WindowsSpeechTranscriber::probeAvailability(m_preferences).badgeLabel;
+}
+
+void EditorAiAssistantController::clearTurnProgress() {
+    if (m_turnProgressSteps.isEmpty())
+        return;
+    m_turnProgressSteps.clear();
+    emit turnProgressChanged();
+}
+
+void EditorAiAssistantController::setTurnStep(const QString &id, const QString &title,
+                                              const QString &detail, const QString &state) {
+    QVariantMap entry{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("detail"), detail},
+        {QStringLiteral("state"), state},
+    };
+    bool updated = false;
+    for (int i = 0; i < m_turnProgressSteps.size(); ++i) {
+        if (m_turnProgressSteps[i].toMap().value(QStringLiteral("id")).toString() == id) {
+            m_turnProgressSteps[i] = entry;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated)
+        m_turnProgressSteps.append(entry);
+    emit turnProgressChanged();
+}
+
 void EditorAiAssistantController::cancelRequest() {
     if (m_activeReply) {
         m_activeReply->abort();
@@ -414,6 +461,9 @@ void EditorAiAssistantController::cancelRequest() {
         m_cliProcess = nullptr;
     }
     m_streamingMessageIndex = -1;
+    if (m_timeline)
+        m_timeline->clearAgentTimelineFeedback();
+    clearTurnProgress();
     emit stateChanged();
 }
 
@@ -422,10 +472,24 @@ void EditorAiAssistantController::sendPrompt(const QString &prompt) {
     if (trimmed.isEmpty() || !m_store)
         return;
     m_lastUserPrompt = trimmed;
+    clearTurnProgress();
+    setTurnStep(QStringLiteral("inspect"), QStringLiteral("读取时间线与上下文"),
+                trimmed.left(32), QStringLiteral("running"));
+    if (m_timeline) {
+        const double inspectAt =
+            (m_owner && m_owner->playbackController()) ? m_owner->playbackController()->outputTime()
+                                                       : 0.0;
+        m_timeline->showAgentTimelineFeedback(
+            inspectAt, QStringLiteral("正在分析时间线与语音上下文"), {}, 4500);
+    }
     appendMessage(QStringLiteral("user"), trimmed);
     const QString prov = provider();
     if (prov == QLatin1String("claude") || prov == QLatin1String("codex") ||
         prov == QLatin1String("antigravity") || prov == QLatin1String("customCli")) {
+        setTurnStep(QStringLiteral("inspect"), QStringLiteral("读取时间线与上下文"),
+                    QStringLiteral("已就绪"), QStringLiteral("done"));
+        setTurnStep(QStringLiteral("exec"), QStringLiteral("调用本地托管 CLI"), prov,
+                    QStringLiteral("running"));
         sendCliPrompt(trimmed);
         return;
     }
@@ -862,6 +926,326 @@ void EditorAiAssistantController::handleRemoteReply(const QString &content, int 
     m_streamingMessageIndex = -1;
     updateStreamingMessage(messageIndex, display, actionSummary, edited);
     saveConversation();
+}
+
+namespace {
+QString formatSpeechTimecode(double sec) {
+    const double clamped = std::max(0.0, sec);
+    const int mins = int(clamped) / 60;
+    const double rem = clamped - mins * 60.0;
+    return QStringLiteral("%1:%2")
+        .arg(mins, 2, 10, QLatin1Char('0'))
+        .arg(rem, 4, 'f', 1, QLatin1Char('0'));
+}
+} // namespace
+
+int EditorAiAssistantController::selectedSpeechCutCount() const {
+    int count = 0;
+    for (const QVariant &v : m_speechReviewItems) {
+        if (v.toMap().value(QStringLiteral("selected")).toBool())
+            ++count;
+    }
+    return count;
+}
+
+double EditorAiAssistantController::selectedSpeechCutDuration() const {
+    double total = 0.0;
+    for (const QVariant &v : m_speechReviewItems) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("selected")).toBool())
+            total += m.value(QStringLiteral("duration")).toDouble();
+    }
+    return total;
+}
+
+void EditorAiAssistantController::scanSpeechCuts(double minPauseSeconds) {
+    if (!m_store)
+        return;
+    m_speechReviewScanning = true;
+    m_speechReviewItems.clear();
+    emit speechReviewChanged();
+
+    const RecorderProject proj = m_store->project();
+    const double totalDuration =
+        (m_owner && m_owner->playbackController()) ? m_owner->playbackController()->duration() : 0.0;
+    const double clampedMinPause = std::max(0.25, minPauseSeconds);
+
+    QVector<SpeechPauseCandidate> pauses;
+    if (m_timeline && totalDuration > 0.0) {
+        const QVector<float> peaks = m_timeline->mergedWaveformPeaks();
+        if (!peaks.isEmpty())
+            pauses = SpeechAnalysis::analyzePausesFromPeaks(peaks, totalDuration, clampedMinPause);
+    }
+    // Fallback pause detection from inter-subtitle silence gaps when waveform peaks are unavailable.
+    if (pauses.isEmpty() && proj.timeline.subtitleCues.size() >= 2) {
+        QVector<SubtitleCue> sorted = proj.timeline.subtitleCues;
+        std::sort(sorted.begin(), sorted.end(), [](const SubtitleCue &a, const SubtitleCue &b) {
+            return a.timing.startTime < b.timing.startTime;
+        });
+        for (int i = 0; i + 1 < sorted.size(); ++i) {
+            const double gapStart = sorted[i].timing.endTime();
+            const double gapEnd = sorted[i + 1].timing.startTime;
+            const double gapDur = gapEnd - gapStart;
+            if (gapDur >= clampedMinPause) {
+                const double pad = std::min(0.12, gapDur * 0.2);
+                SpeechPauseCandidate c;
+                c.start = gapStart + pad;
+                c.end = gapEnd - pad;
+                c.duration = std::max(0.0, c.end - c.start);
+                c.confidence = 0.8;
+                c.rmsDb = -60.0;
+                if (c.duration >= 0.2)
+                    pauses.push_back(c);
+            }
+        }
+    }
+
+    const QVector<SpeechRepeatCandidate> repeats =
+        SpeechAnalysis::detectRepeatedTakes(proj.timeline.subtitleCues);
+
+    QVariantList items;
+    int pauseIdx = 0;
+    for (const auto &p : pauses) {
+        ++pauseIdx;
+        items.append(QVariantMap{
+            {QStringLiteral("id"), QStringLiteral("pause-%1").arg(pauseIdx)},
+            {QStringLiteral("kind"), QStringLiteral("pause")},
+            {QStringLiteral("startTime"), p.start},
+            {QStringLiteral("endTime"), p.end},
+            {QStringLiteral("duration"), p.duration},
+            {QStringLiteral("timecodeText"),
+             QStringLiteral("%1 – %2").arg(formatSpeechTimecode(p.start), formatSpeechTimecode(p.end))},
+            {QStringLiteral("title"),
+             QStringLiteral("长停顿（%1s）").arg(p.duration, 0, 'f', 1)},
+            {QStringLiteral("reason"),
+             QStringLiteral("检测到静音气口，可剪除加速节奏")},
+            {QStringLiteral("selected"), true},
+            {QStringLiteral("similarity"), 0.0},
+        });
+    }
+    int repeatIdx = 0;
+    for (const auto &r : repeats) {
+        ++repeatIdx;
+        const double dur = std::max(0.0, r.suggestedCutEnd - r.suggestedCutStart);
+        items.append(QVariantMap{
+            {QStringLiteral("id"), QStringLiteral("repeat-%1").arg(repeatIdx)},
+            {QStringLiteral("kind"), QStringLiteral("repeat")},
+            {QStringLiteral("startTime"), r.suggestedCutStart},
+            {QStringLiteral("endTime"), r.suggestedCutEnd},
+            {QStringLiteral("duration"), dur},
+            {QStringLiteral("timecodeText"),
+             QStringLiteral("%1 – %2").arg(formatSpeechTimecode(r.suggestedCutStart),
+                                           formatSpeechTimecode(r.suggestedCutEnd))},
+            {QStringLiteral("title"),
+             QStringLiteral("重复重录（相似度 %1%）").arg(int(std::lround(r.similarity * 100.0)))},
+            {QStringLiteral("reason"),
+             r.reason.isEmpty() ? QStringLiteral("疑似口误重录，建议保留后一条") : r.reason},
+            {QStringLiteral("selected"), true},
+            {QStringLiteral("similarity"), r.similarity},
+        });
+    }
+
+    std::sort(items.begin(), items.end(), [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("startTime")).toDouble() <
+               b.toMap().value(QStringLiteral("startTime")).toDouble();
+    });
+
+    m_speechReviewItems = items;
+    m_speechReviewScanning = false;
+    if (items.isEmpty()) {
+        m_speechReviewSummary =
+            QStringLiteral("未检测到明显长停顿或重复句（可先转写字幕或导入 SRT）。");
+    } else {
+        m_speechReviewSummary =
+            QStringLiteral("已发现 %1 处停顿、%2 处重复句，可逐条预览并勾选剪除。")
+                .arg(pauses.size())
+                .arg(repeats.size());
+        if (m_timeline) {
+            QVariantList inkRanges;
+            for (const QVariant &v : items) {
+                const QVariantMap m = v.toMap();
+                inkRanges.append(QVariantMap{
+                    {QStringLiteral("startTime"), m.value(QStringLiteral("startTime")).toDouble()},
+                    {QStringLiteral("endTime"), m.value(QStringLiteral("endTime")).toDouble()},
+                    {QStringLiteral("track"), QStringLiteral("primary")},
+                    {QStringLiteral("kind"), QStringLiteral("cut")},
+                    {QStringLiteral("label"), m.value(QStringLiteral("title")).toString()},
+                });
+            }
+            const double firstT = items.first().toMap().value(QStringLiteral("startTime")).toDouble();
+            m_timeline->showAgentTimelineFeedback(
+                firstT, QStringLiteral("口播精剪候选（%1 处）").arg(items.size()), inkRanges, 6000);
+        }
+    }
+    emit speechReviewChanged();
+}
+
+void EditorAiAssistantController::toggleSpeechReviewItem(const QString &itemId) {
+    bool changedAny = false;
+    for (QVariant &v : m_speechReviewItems) {
+        QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == itemId) {
+            m.insert(QStringLiteral("selected"), !m.value(QStringLiteral("selected")).toBool());
+            v = m;
+            changedAny = true;
+            break;
+        }
+    }
+    if (changedAny)
+        emit speechReviewChanged();
+}
+
+void EditorAiAssistantController::selectSpeechReviewKind(const QString &kind, bool selected) {
+    bool changedAny = false;
+    for (QVariant &v : m_speechReviewItems) {
+        QVariantMap m = v.toMap();
+        const QString itemKind = m.value(QStringLiteral("kind")).toString();
+        const bool nextSelected =
+            (kind == QLatin1String("none")) ? false
+            : (kind == QLatin1String("all") || itemKind == kind) ? selected
+                                                                 : m.value(QStringLiteral("selected")).toBool();
+        if (m.value(QStringLiteral("selected")).toBool() != nextSelected) {
+            m.insert(QStringLiteral("selected"), nextSelected);
+            v = m;
+            changedAny = true;
+        }
+    }
+    if (changedAny)
+        emit speechReviewChanged();
+}
+
+void EditorAiAssistantController::previewSpeechReviewItem(const QString &itemId) {
+    for (const QVariant &v : m_speechReviewItems) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() != itemId)
+            continue;
+        const double startTime = m.value(QStringLiteral("startTime")).toDouble();
+        const double endTime = m.value(QStringLiteral("endTime")).toDouble();
+        const double seekTo = std::max(0.0, startTime - 0.35);
+        if (m_playback)
+            m_playback->seek(seekTo, true);
+        else if (m_owner && m_owner->playbackController())
+            m_owner->playbackController()->seek(seekTo, true);
+        if (m_timeline) {
+            const QVariantList ink{
+                QVariantMap{
+                    {QStringLiteral("startTime"), startTime},
+                    {QStringLiteral("endTime"), endTime},
+                    {QStringLiteral("track"), QStringLiteral("primary")},
+                    {QStringLiteral("kind"), QStringLiteral("cut")},
+                    {QStringLiteral("label"), m.value(QStringLiteral("title")).toString()},
+                },
+            };
+            m_timeline->showAgentTimelineFeedback(
+                startTime, QStringLiteral("预览候选：%1").arg(m.value(QStringLiteral("title")).toString()),
+                ink, 5000);
+        }
+        break;
+    }
+}
+
+void EditorAiAssistantController::applySelectedSpeechCuts() {
+    if (!m_store || !m_bridge)
+        return;
+    QJsonArray ranges;
+    for (const QVariant &v : m_speechReviewItems) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("selected")).toBool()) {
+            ranges.append(QJsonObject{
+                {QStringLiteral("startTime"), m.value(QStringLiteral("startTime")).toDouble()},
+                {QStringLiteral("endTime"), m.value(QStringLiteral("endTime")).toDouble()},
+            });
+        }
+    }
+    if (ranges.isEmpty())
+        return;
+    const QJsonArray actions{
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("cutTimeline")},
+            {QStringLiteral("ranges"), ranges},
+        },
+    };
+    const QJsonObject res = m_bridge->executeActions(actions, QStringLiteral("口播精剪"));
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        m_lastEditCanUndo = m_store->canUndo();
+        m_lastAiEditRevision = m_store->revision();
+        m_speechReviewItems.clear();
+        m_speechReviewSummary =
+            QStringLiteral("已剪除 %1 处候选片段（可一键撤销）。").arg(ranges.size());
+        emit speechReviewChanged();
+        emit stateChanged();
+    } else {
+        const QString err = res.value(QStringLiteral("error")).toString();
+        m_speechReviewSummary =
+            err.isEmpty() ? QStringLiteral("无法应用剪除，请检查主轨是否已锁定。") : err;
+        emit speechReviewChanged();
+    }
+}
+
+void EditorAiAssistantController::transcribeProjectSpeech(const QString &optionalSrtPath) {
+    if (!m_store || m_transcribingSpeech)
+        return;
+    m_transcribingSpeech = true;
+    emit speechReviewChanged();
+
+    QString localPath = optionalSrtPath.trimmed();
+    if (localPath.startsWith(QLatin1String("file:"), Qt::CaseInsensitive))
+        localPath = QUrl(localPath).toLocalFile();
+
+    const RecorderProject proj = m_store->project();
+    QString err;
+    QVector<SubtitleCue> merged;
+
+    if (!localPath.isEmpty()) {
+        merged = WindowsSpeechTranscriber::importSrtFile(localPath, proj.timeline.subtitleCues, &err);
+    } else {
+        const AsrAvailability asr = WindowsSpeechTranscriber::probeAvailability(m_preferences);
+        QString audioPath;
+        if (proj.media && proj.media->microphone && !proj.media->microphone->relativePath.isEmpty())
+            audioPath = QDir(m_packagePath).filePath(proj.media->microphone->relativePath);
+        if ((audioPath.isEmpty() || !QFileInfo::exists(audioPath)) && proj.media)
+            audioPath = QDir(m_packagePath).filePath(proj.media->screen.relativePath);
+        if (!QFileInfo::exists(audioPath)) {
+            err = QStringLiteral("未找到可转写的音频或录屏素材文件。");
+        } else if (asr.effectiveBackend == QLatin1String("whisperApi") && m_preferences) {
+            const QString baseUrl = m_preferences->asrApiUrl().isEmpty()
+                                        ? m_preferences->aiApiBaseUrl()
+                                        : m_preferences->asrApiUrl();
+            const auto raw = WindowsSpeechTranscriber::transcribeWithWhisperApi(
+                audioPath, baseUrl, m_preferences->aiApiKey(), m_preferences->asrModel(), {}, &err);
+            if (err.isEmpty())
+                merged = SpeechAnalysis::alignSubtitlesPreservingEdits(proj.timeline.subtitleCues, raw);
+        } else if (asr.effectiveBackend == QLatin1String("whisperCli") && !asr.whisperCliPath.isEmpty()) {
+            const auto raw = WindowsSpeechTranscriber::transcribeWithWhisperCli(
+                audioPath, asr.whisperCliPath, {}, {}, &err);
+            if (err.isEmpty())
+                merged = SpeechAnalysis::alignSubtitlesPreservingEdits(proj.timeline.subtitleCues, raw);
+        } else {
+            err = QStringLiteral(
+                "未配置语音转写服务：可在「设置 → AI」配置 Whisper API / whisper-cli，或直接点击「导入 SRT」。");
+        }
+    }
+
+    m_transcribingSpeech = false;
+    if (!err.isEmpty()) {
+        m_speechReviewSummary = err;
+        emit speechReviewChanged();
+        return;
+    }
+    if (merged.isEmpty()) {
+        m_speechReviewSummary = QStringLiteral("未解析到有效字幕条目。");
+        emit speechReviewChanged();
+        return;
+    }
+    ProjectTimeline updatedTimeline = proj.timeline;
+    updatedTimeline.subtitleCues = merged;
+    m_store->replaceTimeline(updatedTimeline, QStringLiteral("导入/转写字幕"));
+    m_lastEditCanUndo = m_store->canUndo();
+    m_lastAiEditRevision = m_store->revision();
+    m_speechReviewSummary =
+        QStringLiteral("已同步 %1 条字幕（保留已手动编辑条目）。").arg(merged.size());
+    emit stateChanged();
+    emit speechReviewChanged();
 }
 
 } // namespace dogsc

@@ -472,6 +472,46 @@ class PlaybackControllerTests : public QObject {
         QVERIFY(!rig.controller.endpoints());
         QCOMPARE(rig.controller.outputTime(), 0.0);
     }
+
+    void phase8MonitorSpeedAndLoopPlaybackContract() {
+        Rig rig;
+        installReady(rig, media(1, 6.0));
+
+        // 1. Default playback rate is 1.0x and clamps cleanly to [0.5x, 2.0x].
+        QCOMPARE(rig.controller.playbackRate(), 1.0f);
+        rig.controller.setPlaybackRate(3.5f);
+        QCOMPARE(rig.controller.playbackRate(), 2.0f);
+        rig.controller.setPlaybackRate(0.1f);
+        QCOMPARE(rig.controller.playbackRate(), 0.5f);
+        rig.controller.setPlaybackRate(1.5f);
+        QCOMPARE(rig.controller.playbackRate(), 1.5f);
+
+        // 2. Starting playback propagates the configured rate; live rate change updates transport immediately.
+        rig.controller.togglePlayback();
+        QVERIFY(rig.controller.isPlaying());
+        QVERIFY(rig.camera().land());
+        QCOMPARE(rig.screen().playbackRate, 1.5f);
+        QCOMPARE(rig.camera().playbackRate, 1.5f);
+        rig.controller.setPlaybackRate(2.0f);
+        QCOMPARE(rig.screen().playbackRate, 2.0f);
+
+        // 3. Loop playback enabled wraps didPlayToEnd back to 0.0 while keeping playback active.
+        QCOMPARE(rig.controller.loopPlaybackEnabled(), false);
+        rig.controller.setLoopPlaybackEnabled(true);
+        QCOMPARE(rig.controller.loopPlaybackEnabled(), true);
+        rig.screen().pending.clear();
+        rig.screen().didPlayToEnd();
+        QTRY_VERIFY(!rig.screen().pending.isEmpty());
+        QCOMPARE(rig.screen().pending.last().time, 0.0);
+        QVERIFY(rig.screen().land());
+        QVERIFY(rig.controller.isPlaying());
+        QVERIFY(rig.camera().land());
+
+        // 4. Disabling loop playback stops cleanly at end.
+        rig.controller.setLoopPlaybackEnabled(false);
+        rig.screen().didPlayToEnd();
+        QTRY_VERIFY(!rig.controller.isPlaying());
+    }
 };
 QTEST_GUILESS_MAIN(PlaybackControllerTests)
 #include "PlaybackControllerTests.moc"

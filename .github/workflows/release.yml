@@ -102,7 +102,7 @@ jobs:
           ### 对应上游主仓库基线
           - **上游原版仓库**：[laogou717/dogsc](https://github.com/laogou717/dogsc)
           - **对应上游版本**：[$ver](https://github.com/laogou717/dogsc/releases/tag/$tag)
-          - **对应上游 Commit**：[532241918aa390b93f94ccc7608ec8f4ce234999](https://github.com/laogou717/dogsc/commit/532241918aa390b93f94ccc7608ec8f4ce234999)
+          - **对应上游 Commit**：[dde23d711cd3600147b6cf23e3f775aff3d82336](https://github.com/laogou717/dogsc/commit/dde23d711cd3600147b6cf23e3f775aff3d82336)
 
           ### 下载说明
           - **安装包（推荐）**：``DogSC-v$ver-win64-setup.exe`` — 支持用户级免管理员安装、``.dogsc`` 文件关联，以及可选将 ``dogsc-cli.exe`` 加入 ``PATH``。

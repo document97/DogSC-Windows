@@ -218,6 +218,7 @@ class EditorCanvasInteractionController : public QObject {
     Q_INVOKABLE void updateCameraFramingPan(double dx, double dy);
     Q_INVOKABLE void endCameraFramingPan(bool commit);
     Q_INVOKABLE void adjustCameraFramingScale(double wheelDeltaSteps);
+    Q_INVOKABLE bool scaleSelectedTargetByWheel(double angleDeltaY, bool ctrlHeld);
 
   signals:
     void overlayChanged();

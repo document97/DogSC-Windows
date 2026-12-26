@@ -11,6 +11,7 @@
 #include "core/FocusScene.h"
 #include "core/FrameDecoration.h"
 #include "core/FrameScene.h"
+#include "core/HtmlMotionEditing.h"
 #include "core/MediaAnalysis.h"
 #include "core/Geometry.h"
 #include "core/IsoMediaTracks.h"
@@ -26,6 +27,8 @@
 #include "core/SubtitleSrt.h"
 #include "core/RecorderProject.h"
 #include "core/ScreenMotion.h"
+#include "core/SoundSynth.h"
+#include "core/SpeechAnalysis.h"
 #include "core/StickerTransition.h"
 #include "core/Timeline.h"
 #include "core/Zoom.h"
@@ -2588,6 +2591,303 @@ class CoreTests : public QObject {
         QCOMPARE(clickCount, 1);
         QCOMPARE(pushCount, 1);
         QCOMPARE(relCount, 1);
+    }
+
+    void phase8TrackLocksMarkersAndSeamContract() {
+        // 1. TimelineTrackLocks omitted from JSON when empty; round-trips when populated.
+        ProjectTimeline defaultTimeline;
+        QVERIFY(defaultTimeline.trackLocks.isEmpty());
+        QVERIFY(!defaultTimeline.encode().contains(QStringLiteral("trackLocks")));
+
+        TimelineTrackLocks locks;
+        locks.setLocked(QStringLiteral("zoom"), true);
+        locks.setLocked(QStringLiteral("audio"), true);
+        locks.setLocked(QStringLiteral("subtitles"), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("zoom")), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("audio")), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("subtitles")), true);
+        QCOMPARE(locks.isLocked(QStringLiteral("primary")), false);
+        const auto decodedLocks = TimelineTrackLocks::decode(locks.encode());
+        QCOMPARE(decodedLocks, locks);
+
+        // 2. Ripple deletion skips locked zoom & audio tracks while still rippling unlocked tracks.
+        ProjectTimeline tl = materializedTimeline(ProjectTimeline{}, 12.0);
+        tl = splitPrimarySegment(tl, 4.0, QStringLiteral("seg-mid"), 12.0);
+        tl = splitPrimarySegment(tl, 8.0, QStringLiteral("seg-right"), 12.0);
+        ZoomClip z;
+        z.id = QStringLiteral("z-1");
+        z.startTime = 9.0;
+        z.endTime = 11.0;
+        z.scale = 1.6;
+        tl.zoomClips = {z};
+        AudioClip a;
+        a.id = QStringLiteral("a-1");
+        a.role = QStringLiteral("voiceover");
+        a.sourcePath = QStringLiteral("media/voiceover/a.m4a");
+        a.timing = {9.0, 2.0};
+        tl.audioClips = {a};
+        SubtitleCue sub;
+        sub.id = QStringLiteral("s-1");
+        sub.timing = {9.0, 2.0};
+        sub.text = QStringLiteral("subtitle");
+        tl.subtitleCues = {sub};
+
+        tl.trackLocks.zoom = true;
+        tl.trackLocks.audio = true;
+        tl.trackLocks.subtitles = false;
+
+        const ProjectTimeline afterRemove = removePrimarySegment(tl, QStringLiteral("seg-mid"), 12.0);
+        QVERIFY(afterRemove.sourceSequence.segments.has_value());
+        QCOMPARE(afterRemove.sourceSequence.segments->size(), 2);
+        // Locked zoom & audio remain untouched at 9.0s; unlocked subtitle ripples by -4.0s to 5.0s.
+        QCOMPARE(afterRemove.zoomClips.size(), 1);
+        QVERIFY(std::abs(afterRemove.zoomClips.first().startTime - 9.0) < 1e-4);
+        QCOMPARE(afterRemove.audioClips.size(), 1);
+        QVERIFY(std::abs(afterRemove.audioClips.first().timing.startTime - 9.0) < 1e-4);
+        QCOMPARE(afterRemove.audioClips.first().isVoiceover(), true);
+        QCOMPARE(afterRemove.subtitleCues.size(), 1);
+        QVERIFY(std::abs(afterRemove.subtitleCues.first().timing.startTime - 5.0) < 1e-4);
+
+        // 3. Source-aware RecordingMarker round-trips label, sourceId, and sourceTime.
+        RecordingMarker m;
+        m.id = QStringLiteral("00000000-0000-4000-8000-000000000101");
+        m.sourceTime = 3.25;
+        m.number = 1;
+        m.sourceId = QStringLiteral("00000000-0000-4000-8000-000000000202");
+        m.label = QStringLiteral("关键演示");
+        RecorderProject markerProj;
+        markerProj.createdAt = QDateTime::currentDateTimeUtc();
+        markerProj.recordingMarkers = {m};
+        const auto decodedMarkerProj = RecorderProject::decode(markerProj.encode());
+        QCOMPARE(decodedMarkerProj.recordingMarkers.size(), 1);
+        QCOMPARE(decodedMarkerProj.recordingMarkers.first(), m);
+
+        // 4. Seam inspection, gap recovery, and adjacent join enforce same resolvedSourceId.
+        const auto &afterSegs = *afterRemove.sourceSequence.segments;
+        const QString leftId = afterSegs[0].id;
+        const QString rightId = afterSegs[1].id;
+        const auto gapSeam = inspectPrimarySeam(afterRemove, leftId, rightId, 12.0);
+        QCOMPARE(gapSeam.sameSource, true);
+        QCOMPARE(gapSeam.canJoin, false);
+        QCOMPARE(gapSeam.canRecoverGap, true);
+        QVERIFY(std::abs(gapSeam.gapDuration - 4.0) < 1e-4);
+
+        const ProjectTimeline recovered =
+            restorePrimaryGap(afterRemove, leftId, rightId, QStringLiteral("seg-restored"), 12.0);
+        QVERIFY(recovered.sourceSequence.segments.has_value());
+        QCOMPARE(recovered.sourceSequence.segments->size(), 3);
+        const auto flushSeam = inspectPrimarySeam(recovered, leftId, QStringLiteral("seg-restored"), 12.0);
+        QCOMPARE(flushSeam.sameSource, true);
+        QCOMPARE(flushSeam.canJoin, true);
+        QCOMPARE(flushSeam.canRecoverGap, false);
+
+        const ProjectTimeline joined =
+            mergeAdjacentPrimarySegments(recovered, leftId, QStringLiteral("seg-restored"), 12.0);
+        QVERIFY(joined.sourceSequence.segments.has_value());
+        QCOMPARE(joined.sourceSequence.segments->size(), 2);
+
+        // Different sourceId seam must disallow both join and gap recovery.
+        ProjectTimeline crossSource = recovered;
+        (*crossSource.sourceSequence.segments)[1].sourceId = QStringLiteral("other-source");
+        const auto &crossSegs = *crossSource.sourceSequence.segments;
+        const auto crossSeam =
+            inspectPrimarySeam(crossSource, crossSegs[0].id, crossSegs[1].id, 12.0);
+        QCOMPARE(crossSeam.sameSource, false);
+        QCOMPARE(crossSeam.canJoin, false);
+        QCOMPARE(crossSeam.canRecoverGap, false);
+    }
+
+    void phase9MediaFoldersTitleStyleAndHtmlEditingContract() {
+        // 1. MediaFolder + ProjectMediaAsset::folderId JSON round-trip & backward compatibility.
+        RecorderProject proj;
+        proj.createdAt = QDateTime::currentDateTimeUtc();
+        MediaFolder folder;
+        folder.id = QStringLiteral("00000000-0000-4000-8000-000000000901");
+        folder.name = QStringLiteral("B-Roll 素材");
+        proj.timeline.mediaFolders = {folder};
+
+        ProjectMediaAsset asset;
+        asset.id = QStringLiteral("00000000-0000-4000-8000-000000000902");
+        asset.kind = ProjectMediaAsset::Kind::video;
+        asset.name = QStringLiteral("clip_01.mp4");
+        asset.relativePath = QStringLiteral("media/clip_01.mp4");
+        asset.duration = 8.5;
+        asset.folderId = folder.id;
+        proj.timeline.mediaAssets = {asset};
+
+        // 2. EditableTitleSpec on StickerClip JSON round-trip.
+        StickerClip titleClip;
+        titleClip.id = QStringLiteral("00000000-0000-4000-8000-000000000903");
+        titleClip.relativePath = QStringLiteral("media/titles/00000000-0000-4000-8000-000000000903.png");
+        titleClip.timing = OverlayTiming{1.0, 4.0};
+        EditableTitleSpec spec;
+        spec.text = QStringLiteral("DogSC Phase 9");
+        spec.subtitle = QStringLiteral("Portable Title Artwork");
+        spec.preset = QStringLiteral("editorial");
+        spec.fontWeight = 800;
+        spec.textColor = HexColor{0xFFFFFF};
+        spec.accentColor = HexColor{0x38BDF8};
+        spec.alignment = QStringLiteral("left");
+        spec.glyphShadowEnabled = true;
+        spec.glyphShadowRadius = 22.0;
+        titleClip.titleSpec = spec;
+        QCOMPARE(titleClip.isTitle(), true);
+
+        StickerClip plainSticker;
+        plainSticker.id = QStringLiteral("00000000-0000-4000-8000-000000000904");
+        plainSticker.relativePath = QStringLiteral("media/logo.png");
+        plainSticker.timing = OverlayTiming{0.5, 2.0};
+        QCOMPARE(plainSticker.isTitle(), false);
+        proj.timeline.stickerClips = {titleClip, plainSticker};
+
+        const QJsonObject encoded = proj.encode();
+        const auto decoded = RecorderProject::decode(encoded);
+        QCOMPARE(decoded.timeline.mediaFolders.size(), 1);
+        QCOMPARE(decoded.timeline.mediaFolders.first(), folder);
+        QCOMPARE(decoded.timeline.mediaAssets.size(), 1);
+        QCOMPARE(decoded.timeline.mediaAssets.first().folderId, std::optional<QString>(folder.id));
+        QCOMPARE(decoded.timeline.stickerClips.size(), 2);
+        QCOMPARE(decoded.timeline.stickerClips[0].isTitle(), true);
+        QCOMPARE(*decoded.timeline.stickerClips[0].titleSpec, spec);
+        QCOMPARE(decoded.timeline.stickerClips[1].isTitle(), false);
+        QVERIFY(!decoded.timeline.stickerClips[1].encode().contains(QStringLiteral("titleSpec")));
+
+        // Empty mediaFolders / folderId are omitted for v0.3.1 JSON compatibility.
+        ProjectTimeline emptyTl;
+        QVERIFY(!emptyTl.encode().contains(QStringLiteral("mediaFolders")));
+
+        // 3. HtmlMotionEditing: editable text + grouped color swatch round-trip preserving <script> & rgba alpha.
+        const QString sampleHtml = QStringLiteral(
+            "<!doctype html><html><head><style>"
+            ":root { --accent: #3B82F6; --accent-dup: #3b82f6; --surface: #111827; }"
+            ".card { background: rgba(59, 130, 246, 0.35); color: var(--accent); }"
+            "</style></head><body>"
+            "<h1 data-dogsc-text=\"headline\">Original Title</h1>"
+            "<p data-dogsc-text=\"subtitle\">Sub Copy</p>"
+            "<script>window.render = function(t){ return t * 2; };</script>"
+            "</body></html>");
+
+        const auto texts = HtmlMotionEditing::parseEditableTexts(sampleHtml);
+        QCOMPARE(texts.size(), 2);
+        QCOMPARE(texts[0].id, QStringLiteral("text:headline"));
+        QCOMPARE(texts[0].text, QStringLiteral("Original Title"));
+        QCOMPARE(texts[1].id, QStringLiteral("text:subtitle"));
+
+        const QString updatedTextHtml =
+            HtmlMotionEditing::applyTextEdit(sampleHtml, texts[0].id, QStringLiteral("Updated & Live"));
+        QVERIFY(updatedTextHtml.contains(QStringLiteral("Updated &amp; Live")));
+        QVERIFY(updatedTextHtml.contains(QStringLiteral("window.render = function(t){ return t * 2; };")));
+
+        const auto swatches = HtmlMotionEditing::parseColorSwatches(updatedTextHtml);
+        QVERIFY(swatches.size() >= 2);
+        // Identical #3B82F6 / #3b82f6 collapse into one shared swatch.
+        int accentSwatchIdx = -1;
+        for (int i = 0; i < swatches.size(); ++i) {
+            if (swatches[i].hexColor == QStringLiteral("#3B82F6")) {
+                accentSwatchIdx = i;
+                break;
+            }
+        }
+        QVERIFY(accentSwatchIdx >= 0);
+        QVERIFY(swatches[accentSwatchIdx].cssVariables.size() >= 2);
+
+        const QString recoloredHtml = HtmlMotionEditing::applyColorSwatchEdit(
+            updatedTextHtml, swatches[accentSwatchIdx].id, QStringLiteral("#22C55E"));
+        QVERIFY(recoloredHtml.contains(QStringLiteral("#22C55E")));
+        QVERIFY(recoloredHtml.contains(QStringLiteral("rgba(34, 197, 94, 0.35)")));
+        QVERIFY(recoloredHtml.contains(QStringLiteral("window.render = function(t){ return t * 2; };")));
+    }
+
+    void phase10SpeechAnalysisAndSoundSynthContract() {
+        // 1. SpeechAnalysis::analyzePausesFromWaveform detects silence between two spoken tones.
+        constexpr int kSampleRate = 16000;
+        QVector<float> pcm(kSampleRate * 3, 0.0f); // 3.0s total: [0..1s] tone, [1..2s] silence, [2..3s] tone
+        for (int i = 0; i < kSampleRate; ++i) {
+            const float s = 0.45f * std::sin(2.0f * 3.1415926f * 440.0f * i / kSampleRate);
+            pcm[i] = s;
+            pcm[kSampleRate * 2 + i] = s;
+        }
+        const auto pauses = SpeechAnalysis::analyzePausesFromWaveform(pcm, kSampleRate, 0.45, -38.0);
+        QCOMPARE(pauses.size(), 1);
+        QVERIFY(pauses.first().start >= 0.95 && pauses.first().start <= 1.15);
+        QVERIFY(pauses.first().end >= 1.85 && pauses.first().end <= 2.05);
+        QVERIFY(pauses.first().duration >= 0.80);
+        QVERIFY(pauses.first().confidence > 0.5);
+
+        // 2. SpeechAnalysis::detectRepeatedTakes flags both Chinese false starts and English retakes.
+        SubtitleCue zh1;
+        zh1.id = QStringLiteral("00000000-0000-4000-8000-000000001001");
+        zh1.timing = OverlayTiming{0.5, 1.2};
+        zh1.text = QStringLiteral("今天我们来演示");
+        SubtitleCue zh2;
+        zh2.id = QStringLiteral("00000000-0000-4000-8000-000000001002");
+        zh2.timing = OverlayTiming{2.0, 2.5};
+        zh2.text = QStringLiteral("今天我们来演示全新的语音剪辑功能");
+
+        SubtitleCue en1;
+        en1.id = QStringLiteral("00000000-0000-4000-8000-000000001003");
+        en1.timing = OverlayTiming{12.0, 1.5};
+        en1.text = QStringLiteral("Let us open the timeline editor now");
+        SubtitleCue en2;
+        en2.id = QStringLiteral("00000000-0000-4000-8000-000000001004");
+        en2.timing = OverlayTiming{14.0, 1.8};
+        en2.text = QStringLiteral("Let us open the timeline editor now!");
+
+        const auto repeats = SpeechAnalysis::detectRepeatedTakes({zh1, zh2, en1, en2});
+        QCOMPARE(repeats.size(), 2);
+        QCOMPARE(repeats[0].firstCueId, zh1.id);
+        QCOMPARE(repeats[0].secondCueId, zh2.id);
+        QCOMPARE(repeats[1].firstCueId, en1.id);
+        QCOMPARE(repeats[1].secondCueId, en2.id);
+
+        // 3. SpeechAnalysis::alignSubtitlesPreservingEdits keeps manuallyEdited cues verbatim.
+        SubtitleCue manual = zh2;
+        manual.text = QStringLiteral("手动精修字幕（不可覆盖）");
+        manual.manuallyEdited = true;
+        SubtitleCue unedited = zh1;
+        unedited.manuallyEdited = false;
+
+        SubtitleCue incomingOverlap = zh2;
+        incomingOverlap.text = QStringLiteral("ASR 自动识别版本");
+        SubtitleCue incomingFresh;
+        incomingFresh.id = QStringLiteral("00000000-0000-4000-8000-000000001005");
+        incomingFresh.timing = OverlayTiming{6.0, 1.5};
+        incomingFresh.text = QStringLiteral("新增字幕条");
+
+        const auto aligned = SpeechAnalysis::alignSubtitlesPreservingEdits(
+            {unedited, manual}, {incomingOverlap, incomingFresh});
+        QCOMPARE(aligned.size(), 2);
+        QCOMPARE(aligned[0].id, manual.id);
+        QCOMPARE(aligned[0].text, QStringLiteral("手动精修字幕（不可覆盖）"));
+        QCOMPARE(aligned[0].manuallyEdited, true);
+        QCOMPARE(aligned[1].id, incomingFresh.id);
+
+        // 4. SoundSynth::writeWavFile produces valid RIFF/WAVE headers & non-zero PCM for multiple presets.
+        QTemporaryDir tmpDir;
+        QVERIFY(tmpDir.isValid());
+        for (const QString &preset : {QStringLiteral("whoosh"), QStringLiteral("pop"), QStringLiteral("chime")}) {
+            SoundSynthParams params;
+            params.preset = preset;
+            const QString wavPath = tmpDir.filePath(preset + QStringLiteral(".wav"));
+            QString err;
+            QVERIFY2(SoundSynth::writeWavFile(wavPath, params, &err), qPrintable(err));
+            QFile f(wavPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QByteArray bytes = f.readAll();
+            QVERIFY(bytes.size() > 44);
+            QCOMPARE(bytes.mid(0, 4), QByteArray("RIFF"));
+            QCOMPARE(bytes.mid(8, 4), QByteArray("WAVE"));
+            QCOMPARE(bytes.mid(12, 4), QByteArray("fmt "));
+            QCOMPARE(bytes.mid(36, 4), QByteArray("data"));
+            bool hasNonZero = false;
+            for (qsizetype i = 44; i < bytes.size(); ++i) {
+                if (bytes[i] != 0) {
+                    hasNonZero = true;
+                    break;
+                }
+            }
+            QVERIFY(hasNonZero);
+        }
     }
 };
 QTEST_GUILESS_MAIN(CoreTests)

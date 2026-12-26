@@ -1,16 +1,25 @@
 // Localhost-only HTTP JSON bridge implementation.
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include "EditorAgentBridge.h"
+#include "AgentMediaDownloader.h"
+#include "EditorLibraryController.h"
 #include "EditorWindowController.h"
+#include "WindowsSpeechTranscriber.h"
 #include "core/ProjectEditing.h"
+#include "core/SoundSynth.h"
+#include "core/SpeechAnalysis.h"
 #include "core/SubtitleSrt.h"
 #include "editor/ProjectCommand.h"
+#include "render/WebView2HtmlRenderer.h"
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QImage>
 #include <QJsonDocument>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
@@ -80,7 +89,122 @@ QString resolveSegmentId(const RecorderProject &proj, const QJsonObject &action,
     return {};
 }
 
+void appendInkRange(QVariantList &inkRanges, double startTime, double endTime,
+                    const QString &track, const QString &kind, const QString &label) {
+    const double s = std::max(0.0, startTime);
+    const double e = std::max(s + 0.12, endTime);
+    inkRanges.append(QVariantMap{
+        {QStringLiteral("startTime"), s},
+        {QStringLiteral("endTime"), e},
+        {QStringLiteral("track"), track},
+        {QStringLiteral("kind"), kind},
+        {QStringLiteral("label"), label},
+    });
+}
+
+bool resolveSpeechAnchorTiming(const QVector<SubtitleCue> &cues, const QJsonValue &anchorVal,
+                               double &outStart, double &outDuration) {
+    if (anchorVal.isNull() || anchorVal.isUndefined() || cues.isEmpty())
+        return false;
+    QString cueId;
+    QString phrase;
+    double leadIn = 0.0;
+    double tailOut = 0.0;
+    if (anchorVal.isString()) {
+        const QString s = anchorVal.toString().trimmed();
+        cueId = s;
+        phrase = s;
+    } else if (anchorVal.isObject()) {
+        const QJsonObject obj = anchorVal.toObject();
+        cueId = obj.value(QStringLiteral("cueId")).toString().trimmed();
+        if (cueId.isEmpty())
+            cueId = obj.value(QStringLiteral("subtitleCueId")).toString().trimmed();
+        phrase = obj.value(QStringLiteral("phrase")).toString().trimmed();
+        if (phrase.isEmpty())
+            phrase = obj.value(QStringLiteral("text")).toString().trimmed();
+        leadIn = std::clamp(obj.value(QStringLiteral("leadIn")).toDouble(0.0), 0.0, 2.0);
+        tailOut = std::clamp(obj.value(QStringLiteral("tailOut")).toDouble(0.0), 0.0, 4.0);
+    }
+    const SubtitleCue *matched = nullptr;
+    if (!cueId.isEmpty()) {
+        for (const auto &c : cues) {
+            if (c.id.compare(cueId, Qt::CaseInsensitive) == 0) {
+                matched = &c;
+                break;
+            }
+        }
+    }
+    if (!matched && !phrase.isEmpty()) {
+        for (const auto &c : cues) {
+            if (c.text.contains(phrase, Qt::CaseInsensitive)) {
+                matched = &c;
+                break;
+            }
+        }
+    }
+    if (!matched)
+        return false;
+    outStart = std::max(0.0, matched->timing.startTime - leadIn);
+    outDuration = std::max(0.4, matched->timing.duration + leadIn + tailOut);
+    return true;
+}
+
+ProjectMediaAsset::Kind inferMediaAssetKind(const QString &filePath) {
+    const QString ext = QFileInfo(filePath).suffix().toLower();
+    if (ext == QLatin1String("png") || ext == QLatin1String("jpg") || ext == QLatin1String("jpeg") ||
+        ext == QLatin1String("webp") || ext == QLatin1String("gif") || ext == QLatin1String("svg") ||
+        ext == QLatin1String("bmp"))
+        return ProjectMediaAsset::Kind::image;
+    if (ext == QLatin1String("wav") || ext == QLatin1String("mp3") || ext == QLatin1String("m4a") ||
+        ext == QLatin1String("aac") || ext == QLatin1String("ogg") || ext == QLatin1String("flac"))
+        return ProjectMediaAsset::Kind::audio;
+    return ProjectMediaAsset::Kind::video;
+}
+
+QString mediaKindToString(ProjectMediaAsset::Kind kind) {
+    switch (kind) {
+    case ProjectMediaAsset::Kind::image: return QStringLiteral("image");
+    case ProjectMediaAsset::Kind::audio: return QStringLiteral("audio");
+    case ProjectMediaAsset::Kind::video: return QStringLiteral("video");
+    }
+    return QStringLiteral("video");
+}
+
 } // namespace
+
+QStringList EditorAgentBridge::allowedTemplateNames() {
+    return {
+        QStringLiteral("DogSC-Guide.md"),
+        QStringLiteral("DogSC-Skill.md"),
+        QStringLiteral("DogSCMotion.js"),
+        QStringLiteral("Skill-MotionPackaging.md"),
+        QStringLiteral("Skill-SpeechCut.md"),
+        QStringLiteral("Skill-Subtitles.md"),
+    };
+}
+
+QString EditorAgentBridge::resolveAgentTemplatePath(const QString &fileName) {
+    const QString trimmed = fileName.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QLatin1Char('/')) ||
+        trimmed.contains(QLatin1Char('\\')) || trimmed.contains(QStringLiteral(".."))) {
+        return {};
+    }
+    if (!allowedTemplateNames().contains(trimmed))
+        return {};
+    const QStringList roots = {
+        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("resources/agent")),
+#ifdef DOGSC_SOURCE_DIR
+        QDir(QStringLiteral(DOGSC_SOURCE_DIR)).filePath(QStringLiteral("resources/agent")),
+#endif
+        QDir::current().filePath(QStringLiteral("resources/agent")),
+    };
+    for (const QString &root : roots) {
+        const QString candidate = QDir(root).filePath(trimmed);
+        if (QFileInfo::exists(candidate) && QFileInfo(candidate).isFile())
+            return candidate;
+    }
+    return {};
+}
 
 EditorAgentBridge::EditorAgentBridge(EditorWindowController *owner, QObject *parent)
     : QObject(parent), m_owner(owner),
@@ -513,7 +637,8 @@ QJsonObject EditorAgentBridge::analyzePauseGroupsJson(double minPauseDuration) c
 
 QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
                                                  RecorderProject &working, QStringList &notes,
-                                                 bool &needsSeek, double &seekTarget) {
+                                                 bool &needsSeek, double &seekTarget,
+                                                 QVariantList &inkRanges, double &inspectionTime) {
     const QString type = action.value(QStringLiteral("type")).toString();
     const double dur = m_timeline ? std::max(m_timeline->duration(), 1.0) : 10.0;
     const double fullSrc = m_timeline ? m_timeline->fullSourceDuration() : dur;
@@ -522,6 +647,7 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
     if (type == QLatin1String("seek")) {
         seekTarget = std::clamp(action.value(QStringLiteral("time")).toDouble(0.0), 0.0, dur);
         needsSeek = true;
+        inspectionTime = seekTarget;
         notes.push_back(QStringLiteral("定位到 %1s").arg(seekTarget, 0, 'f', 2));
         return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}};
     }
@@ -888,6 +1014,560 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
                 {QStringLiteral("cutDuration"), totalCut},
                 {QStringLiteral("cutRanges"), cutRangesJson}};
     }
+    if (type == QLatin1String("media_list")) {
+        QJsonArray sourcesArr, assetsArr, foldersArr, soundtracksArr;
+        for (const auto &s : working.additionalSources) {
+            sourcesArr.append(QJsonObject{
+                {QStringLiteral("id"), s.id},
+                {QStringLiteral("name"), s.title},
+                {QStringLiteral("relativePath"), s.media.screen.relativePath},
+                {QStringLiteral("duration"), s.duration},
+            });
+        }
+        for (const auto &a : working.timeline.mediaAssets) {
+            QJsonObject obj{
+                {QStringLiteral("id"), a.id},
+                {QStringLiteral("name"), a.name},
+                {QStringLiteral("kind"), mediaKindToString(a.kind)},
+                {QStringLiteral("relativePath"), a.relativePath},
+                {QStringLiteral("duration"), a.duration},
+            };
+            if (a.folderId && !a.folderId->isEmpty())
+                obj.insert(QStringLiteral("folderId"), *a.folderId);
+            assetsArr.append(obj);
+        }
+        for (const auto &f : working.timeline.mediaFolders) {
+            foldersArr.append(QJsonObject{
+                {QStringLiteral("id"), f.id},
+                {QStringLiteral("name"), f.name},
+            });
+        }
+        if (m_owner && m_owner->library()) {
+            for (const auto &v : m_owner->library()->builtInSoundtracks())
+                soundtracksArr.append(QJsonObject::fromVariantMap(v.toMap()));
+        }
+        notes.push_back(QStringLiteral("读取素材库（%1 个素材）").arg(assetsArr.size()));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("recordingSources"), sourcesArr},
+                {QStringLiteral("mediaAssets"), assetsArr},
+                {QStringLiteral("mediaFolders"), foldersArr},
+                {QStringLiteral("builtInSoundtracks"), soundtracksArr}};
+    }
+    if (type == QLatin1String("media_import")) {
+        const QString srcPath = action.value(QStringLiteral("path")).toString().trimmed();
+        if (srcPath.isEmpty() || !QFileInfo::exists(srcPath)) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("待导入文件不存在")}};
+        }
+        const QString relDir = QStringLiteral("media/imported");
+        const QString absDir = QDir(m_packagePath).filePath(relDir);
+        QDir().mkpath(absDir);
+        const QFileInfo fi(srcPath);
+        const QString assetId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+        const QString dstName =
+            fi.completeBaseName() + QLatin1Char('_') + assetId.left(6).toLower() +
+            (fi.suffix().isEmpty() ? QString{} : QLatin1Char('.') + fi.suffix());
+        const QString dstPath = QDir(absDir).filePath(dstName);
+        if (!QFile::copy(srcPath, dstPath)) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("复制素材文件失败")}};
+        }
+        ProjectMediaAsset asset;
+        asset.id = assetId;
+        asset.name = action.value(QStringLiteral("name")).toString(fi.fileName()).trimmed();
+        if (asset.name.isEmpty())
+            asset.name = fi.fileName();
+        asset.relativePath = relDir + QLatin1Char('/') + dstName;
+        asset.kind = inferMediaAssetKind(dstPath);
+        asset.duration = std::max(0.0, action.value(QStringLiteral("duration")).toDouble(0.0));
+        const QString folderId = action.value(QStringLiteral("folderId")).toString().trimmed();
+        if (!folderId.isEmpty())
+            asset.folderId = folderId;
+        working.timeline.mediaAssets.push_back(asset);
+        notes.push_back(QStringLiteral("导入素材「%1」").arg(asset.name));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("assetId"), asset.id},
+                {QStringLiteral("relativePath"), asset.relativePath},
+                {QStringLiteral("kind"), mediaKindToString(asset.kind)}};
+    }
+    if (type == QLatin1String("image_download")) {
+        const QString url = action.value(QStringLiteral("url")).toString().trimmed();
+        const QString prefName = action.value(QStringLiteral("name")).toString().trimmed();
+        const auto dl = AgentMediaDownloader::downloadToPackage(
+            url, m_packagePath, AgentMediaDownloader::MediaKind::image, prefName);
+        if (!dl.ok) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), dl.error}};
+        }
+        ProjectMediaAsset asset;
+        asset.name = prefName.isEmpty() ? QFileInfo(dl.localPath).fileName() : prefName;
+        asset.relativePath = dl.relativePath;
+        asset.kind = ProjectMediaAsset::Kind::image;
+        working.timeline.mediaAssets.push_back(asset);
+        QString stickerId;
+        if (action.value(QStringLiteral("placeOnTimeline")).toBool(false) ||
+            action.contains(QStringLiteral("startTime"))) {
+            StickerClip st;
+            const double start = std::clamp(
+                action.value(QStringLiteral("startTime")).toDouble(playhead), 0.0,
+                std::max(dur - 0.2, 0.0));
+            const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(3.0),
+                                        0.3, std::max(dur - start, 0.3));
+            st.timing = OverlayTiming{start, d};
+            st.relativePath = dl.relativePath;
+            st.position = {std::clamp(action.value(QStringLiteral("x")).toDouble(0.5), 0.05, 0.95),
+                           std::clamp(action.value(QStringLiteral("y")).toDouble(0.5), 0.05, 0.95)};
+            st.width = std::clamp(action.value(QStringLiteral("width")).toDouble(0.32), 0.08, 0.95);
+            working.timeline.stickerClips.push_back(st);
+            stickerId = st.id;
+            inspectionTime = start;
+            appendInkRange(inkRanges, start, start + d, QStringLiteral("overlay"),
+                           QStringLiteral("edit"), QStringLiteral("下载图片贴纸"));
+        }
+        notes.push_back(QStringLiteral("下载图片「%1」").arg(asset.name));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("assetId"), asset.id},
+                {QStringLiteral("stickerId"), stickerId},
+                {QStringLiteral("relativePath"), dl.relativePath}};
+    }
+    if (type == QLatin1String("sound_download")) {
+        const QString url = action.value(QStringLiteral("url")).toString().trimmed();
+        const QString prefName = action.value(QStringLiteral("name")).toString().trimmed();
+        const auto dl = AgentMediaDownloader::downloadToPackage(
+            url, m_packagePath, AgentMediaDownloader::MediaKind::audio, prefName);
+        if (!dl.ok) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), dl.error}};
+        }
+        ProjectMediaAsset asset;
+        asset.name = prefName.isEmpty() ? QFileInfo(dl.localPath).fileName() : prefName;
+        asset.relativePath = dl.relativePath;
+        asset.kind = ProjectMediaAsset::Kind::audio;
+        asset.duration = std::max(0.5, action.value(QStringLiteral("duration")).toDouble(3.0));
+        working.timeline.mediaAssets.push_back(asset);
+        QString clipId;
+        if (action.value(QStringLiteral("placeOnTimeline")).toBool(false) ||
+            action.contains(QStringLiteral("startTime"))) {
+            AudioClip clip;
+            const double start = std::clamp(
+                action.value(QStringLiteral("startTime")).toDouble(playhead), 0.0,
+                std::max(dur - 0.1, 0.0));
+            const double d = std::clamp(
+                action.value(QStringLiteral("duration")).toDouble(asset.duration), 0.1,
+                std::max(dur - start, 0.1));
+            clip.timing = OverlayTiming{start, d};
+            clip.sourcePath = dl.relativePath;
+            clip.name = asset.name;
+            clip.role = action.value(QStringLiteral("role")).toString(QStringLiteral("sfx"));
+            clip.volume = std::clamp(action.value(QStringLiteral("volume")).toDouble(0.85), 0.0, 2.0);
+            working.timeline.audioClips.push_back(clip);
+            clipId = clip.id;
+            inspectionTime = start;
+            appendInkRange(inkRanges, start, start + d, QStringLiteral("audio"),
+                           QStringLiteral("edit"), QStringLiteral("下载音频"));
+        }
+        notes.push_back(QStringLiteral("下载音频「%1」").arg(asset.name));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("assetId"), asset.id},
+                {QStringLiteral("clipId"), clipId},
+                {QStringLiteral("relativePath"), dl.relativePath}};
+    }
+    if (type == QLatin1String("sound_synth")) {
+        SoundSynthParams sp;
+        sp.preset = action.value(QStringLiteral("preset")).toString(QStringLiteral("whoosh")).trimmed();
+        sp.duration = action.value(QStringLiteral("duration")).toDouble(0.0);
+        sp.pitchHz = action.value(QStringLiteral("pitchHz")).toDouble(0.0);
+        sp.gain = action.value(QStringLiteral("gain")).toDouble(0.82);
+        const QString sfxId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8).toLower();
+        const QString relPath =
+            QStringLiteral("media/sfx/%1_%2.wav").arg(sp.preset.isEmpty() ? QStringLiteral("whoosh") : sp.preset, sfxId);
+        const QString absPath = QDir(m_packagePath).filePath(relPath);
+        QString synthErr;
+        if (!SoundSynth::writeWavFile(absPath, sp, &synthErr)) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), synthErr}};
+        }
+        const double clipDur = std::max(0.1, sp.duration > 0.0 ? sp.duration : 0.45);
+        ProjectMediaAsset asset;
+        asset.name = QStringLiteral("SFX %1").arg(sp.preset);
+        asset.relativePath = relPath;
+        asset.kind = ProjectMediaAsset::Kind::audio;
+        asset.duration = clipDur;
+        working.timeline.mediaAssets.push_back(asset);
+
+        QString clipId;
+        if (action.value(QStringLiteral("addToTimeline")).toBool(true)) {
+            AudioClip clip;
+            const double start = std::clamp(
+                action.value(QStringLiteral("startTime")).toDouble(playhead), 0.0,
+                std::max(dur - 0.05, 0.0));
+            clip.timing = OverlayTiming{start, std::min(clipDur, std::max(dur - start, 0.1))};
+            clip.sourcePath = relPath;
+            clip.name = asset.name;
+            clip.role = QStringLiteral("sfx");
+            clip.volume = std::clamp(action.value(QStringLiteral("volume")).toDouble(0.9), 0.0, 2.0);
+            working.timeline.audioClips.push_back(clip);
+            clipId = clip.id;
+            inspectionTime = start;
+            appendInkRange(inkRanges, start, start + clip.timing.duration, QStringLiteral("audio"),
+                           QStringLiteral("edit"), QStringLiteral("合成音效 %1").arg(sp.preset));
+        }
+        notes.push_back(QStringLiteral("合成音效「%1」").arg(sp.preset));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("assetId"), asset.id},
+                {QStringLiteral("clipId"), clipId},
+                {QStringLiteral("relativePath"), relPath}};
+    }
+    if (type == QLatin1String("timeline_add_audio")) {
+        const QString srcPath = action.value(QStringLiteral("sourcePath")).toString().trimmed();
+        if (srcPath.isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("sourcePath 不能为空")}};
+        }
+        AudioClip clip;
+        const double start = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
+                                        0.0, std::max(dur - 0.1, 0.0));
+        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(3.0), 0.1,
+                                    std::max(dur - start, 0.1));
+        clip.timing = OverlayTiming{start, d};
+        clip.sourcePath = srcPath;
+        clip.sourceStart = std::max(0.0, action.value(QStringLiteral("sourceStart")).toDouble(0.0));
+        clip.volume = std::clamp(action.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 2.0);
+        clip.role = action.value(QStringLiteral("role")).toString(QStringLiteral("bgm"));
+        clip.name = action.value(QStringLiteral("name")).toString(QFileInfo(srcPath).fileName());
+        clip.ducksUnderSpeech = action.value(QStringLiteral("ducksUnderSpeech")).toBool(false);
+        working.timeline.audioClips.push_back(clip);
+        inspectionTime = start;
+        appendInkRange(inkRanges, start, start + d, QStringLiteral("audio"),
+                       QStringLiteral("edit"), QStringLiteral("添加音频"));
+        notes.push_back(QStringLiteral("添加音频片段「%1」").arg(clip.name));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("id"), clip.id}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("timeline_add_video")) {
+        const QString srcPath = action.value(QStringLiteral("sourcePath")).toString().trimmed();
+        if (srcPath.isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("sourcePath 不能为空")}};
+        }
+        VideoClip clip;
+        const double start = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
+                                        0.0, std::max(dur - 0.1, 0.0));
+        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(3.0), 0.2,
+                                    std::max(dur - start, 0.2));
+        clip.timing = OverlayTiming{start, d};
+        clip.sourcePath = srcPath;
+        clip.sourceStart = std::max(0.0, action.value(QStringLiteral("sourceStart")).toDouble(0.0));
+        clip.volume = std::clamp(action.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 2.0);
+        clip.position = {std::clamp(action.value(QStringLiteral("x")).toDouble(0.5), 0.05, 0.95),
+                         std::clamp(action.value(QStringLiteral("y")).toDouble(0.5), 0.05, 0.95)};
+        clip.width = std::clamp(action.value(QStringLiteral("width")).toDouble(0.42), 0.12, 1.0);
+        clip.name = action.value(QStringLiteral("name")).toString(QFileInfo(srcPath).fileName());
+        working.timeline.videoClips.push_back(clip);
+        inspectionTime = start;
+        appendInkRange(inkRanges, start, start + d, QStringLiteral("overlay"),
+                       QStringLiteral("edit"), QStringLiteral("添加画中画视频"));
+        notes.push_back(QStringLiteral("添加视频片段「%1」").arg(clip.name));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("id"), clip.id}, {QStringLiteral("ok"), true}};
+    }
+    if (type == QLatin1String("subtitles_get")) {
+        QJsonArray arr;
+        for (const auto &c : working.timeline.subtitleCues) {
+            QJsonObject obj{
+                {QStringLiteral("id"), c.id},
+                {QStringLiteral("startTime"), c.timing.startTime},
+                {QStringLiteral("duration"), c.timing.duration},
+                {QStringLiteral("text"), c.text},
+                {QStringLiteral("manuallyEdited"), c.manuallyEdited},
+            };
+            if (c.secondaryText && !c.secondaryText->isEmpty())
+                obj.insert(QStringLiteral("secondaryText"), *c.secondaryText);
+            arr.append(obj);
+        }
+        inspectionTime = working.timeline.subtitleCues.isEmpty()
+                             ? playhead
+                             : working.timeline.subtitleCues.first().timing.startTime;
+        notes.push_back(QStringLiteral("读取 %1 条字幕").arg(arr.size()));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("cues"), arr}};
+    }
+    if (type == QLatin1String("subtitles_update_text")) {
+        QJsonArray updates;
+        if (action.value(QStringLiteral("updates")).isArray()) {
+            updates = action.value(QStringLiteral("updates")).toArray();
+        } else if (action.contains(QStringLiteral("id"))) {
+            updates.append(action);
+        }
+        int updatedCount = 0;
+        for (const auto &uVal : updates) {
+            const auto u = uVal.toObject();
+            const QString id = u.value(QStringLiteral("id")).toString().trimmed();
+            if (id.isEmpty())
+                continue;
+            for (auto &c : working.timeline.subtitleCues) {
+                if (c.id == id) {
+                    if (u.contains(QStringLiteral("text")))
+                        c.text = u.value(QStringLiteral("text")).toString();
+                    if (u.contains(QStringLiteral("secondaryText"))) {
+                        const QString sec = u.value(QStringLiteral("secondaryText")).toString().trimmed();
+                        if (sec.isEmpty())
+                            c.secondaryText.reset();
+                        else
+                            c.secondaryText = sec;
+                    }
+                    c.manuallyEdited = true;
+                    ++updatedCount;
+                    inspectionTime = c.timing.startTime;
+                    appendInkRange(inkRanges, c.timing.startTime, c.timing.endTime(),
+                                   QStringLiteral("subtitle"), QStringLiteral("caption"),
+                                   QStringLiteral("校对字幕"));
+                    break;
+                }
+            }
+        }
+        notes.push_back(QStringLiteral("更新 %1 条字幕文案").arg(updatedCount));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), updatedCount > 0},
+                {QStringLiteral("updated"), updatedCount}};
+    }
+    if (type == QLatin1String("subtitles_set")) {
+        QVector<SubtitleCue> incoming;
+        for (const auto &v : action.value(QStringLiteral("cues")).toArray()) {
+            const auto obj = v.toObject();
+            SubtitleCue cue;
+            const QString id = obj.value(QStringLiteral("id")).toString().trimmed();
+            if (!id.isEmpty())
+                cue.id = id;
+            const double st = std::max(0.0, obj.value(QStringLiteral("startTime")).toDouble(0.0));
+            const double d = std::max(0.15, obj.value(QStringLiteral("duration")).toDouble(2.0));
+            cue.timing = OverlayTiming{st, d};
+            cue.text = obj.value(QStringLiteral("text")).toString();
+            const QString sec = obj.value(QStringLiteral("secondaryText")).toString().trimmed();
+            if (!sec.isEmpty())
+                cue.secondaryText = sec;
+            cue.manuallyEdited = obj.value(QStringLiteral("manuallyEdited")).toBool(false);
+            incoming.push_back(cue);
+        }
+        const bool preserve = action.value(QStringLiteral("preserveManualEdits")).toBool(true);
+        working.timeline.subtitleCues =
+            preserve ? SpeechAnalysis::alignSubtitlesPreservingEdits(working.timeline.subtitleCues,
+                                                                     incoming)
+                     : incoming;
+        if (!working.timeline.subtitleCues.isEmpty()) {
+            const auto &first = working.timeline.subtitleCues.first();
+            const auto &last = working.timeline.subtitleCues.last();
+            inspectionTime = first.timing.startTime;
+            appendInkRange(inkRanges, first.timing.startTime, last.timing.endTime(),
+                           QStringLiteral("subtitle"), QStringLiteral("caption"),
+                           QStringLiteral("对齐字幕"));
+        }
+        notes.push_back(QStringLiteral("写入 %1 条字幕").arg(working.timeline.subtitleCues.size()));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("count"), int(working.timeline.subtitleCues.size())}};
+    }
+    if (type == QLatin1String("speech_analyze")) {
+        const double minPause =
+            std::clamp(action.value(QStringLiteral("minPauseSeconds")).toDouble(0.45), 0.15, 10.0);
+        const double noiseFloorDb =
+            std::clamp(action.value(QStringLiteral("noiseFloorDb")).toDouble(-34.0), -70.0, -10.0);
+        QVector<SpeechPauseCandidate> pauses;
+        if (m_timeline) {
+            const QVector<float> peaks = m_timeline->mergedWaveformPeaks();
+            if (!peaks.isEmpty())
+                pauses = SpeechAnalysis::analyzePausesFromPeaks(peaks, dur, minPause, noiseFloorDb);
+        }
+        const auto repeats = SpeechAnalysis::detectRepeatedTakes(working.timeline.subtitleCues);
+        const auto asr =
+            WindowsSpeechTranscriber::probeAvailability(m_owner ? m_owner->preferences() : nullptr);
+        for (const auto &p : pauses) {
+            appendInkRange(inkRanges, p.start, p.end, QStringLiteral("primary"),
+                           QStringLiteral("inspect"), QStringLiteral("停顿候选"));
+        }
+        for (const auto &r : repeats) {
+            appendInkRange(inkRanges, r.suggestedCutStart, r.suggestedCutEnd,
+                           QStringLiteral("subtitle"), QStringLiteral("cut"), r.reason);
+        }
+        if (!pauses.isEmpty())
+            inspectionTime = pauses.first().start;
+        else if (!repeats.isEmpty())
+            inspectionTime = repeats.first().suggestedCutStart;
+        else
+            inspectionTime = playhead;
+        notes.push_back(QStringLiteral("语音分析完成（%1 处停顿，%2 处重录）")
+                            .arg(pauses.size())
+                            .arg(repeats.size()));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("pauses"), SpeechAnalysis::pausesToJson(pauses)},
+                {QStringLiteral("repeats"), SpeechAnalysis::repeatsToJson(repeats)},
+                {QStringLiteral("asrAvailability"), asr.toJson()}};
+    }
+    if (type == QLatin1String("template_read")) {
+        const QString name = action.value(QStringLiteral("name")).toString().trimmed();
+        const QString resolved = resolveAgentTemplatePath(name);
+        if (resolved.isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("模板名称不在白名单中或文件不存在")},
+                    {QStringLiteral("allowedNames"), QJsonArray::fromStringList(allowedTemplateNames())}};
+        }
+        QFile f(resolved);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), f.errorString()}};
+        }
+        const QString content = QString::fromUtf8(f.readAll());
+        notes.push_back(QStringLiteral("读取模板「%1」").arg(name));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("name"), name},
+                {QStringLiteral("content"), content}};
+    }
+    if (type == QLatin1String("html_create")) {
+        AnimationClip anim;
+        double st = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead), 0.0,
+                               std::max(dur - 0.2, 0.0));
+        double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(3.0), 0.4,
+                              std::max(dur - st, 0.4));
+        if (action.contains(QStringLiteral("speechAnchor"))) {
+            double anchorStart = st;
+            double anchorDur = d;
+            if (resolveSpeechAnchorTiming(working.timeline.subtitleCues,
+                                          action.value(QStringLiteral("speechAnchor")),
+                                          anchorStart, anchorDur)) {
+                st = std::clamp(anchorStart, 0.0, std::max(dur - 0.2, 0.0));
+                d = std::clamp(anchorDur, 0.4, std::max(dur - st, 0.4));
+            }
+        }
+        anim.timing = OverlayTiming{st, d};
+        anim.templateKind = AnimationTemplate::customHtml;
+        anim.title = action.value(QStringLiteral("title")).toString(QStringLiteral("HTML 动效"));
+        anim.subtitle = action.value(QStringLiteral("subtitle")).toString();
+        anim.htmlSource = action.value(QStringLiteral("htmlSource")).toString();
+        if (anim.htmlSource.trimmed().isEmpty())
+            anim.htmlSource = WebView2HtmlRenderer::defaultSampleHtml(anim.title, anim.subtitle);
+        anim.position = {std::clamp(action.value(QStringLiteral("x")).toDouble(0.5), 0.05, 0.95),
+                         std::clamp(action.value(QStringLiteral("y")).toDouble(0.5), 0.08, 0.92)};
+        anim.width = std::clamp(action.value(QStringLiteral("width")).toDouble(0.48), 0.16, 0.95);
+        working.timeline.animationClips.push_back(anim);
+        inspectionTime = st;
+        appendInkRange(inkRanges, st, st + d, QStringLiteral("overlay"), QStringLiteral("edit"),
+                       QStringLiteral("创建 HTML 动效"));
+        notes.push_back(QStringLiteral("创建 HTML 动效「%1」").arg(anim.title.left(18)));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("id"), anim.id},
+                {QStringLiteral("startTime"), st},
+                {QStringLiteral("duration"), d}};
+    }
+    if (type == QLatin1String("html_update")) {
+        const QString id = action.value(QStringLiteral("id")).toString().trimmed();
+        for (auto &anim : working.timeline.animationClips) {
+            if (anim.id == id) {
+                anim.templateKind = AnimationTemplate::customHtml;
+                if (action.contains(QStringLiteral("htmlSource")))
+                    anim.htmlSource = action.value(QStringLiteral("htmlSource")).toString();
+                if (action.contains(QStringLiteral("title")))
+                    anim.title = action.value(QStringLiteral("title")).toString();
+                if (action.contains(QStringLiteral("subtitle")))
+                    anim.subtitle = action.value(QStringLiteral("subtitle")).toString();
+                if (action.contains(QStringLiteral("x")))
+                    anim.position.x = std::clamp(action.value(QStringLiteral("x")).toDouble(anim.position.x), 0.05, 0.95);
+                if (action.contains(QStringLiteral("y")))
+                    anim.position.y = std::clamp(action.value(QStringLiteral("y")).toDouble(anim.position.y), 0.08, 0.92);
+                if (action.contains(QStringLiteral("width")))
+                    anim.width = std::clamp(action.value(QStringLiteral("width")).toDouble(anim.width), 0.16, 0.95);
+                if (action.contains(QStringLiteral("startTime")))
+                    anim.timing.startTime = std::clamp(action.value(QStringLiteral("startTime")).toDouble(anim.timing.startTime), 0.0, std::max(dur - 0.2, 0.0));
+                if (action.contains(QStringLiteral("duration")))
+                    anim.timing.duration = std::clamp(action.value(QStringLiteral("duration")).toDouble(anim.timing.duration), 0.4, std::max(dur - anim.timing.startTime, 0.4));
+                if (action.contains(QStringLiteral("speechAnchor"))) {
+                    double anchorStart = anim.timing.startTime;
+                    double anchorDur = anim.timing.duration;
+                    if (resolveSpeechAnchorTiming(working.timeline.subtitleCues,
+                                                  action.value(QStringLiteral("speechAnchor")),
+                                                  anchorStart, anchorDur)) {
+                        anim.timing.startTime = std::clamp(anchorStart, 0.0, std::max(dur - 0.2, 0.0));
+                        anim.timing.duration = std::clamp(anchorDur, 0.4, std::max(dur - anim.timing.startTime, 0.4));
+                    }
+                }
+                WebView2HtmlRenderer::shared().clearCache();
+                inspectionTime = anim.timing.startTime;
+                appendInkRange(inkRanges, anim.timing.startTime, anim.timing.endTime(),
+                               QStringLiteral("overlay"), QStringLiteral("edit"),
+                               QStringLiteral("更新 HTML 动效"));
+                notes.push_back(QStringLiteral("更新 HTML 动效「%1」").arg(anim.title.left(18)));
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), true},
+                        {QStringLiteral("id"), anim.id},
+                        {QStringLiteral("startTime"), anim.timing.startTime},
+                        {QStringLiteral("duration"), anim.timing.duration}};
+            }
+        }
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("未找到指定 HTML 动效片段")}};
+    }
+    if (type == QLatin1String("canvas_snapshot")) {
+        double snapTime = playhead;
+        if (action.contains(QStringLiteral("time"))) {
+            snapTime = std::clamp(action.value(QStringLiteral("time")).toDouble(playhead), 0.0, dur);
+            seekTarget = snapTime;
+            needsSeek = true;
+        }
+        inspectionTime = snapTime;
+        const QString snapPath =
+            QDir(m_packagePath).filePath(QStringLiteral("recovery/agent-snapshot.png"));
+        QDir().mkpath(QFileInfo(snapPath).dir().absolutePath());
+
+        QImage frame(640, 360, QImage::Format_ARGB32_Premultiplied);
+        frame.fill(QColor(0x0F, 0x17, 0x2A));
+        QPainter p(&frame);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QColor(0xE2, 0xE8, 0xF0));
+        p.drawText(QRect(24, 24, 592, 40), Qt::AlignLeft | Qt::AlignVCenter,
+                   QStringLiteral("DogSC Canvas Snapshot  t=%1s  clips=%2")
+                       .arg(snapTime, 0, 'f', 2)
+                       .arg(working.timeline.animationClips.size() +
+                            working.timeline.stickerClips.size()));
+        p.end();
+        if (!frame.save(snapPath, "PNG")) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("保存画布快照失败")}};
+        }
+        QJsonObject res{
+            {QStringLiteral("type"), type},
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("time"), snapTime},
+            {QStringLiteral("path"), snapPath},
+            {QStringLiteral("width"), frame.width()},
+            {QStringLiteral("height"), frame.height()},
+        };
+        if (action.value(QStringLiteral("includeBase64")).toBool(false)) {
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            frame.save(&buf, "PNG");
+            res.insert(QStringLiteral("base64Png"), QString::fromLatin1(bytes.toBase64()));
+        }
+        notes.push_back(QStringLiteral("截取画布快照（%1s）").arg(snapTime, 0, 'f', 2));
+        return res;
+    }
     return {{QStringLiteral("type"), type},
             {QStringLiteral("ok"), false},
             {QStringLiteral("error"), QStringLiteral("不支持的操作类型：%1").arg(type)}};
@@ -919,15 +1599,18 @@ QJsonObject EditorAgentBridge::executeActions(const QJsonArray &actions, const Q
     RecorderProject working = m_store->project();
     QJsonArray results;
     QStringList notes;
+    QVariantList inkRanges;
     bool needsSeek = false;
     double seekTarget = 0.0;
+    double inspectionTime = m_playback ? m_playback->outputTime() : 0.0;
     bool anyOk = false;
 
     try {
         for (const auto &v : actions) {
             if (!v.isObject())
                 continue;
-            const QJsonObject res = applySingleAction(v.toObject(), working, notes, needsSeek, seekTarget);
+            const QJsonObject res = applySingleAction(v.toObject(), working, notes, needsSeek,
+                                                      seekTarget, inkRanges, inspectionTime);
             results.append(res);
             if (res.value(QStringLiteral("ok")).toBool())
                 anyOk = true;
@@ -945,6 +1628,10 @@ QJsonObject EditorAgentBridge::executeActions(const QJsonArray &actions, const Q
     }
 
     const QString summary = notes.join(QStringLiteral("；"));
+    if (anyOk && m_timeline) {
+        m_timeline->showAgentTimelineFeedback(
+            inspectionTime, summary.isEmpty() ? undoLabel : summary, inkRanges);
+    }
     if (!summary.isEmpty())
         emit activityLogged(summary);
     return {

@@ -77,6 +77,19 @@ Item {
                 glyphColor: "#ff9f0a"
                 onClicked: root.popover.toggle("recording-quality", root.anchorOf(warningButton), 290, qualityPanel)
             }
+            RecorderIconButton {
+                id: micNoticeButton
+                objectName: "recording.microphone.notice"
+                visible: recorder.microphoneNotice.length > 0
+                width: 24
+                height: 28
+                anchors.verticalCenter: parent.verticalCenter
+                title: recorder.microphoneNotice
+                glyph: "micOff"
+                glyphSize: 12
+                glyphColor: "#ff9f0a"
+                onClicked: root.popover.toggle("microphone-notice", root.anchorOf(micNoticeButton), 280, micNoticePanel)
+            }
         }
         RecorderIconButton {
             id: markerButton
@@ -208,6 +221,39 @@ Item {
                 return list
             }
             onDismissRequested: root.popover.dismiss()
+        }
+    }
+
+    Component {
+        id: micNoticePanel
+        Column {
+            spacing: 8
+            padding: 12
+            Text {
+                width: 256
+                text: qsTr("麦克风状态提醒")
+                font.family: theme.fontFamily
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: theme.ink
+            }
+            Text {
+                width: 256
+                text: recorder.microphoneNotice
+                wrapMode: Text.Wrap
+                font.family: theme.fontFamily
+                font.pixelSize: 11
+                color: theme.muted
+            }
+            RecorderPillButton {
+                width: 256
+                kind: "soft"
+                text: qsTr("知道了")
+                onClicked: {
+                    recorder.clearMicrophoneNotice()
+                    root.popover.dismiss()
+                }
+            }
         }
     }
 }

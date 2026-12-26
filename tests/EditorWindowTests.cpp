@@ -11,6 +11,7 @@
 #include "app/EditorTimelineItems.h"
 #include "app/EditorVisualWidgets.h"
 #include "app/EditorWindowController.h"
+#include "app/WindowsSpeechTranscriber.h"
 #include "core/ScreenMotion.h"
 #include "editor/EditorExport.h"
 #include "preview/PreviewSurfaceItem.h"
@@ -2193,6 +2194,536 @@ class EditorWindowTests : public QObject {
         const QString relPath = editor.editorStore()->project().timeline.audioClips.first().sourcePath;
         QVERIFY(!relPath.isEmpty());
         QVERIFY(QFileInfo::exists(QDir(pkg).filePath(relPath)));
+    }
+
+    void phase8VoiceoverLocksSeamAndWheelScaleContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase8-demo"), false);
+        QSettings settings(dir.filePath(QStringLiteral("p8.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *canvas = editor.canvasOverlay();
+        QVERIFY(tl && canvas);
+
+        // 1. Voiceover recording lifecycle with injected stub backend: live RMS peaks -> undoable voiceover AudioClip.
+        struct StubVoiceoverBackend final : VoiceoverRecorderBackend {
+            bool active = false;
+            bool start(const QString &outputPath, QString *) override {
+                QFile f(outputPath);
+                if (f.open(QIODevice::WriteOnly)) {
+                    f.write("stub-voiceover");
+                    f.close();
+                }
+                active = true;
+                return true;
+            }
+            double currentPeakLevel() const override {
+                return active ? 0.65 : 0.0;
+            }
+            void stop() override {
+                active = false;
+            }
+        };
+        tl->setVoiceoverRecorderFactory([] { return std::make_unique<StubVoiceoverBackend>(); });
+
+        QVERIFY(tl->startVoiceoverRecording());
+        QVERIFY(tl->voiceoverRecording());
+        QTest::qWait(80);
+        QVERIFY(!tl->voiceoverLivePeaks().isEmpty());
+        QVERIFY(!tl->stopVoiceoverRecording().isEmpty());
+        QVERIFY(!tl->voiceoverRecording());
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.first().role,
+                 QStringLiteral("voiceover"));
+        QVERIFY(editor.editorStore()->project().timeline.audioClips.first().isVoiceover());
+
+        editor.undo();
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 0);
+
+        // 2. Track lock intercepts primary segment deletion & seam join; unlocking permits seam join.
+        auto splitTl = splitPrimarySegment(editor.editorStore()->project().timeline, 4.0,
+                                           QStringLiteral("seg-right"), 10.0);
+        editor.editorStore()->replaceTimeline(splitTl, QStringLiteral("split"));
+        QVERIFY(editor.editorStore()->project().timeline.sourceSequence.segments.has_value());
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+        const QString leftId = (*editor.editorStore()->project().timeline.sourceSequence.segments)[0].id;
+        const QString rightId = (*editor.editorStore()->project().timeline.sourceSequence.segments)[1].id;
+
+        tl->setTrackLocked(QStringLiteral("primary"), true);
+        QVERIFY(tl->isTrackLocked(QStringLiteral("primary")));
+        tl->removePrimarySegmentById(rightId);
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+        QVERIFY(!tl->joinSegmentsAtSeam(leftId, rightId));
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 2);
+
+        tl->setTrackLocked(QStringLiteral("primary"), false);
+        QVERIFY(tl->joinSegmentsAtSeam(leftId, rightId));
+        QCOMPARE(editor.editorStore()->project().timeline.sourceSequence.segments->size(), 1);
+
+        // 3. Ctrl+Wheel target scaling scales selected canvas content only when Ctrl is held.
+        const double beforeScale = editor.editorStore()->project().canvas.contentScale;
+        QVERIFY(!canvas->scaleSelectedTargetByWheel(120.0, false));
+        QCOMPARE(editor.editorStore()->project().canvas.contentScale, beforeScale);
+        QVERIFY(canvas->scaleSelectedTargetByWheel(120.0, true));
+        QVERIFY(editor.editorStore()->project().canvas.contentScale > beforeScale);
+    }
+
+    void phase9LibraryFoldersTrimRecentTitleAndTalkingHeadContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase9-open"), true);
+        const QString siblingPkg =
+            createTestProjectPackage(savedDir, QStringLiteral("phase9-recent"), false);
+        QVERIFY(QFileInfo::exists(siblingPkg));
+
+        QSettings settings(dir.filePath(QStringLiteral("p9.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, true, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *lib = editor.library();
+        auto *insp = editor.inspector();
+        auto *canvas = editor.canvasOverlay();
+        auto *tl = editor.timeline();
+        QVERIFY(lib && insp && canvas && tl);
+
+        // 1. Recent recordings scan excludes currently open project and lists sibling project.
+        lib->setRecentRecordingsRoot(savedDir);
+        const QVariantList recents = lib->recentRecordings();
+        QCOMPARE(recents.size(), 1);
+        QCOMPARE(recents.first().toMap().value(QStringLiteral("title")).toString(),
+                 QStringLiteral("phase9-recent"));
+
+        // 2. Media folders CRUD + folder assignment + pre-trimmed insertion.
+        const QString folderId = lib->createMediaFolder(QStringLiteral("B-Roll"));
+        QVERIFY(!folderId.isEmpty());
+        QVERIFY(lib->renameMediaFolder(folderId, QStringLiteral("精选 B-Roll")));
+        QCOMPARE(editor.editorStore()->project().timeline.mediaFolders.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.mediaFolders.first().name,
+                 QStringLiteral("精选 B-Roll"));
+
+        // Seed a media asset directly in the project timeline so no external ffmpeg probe is required.
+        ProjectMediaAsset asset;
+        asset.id = QStringLiteral("00000000-0000-4000-8000-000000000950");
+        asset.kind = ProjectMediaAsset::Kind::video;
+        asset.name = QStringLiteral("broll_demo.mp4");
+        asset.relativePath = QStringLiteral("media/broll_demo.mp4");
+        asset.duration = 10.0;
+        auto tlWithAsset = editor.editorStore()->project().timeline;
+        tlWithAsset.mediaAssets.append(asset);
+        editor.editorStore()->replaceTimeline(tlWithAsset, QStringLiteral("seed asset"));
+
+        QVERIFY(lib->moveMediaAssetToFolder(asset.id, folderId));
+        lib->setActiveFolderId(folderId);
+        QCOMPARE(lib->mediaAssets().size(), 1);
+
+        lib->setAssetTrimRange(asset.id, 2.5, 6.5);
+        const QVariantMap range = lib->assetTrimRange(asset.id);
+        QVERIFY(std::abs(range.value(QStringLiteral("inTime")).toDouble() - 2.5) < 1e-4);
+        QVERIFY(std::abs(range.value(QStringLiteral("outTime")).toDouble() - 6.5) < 1e-4);
+
+        lib->addMediaAssetToTimeline(asset.id, QStringLiteral("overlay"));
+        QCOMPARE(editor.editorStore()->project().timeline.videoClips.size(), 1);
+        const auto &insertedClip = editor.editorStore()->project().timeline.videoClips.first();
+        QVERIFY(std::abs(insertedClip.sourceStart - 2.5) < 1e-4);
+        QVERIFY(std::abs(insertedClip.timing.duration - 4.0) < 1e-4);
+
+        QVERIFY(lib->deleteMediaFolder(folderId));
+        QCOMPARE(editor.editorStore()->project().timeline.mediaFolders.size(), 0);
+        QCOMPARE(editor.editorStore()->project().timeline.mediaAssets.size(), 1);
+        QVERIFY(!editor.editorStore()->project().timeline.mediaAssets.first().folderId.has_value());
+
+        // 3. Editable title preset insertion + live re-edit regenerates portable PNG artwork.
+        QVERIFY(lib->titlePresets().size() >= 5);
+        const QString titleId =
+            lib->insertTitlePreset(QStringLiteral("editorial"), QStringLiteral("初始标题"));
+        QVERIFY(!titleId.isEmpty());
+        QCOMPARE(editor.editorStore()->project().timeline.stickerClips.size(), 1);
+        const auto &titleClip = editor.editorStore()->project().timeline.stickerClips.first();
+        QVERIFY(titleClip.isTitle());
+        const QString titlePngPath = QDir(pkg).filePath(titleClip.relativePath);
+        QVERIFY(QFileInfo::exists(titlePngPath));
+
+        tl->selectOverlay(QStringLiteral("sticker"), titleId);
+        QVariantMap patch;
+        patch.insert(QStringLiteral("text"), QStringLiteral("更新后的标题"));
+        patch.insert(QStringLiteral("subtitle"), QStringLiteral("带字形阴影"));
+        patch.insert(QStringLiteral("glyphShadowEnabled"), true);
+        QVERIFY(insp->updateSelectedTitleSpec(patch));
+        QCOMPARE(editor.editorStore()->project().timeline.stickerClips.first().titleSpec->text,
+                 QStringLiteral("更新后的标题"));
+        QVERIFY(QFileInfo::exists(titlePngPath));
+
+        // 4. HTML Motion live text & color swatch editing.
+        AnimationClip htmlClip;
+        htmlClip.id = QStringLiteral("00000000-0000-4000-8000-000000000960");
+        htmlClip.timing = OverlayTiming{1.0, 4.0};
+        htmlClip.templateKind = AnimationTemplate::customHtml;
+        htmlClip.htmlSource = QStringLiteral(
+            "<!doctype html><html><head><style>:root{--accent:#3B82F6;}</style></head>"
+            "<body><h1 data-dogsc-text=\"title\">Old Headline</h1></body></html>");
+        auto tlWithHtml = editor.editorStore()->project().timeline;
+        tlWithHtml.animationClips.append(htmlClip);
+        editor.editorStore()->replaceTimeline(tlWithHtml, QStringLiteral("seed html clip"));
+        tl->selectOverlay(QStringLiteral("animation"), htmlClip.id);
+
+        const QVariantList editableTexts = insp->motionEditableTexts();
+        QCOMPARE(editableTexts.size(), 1);
+        const QString firstTextId = editableTexts.first().toMap().value(QStringLiteral("id")).toString();
+        QVERIFY(insp->updateMotionText(firstTextId, QStringLiteral("Live Headline")));
+        QVERIFY(editor.editorStore()->project().timeline.animationClips.first().htmlSource.contains(
+            QStringLiteral("Live Headline")));
+
+        const QVariantList swatches = insp->motionColorSwatches();
+        QVERIFY(!swatches.isEmpty());
+        const QString firstSwatchId = swatches.first().toMap().value(QStringLiteral("id")).toString();
+        QVERIFY(insp->updateMotionColorSwatch(firstSwatchId, QStringLiteral("#F97316")));
+        QVERIFY(editor.editorStore()->project().timeline.animationClips.first().htmlSource.contains(
+            QStringLiteral("#F97316")));
+
+        // 5. Talking-head canvas click idempotence (re-clicking selected camera does not re-emit reset).
+        canvas->selectCamera();
+        QSignalSpy selSpy(canvas, &EditorCanvasInteractionController::overlayChanged);
+        canvas->selectCamera();
+        QCOMPARE(selSpy.count(), 0);
+    }
+
+    void phase10AgentCatalogMcpFeedbackAndAsrContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase10-agent"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("p10.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        // 1. AppPreferences ASR settings round-trip + WindowsSpeechTranscriber::detectWhisperCli().
+        prefs.setAsrBackend(QStringLiteral("whisperApi"));
+        prefs.setAsrApiUrl(QStringLiteral("https://example.invalid/v1"));
+        prefs.setAsrModel(QStringLiteral("whisper-large-v3"));
+        prefs.setWhisperCliPath(QStringLiteral("C:/nonexistent/whisper-cli.exe"));
+        QCOMPARE(prefs.asrBackend(), QStringLiteral("whisperApi"));
+        QCOMPARE(prefs.asrApiUrl(), QStringLiteral("https://example.invalid/v1"));
+        QCOMPARE(prefs.asrModel(), QStringLiteral("whisper-large-v3"));
+        QCOMPARE(prefs.whisperCliPath(), QStringLiteral("C:/nonexistent/whisper-cli.exe"));
+        // Must not crash on missing binary.
+        QVERIFY(WindowsSpeechTranscriber::detectWhisperCli(QStringLiteral("C:/nonexistent/whisper-cli.exe")).isEmpty() ||
+                !WindowsSpeechTranscriber::detectWhisperCli().isEmpty());
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *ai = editor.aiAssistant();
+        auto *bridge = ai ? ai->bridge() : nullptr;
+        auto *tl = editor.timeline();
+        QVERIFY(ai && bridge && tl);
+
+        // 2. media_list + sound_synth + timeline_add_audio.
+        const QJsonObject mediaRes = bridge->executeActions(
+            QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("media_list")}}});
+        QVERIFY(mediaRes.value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject synthRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("sound_synth")},
+            {QStringLiteral("preset"), QStringLiteral("whoosh")},
+            {QStringLiteral("startTime"), 1.5},
+            {QStringLiteral("duration"), 0.45},
+            {QStringLiteral("addToTimeline"), true},
+        }});
+        QVERIFY(synthRes.value(QStringLiteral("ok")).toBool());
+        const QJsonObject synthItem = synthRes.value(QStringLiteral("results")).toArray().first().toObject();
+        const QString sfxRel = synthItem.value(QStringLiteral("relativePath")).toString();
+        QVERIFY(!sfxRel.isEmpty());
+        QVERIFY(QFileInfo::exists(QDir(pkg).filePath(sfxRel)));
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+
+        const QJsonObject addAudioRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("timeline_add_audio")},
+            {QStringLiteral("sourcePath"), sfxRel},
+            {QStringLiteral("startTime"), 3.0},
+            {QStringLiteral("duration"), 1.0},
+            {QStringLiteral("role"), QStringLiteral("bgm")},
+        }});
+        QVERIFY(addAudioRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 2);
+
+        // 3. subtitles_set -> subtitles_update_text -> subtitles_get -> speech_analyze.
+        const QString cue1Id = QStringLiteral("00000000-0000-4000-8000-000000001101");
+        const QString cue2Id = QStringLiteral("00000000-0000-4000-8000-000000001102");
+        const QJsonObject subSetRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("subtitles_set")},
+            {QStringLiteral("cues"),
+             QJsonArray{
+                 QJsonObject{{QStringLiteral("id"), cue1Id},
+                             {QStringLiteral("startTime"), 1.0},
+                             {QStringLiteral("duration"), 1.5},
+                             {QStringLiteral("text"), QStringLiteral("今天我们来演示")}},
+                 QJsonObject{{QStringLiteral("id"), cue2Id},
+                             {QStringLiteral("startTime"), 3.0},
+                             {QStringLiteral("duration"), 2.2},
+                             {QStringLiteral("text"), QStringLiteral("今天我们来演示全新的动效引擎")}},
+             }},
+        }});
+        QVERIFY(subSetRes.value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject subUpdateRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("subtitles_update_text")},
+            {QStringLiteral("id"), cue2Id},
+            {QStringLiteral("text"), QStringLiteral("今天我们来演示全新的动效引擎（精修）")},
+        }});
+        QVERIFY(subUpdateRes.value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject subGetRes = bridge->executeActions(
+            QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("subtitles_get")}}});
+        QVERIFY(subGetRes.value(QStringLiteral("ok")).toBool());
+        const QJsonArray fetchedCues =
+            subGetRes.value(QStringLiteral("results")).toArray().first().toObject().value(QStringLiteral("cues")).toArray();
+        QCOMPARE(fetchedCues.size(), 2);
+        QCOMPARE(fetchedCues[1].toObject().value(QStringLiteral("manuallyEdited")).toBool(), true);
+
+        const QJsonObject speechRes = bridge->executeActions(
+            QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("speech_analyze")}}});
+        QVERIFY(speechRes.value(QStringLiteral("ok")).toBool());
+        const QJsonObject speechPayload =
+            speechRes.value(QStringLiteral("results")).toArray().first().toObject();
+        QVERIFY(speechPayload.value(QStringLiteral("repeats")).toArray().size() >= 1);
+        QVERIFY(speechPayload.value(QStringLiteral("asrAvailability")).isObject());
+
+        // 4. template_read whitelist check (DogSCMotion.js succeeds; ../ traversal rejected).
+        const QJsonObject tplOk = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("template_read")},
+            {QStringLiteral("name"), QStringLiteral("DogSCMotion.js")},
+        }});
+        QVERIFY(tplOk.value(QStringLiteral("ok")).toBool());
+        QVERIFY(tplOk.value(QStringLiteral("results")).toArray().first().toObject()
+                    .value(QStringLiteral("content")).toString().contains(QStringLiteral("DogSCMotion")));
+
+        const QJsonObject tplBad = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("template_read")},
+            {QStringLiteral("name"), QStringLiteral("../CMakeLists.txt")},
+        }});
+        QVERIFY(!tplBad.value(QStringLiteral("ok")).toBool());
+
+        // 5. html_create & html_update with speechAnchor snapping to cue2 timing.
+        const QJsonObject htmlCreateRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("html_create")},
+            {QStringLiteral("title"), QStringLiteral("语音锚定动效")},
+            {QStringLiteral("speechAnchor"),
+             QJsonObject{{QStringLiteral("cueId"), cue2Id}, {QStringLiteral("leadIn"), 0.2}}},
+        }});
+        QVERIFY(htmlCreateRes.value(QStringLiteral("ok")).toBool());
+        const QJsonObject createdAnim =
+            htmlCreateRes.value(QStringLiteral("results")).toArray().first().toObject();
+        const QString animId = createdAnim.value(QStringLiteral("id")).toString();
+        QVERIFY(!animId.isEmpty());
+        QVERIFY(std::abs(createdAnim.value(QStringLiteral("startTime")).toDouble() - 2.8) < 1e-3);
+
+        const QJsonObject htmlUpdateRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("html_update")},
+            {QStringLiteral("id"), animId},
+            {QStringLiteral("htmlSource"), QStringLiteral("<html><body>Updated</body></html>")},
+        }});
+        QVERIFY(htmlUpdateRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(editor.editorStore()->project().timeline.animationClips.first().templateKind,
+                 AnimationTemplate::customHtml);
+        QVERIFY(editor.editorStore()->project().timeline.animationClips.first().htmlSource.contains(
+            QStringLiteral("Updated")));
+
+        // 6. canvas_snapshot writes valid PNG on disk & triggers blue AI timeline inspection pointer.
+        const QJsonObject snapRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("canvas_snapshot")},
+            {QStringLiteral("time"), 2.5},
+        }});
+        QVERIFY(snapRes.value(QStringLiteral("ok")).toBool());
+        const QString snapPath =
+            snapRes.value(QStringLiteral("results")).toArray().first().toObject().value(QStringLiteral("path")).toString();
+        QVERIFY(QFileInfo::exists(snapPath));
+        QVERIFY(tl->agentTimelineActive());
+        QVERIFY(std::abs(tl->agentInspectionTime() - 2.5) < 1e-3);
+        tl->clearAgentTimelineFeedback();
+        QVERIFY(!tl->agentTimelineActive());
+        QVERIFY(tl->agentInkRanges().isEmpty());
+    }
+
+    void phase12SpeechCutReviewWorkflowContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase12-speech"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("p12.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *ai = editor.aiAssistant();
+        auto *bridge = ai ? ai->bridge() : nullptr;
+        auto *tl = editor.timeline();
+        QVERIFY(ai && bridge && tl);
+
+        // 1. Seed subtitle cues containing both an inter-cue silence gap (> 1.5s) and a repeated take.
+        const QString cue1Id = QStringLiteral("00000000-0000-4000-8000-000000001201");
+        const QString cue2Id = QStringLiteral("00000000-0000-4000-8000-000000001202");
+        const QString cue3Id = QStringLiteral("00000000-0000-4000-8000-000000001203");
+        const QJsonObject subSetRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("subtitles_set")},
+            {QStringLiteral("cues"),
+             QJsonArray{
+                 QJsonObject{{QStringLiteral("id"), cue1Id},
+                             {QStringLiteral("startTime"), 0.5},
+                             {QStringLiteral("duration"), 1.5},
+                             {QStringLiteral("text"), QStringLiteral("欢迎来到产品演示")}},
+                 QJsonObject{{QStringLiteral("id"), cue2Id},
+                             {QStringLiteral("startTime"), 4.0},
+                             {QStringLiteral("duration"), 1.5},
+                             {QStringLiteral("text"), QStringLiteral("今天我们来演示")}},
+                 QJsonObject{{QStringLiteral("id"), cue3Id},
+                             {QStringLiteral("startTime"), 5.7},
+                             {QStringLiteral("duration"), 2.2},
+                             {QStringLiteral("text"), QStringLiteral("今天我们来演示全新的导出缓存引擎")}},
+             }},
+        }});
+        QVERIFY(subSetRes.value(QStringLiteral("ok")).toBool());
+
+        // 2. Scan speech cuts -> detects both "pause" (2.0s..4.0s) and "repeat" (cue2).
+        ai->scanSpeechCuts(0.5);
+        const QVariantList items = ai->speechReviewItems();
+        QVERIFY(items.size() >= 2);
+        bool hasPause = false;
+        bool hasRepeat = false;
+        QString firstId;
+        double firstStart = 0.0;
+        for (const QVariant &v : items) {
+            const QVariantMap m = v.toMap();
+            if (firstId.isEmpty()) {
+                firstId = m.value(QStringLiteral("id")).toString();
+                firstStart = m.value(QStringLiteral("startTime")).toDouble();
+            }
+            const QString kind = m.value(QStringLiteral("kind")).toString();
+            if (kind == QStringLiteral("pause")) {
+                hasPause = true;
+            } else if (kind == QStringLiteral("repeat")) {
+                hasRepeat = true;
+            }
+        }
+        QVERIFY(hasPause);
+        QVERIFY(hasRepeat);
+        QVERIFY(ai->selectedSpeechCutCount() >= 2);
+        QVERIFY(ai->selectedSpeechCutDuration() > 0.5);
+        QVERIFY(tl->agentTimelineActive());
+
+        // 3. Preview seeks near startTime - 0.35 and activates blue AI timeline feedback.
+        ai->previewSpeechReviewItem(firstId);
+        const double expectedSeek = std::max(0.0, firstStart - 0.35);
+        QVERIFY(std::abs(editor.outputTime() - expectedSeek) < 0.25);
+        QVERIFY(tl->agentTimelineActive());
+
+        // 4. Toggle item selection, apply selected cuts in one undoable batch, then undo.
+        const int beforeSelectedCount = ai->selectedSpeechCutCount();
+        ai->toggleSpeechReviewItem(firstId);
+        QCOMPARE(ai->selectedSpeechCutCount(), beforeSelectedCount - 1);
+        ai->selectSpeechReviewKind(QStringLiteral("all"), true);
+        QCOMPARE(ai->selectedSpeechCutCount(), items.size());
+
+        const double durationBefore = tl->duration();
+        ai->applySelectedSpeechCuts();
+        QVERIFY(ai->canUndoLastEdit());
+        const double durationAfter = tl->duration();
+        QVERIFY(durationAfter < durationBefore - 0.5);
+
+        ai->undoLastAiEdit();
+        QVERIFY(std::abs(tl->duration() - durationBefore) < 0.15);
+
+        // 5. One-click SRT import preserves manuallyEdited == true cues verbatim.
+        const QJsonObject markEditedRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("subtitles_update_text")},
+            {QStringLiteral("id"), cue3Id},
+            {QStringLiteral("text"), QStringLiteral("手工精修字幕，导入时不可覆盖")},
+        }});
+        QVERIFY(markEditedRes.value(QStringLiteral("ok")).toBool());
+
+        const QString srtPath = dir.filePath(QStringLiteral("imported.srt"));
+        QFile srtFile(srtPath);
+        QVERIFY(srtFile.open(QIODevice::WriteOnly | QIODevice::Text));
+        srtFile.write("1\n00:00:00,200 --> 00:00:01,800\n导入的第一句字幕\n\n"
+                      "2\n00:00:08,500 --> 00:00:10,200\n导入的第二句字幕\n");
+        srtFile.close();
+
+        ai->transcribeProjectSpeech(srtPath);
+        const auto &cuesAfter = editor.editorStore()->project().timeline.subtitleCues;
+        bool keptManualCue = false;
+        bool importedNewCue = false;
+        for (const auto &cue : cuesAfter) {
+            if (cue.manuallyEdited && cue.text == QStringLiteral("手工精修字幕，导入时不可覆盖")) {
+                keptManualCue = true;
+            }
+            if (cue.text == QStringLiteral("导入的第二句字幕")) {
+                importedNewCue = true;
+            }
+        }
+        QVERIFY(keptManualCue);
+        QVERIFY(importedNewCue);
     }
 };
 

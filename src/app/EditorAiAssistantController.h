@@ -38,6 +38,14 @@ class EditorAiAssistantController : public QObject {
     Q_PROPERTY(QString cliUpdateState READ cliUpdateState NOTIFY cliUpdateChanged)
     Q_PROPERTY(QString cliUpdateMessage READ cliUpdateMessage NOTIFY cliUpdateChanged)
     Q_PROPERTY(QString cliPath READ cliPath CONSTANT)
+    Q_PROPERTY(QVariantList turnProgressSteps READ turnProgressSteps NOTIFY turnProgressChanged)
+    Q_PROPERTY(QString asrAvailabilityBadge READ asrAvailabilityBadge NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList speechReviewItems READ speechReviewItems NOTIFY speechReviewChanged)
+    Q_PROPERTY(bool speechReviewScanning READ speechReviewScanning NOTIFY speechReviewChanged)
+    Q_PROPERTY(bool transcribingSpeech READ transcribingSpeech NOTIFY speechReviewChanged)
+    Q_PROPERTY(QString speechReviewSummary READ speechReviewSummary NOTIFY speechReviewChanged)
+    Q_PROPERTY(int selectedSpeechCutCount READ selectedSpeechCutCount NOTIFY speechReviewChanged)
+    Q_PROPERTY(double selectedSpeechCutDuration READ selectedSpeechCutDuration NOTIFY speechReviewChanged)
 
   public:
     EditorAiAssistantController(EditorWindowController *owner, AppPreferences *preferences,
@@ -78,6 +86,24 @@ class EditorAiAssistantController : public QObject {
     QVariantList messages() const {
         return m_messages;
     }
+    QVariantList turnProgressSteps() const {
+        return m_turnProgressSteps;
+    }
+    QString asrAvailabilityBadge() const;
+    QVariantList speechReviewItems() const {
+        return m_speechReviewItems;
+    }
+    bool speechReviewScanning() const {
+        return m_speechReviewScanning;
+    }
+    bool transcribingSpeech() const {
+        return m_transcribingSpeech;
+    }
+    QString speechReviewSummary() const {
+        return m_speechReviewSummary;
+    }
+    int selectedSpeechCutCount() const;
+    double selectedSpeechCutDuration() const;
     bool hasApiConfigured() const;
     bool canUndoLastEdit() const {
         return m_lastEditCanUndo && m_store && m_store->canUndo() &&
@@ -108,6 +134,13 @@ class EditorAiAssistantController : public QObject {
     Q_INVOKABLE void copyBridgeInfo();
     Q_INVOKABLE void checkCliUpdate(const QString &providerId = QString());
     Q_INVOKABLE void refreshCliAvailability();
+    Q_INVOKABLE void clearTurnProgress();
+    Q_INVOKABLE void scanSpeechCuts(double minPauseSeconds = 0.6);
+    Q_INVOKABLE void toggleSpeechReviewItem(const QString &itemId);
+    Q_INVOKABLE void selectSpeechReviewKind(const QString &kind, bool selected);
+    Q_INVOKABLE void previewSpeechReviewItem(const QString &itemId);
+    Q_INVOKABLE void applySelectedSpeechCuts();
+    Q_INVOKABLE void transcribeProjectSpeech(const QString &optionalSrtPath = QString());
 
   signals:
     void panelVisibleChanged();
@@ -115,6 +148,8 @@ class EditorAiAssistantController : public QObject {
     void stateChanged();
     void bridgeChanged();
     void cliUpdateChanged();
+    void turnProgressChanged();
+    void speechReviewChanged();
 
   private:
     QString conversationFilePath() const;
@@ -124,6 +159,8 @@ class EditorAiAssistantController : public QObject {
                        const QString &actionSummary = QString{}, bool edited = false);
     void updateStreamingMessage(int index, const QString &text,
                                 const QString &actionSummary = QString{}, bool edited = false);
+    void setTurnStep(const QString &id, const QString &title, const QString &detail,
+                     const QString &state);
     void sendRemoteCompletion(const QString &prompt, int turnIndex = 0,
                               const QString &extraToolContext = QString{});
     void sendCliPrompt(const QString &prompt);
@@ -134,6 +171,7 @@ class EditorAiAssistantController : public QObject {
     QPointer<EditorWindowController> m_owner;
     QPointer<AppPreferences> m_preferences;
     QPointer<EditorStore> m_store;
+    QPointer<EditorPlaybackController> m_playback;
     QPointer<EditorTimelineController> m_timeline;
     QString m_packagePath;
     std::unique_ptr<EditorAgentBridge> m_bridge;
@@ -155,6 +193,11 @@ class EditorAiAssistantController : public QObject {
     QString m_cliUpdateState = QStringLiteral("idle");
     QString m_cliUpdateMessage;
     QVariantList m_messages;
+    QVariantList m_turnProgressSteps;
+    QVariantList m_speechReviewItems;
+    bool m_speechReviewScanning = false;
+    bool m_transcribingSpeech = false;
+    QString m_speechReviewSummary;
 };
 
 } // namespace dogsc

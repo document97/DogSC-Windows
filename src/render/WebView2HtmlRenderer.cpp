@@ -1,18 +1,25 @@
 // Off-screen transparent HTML/CSS/SVG/JS renderer using Windows WebView2 Runtime.
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include "WebView2HtmlRenderer.h"
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <list>
 #include <mutex>
 #include <objbase.h>
 #include <shlwapi.h>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include <windows.h>
 
 namespace dogsc {
@@ -322,6 +329,20 @@ struct WebView2HtmlRenderer::Impl {
         QString error;
     };
 
+    struct CacheEntry {
+        std::string key;
+        QImage image;
+        size_t bytes = 0;
+    };
+    mutable std::mutex cacheMutex;
+    std::list<CacheEntry> cacheLru;
+    std::unordered_map<std::string, std::list<CacheEntry>::iterator> cacheIndex;
+    size_t cacheBytes = 0;
+    size_t cacheMaxBytes = 96 * 1024 * 1024;
+    quint64 cacheHits = 0;
+    quint64 cacheMisses = 0;
+    quint64 cacheEvictions = 0;
+
     std::mutex lifecycleMutex;
     std::mutex queueMutex;
     std::deque<std::shared_ptr<Request>> queue;
@@ -501,6 +522,7 @@ struct WebView2HtmlRenderer::Impl {
         }
 
         if (loadedHtml != req.html) {
+            const QString injectedHtml = WebView2HtmlRenderer::injectMotionRuntime(req.html);
             auto navDone = std::make_shared<bool>(false);
             EventRegistrationToken tok{};
             auto *navCb = new NavCallback([navDone](ICoreWebView2 *, IUnknown *) -> HRESULT {
@@ -508,7 +530,7 @@ struct WebView2HtmlRenderer::Impl {
                 return S_OK;
             });
             webview->add_NavigationCompleted(navCb, &tok);
-            webview->NavigateToString(reinterpret_cast<LPCWSTR>(req.html.utf16()));
+            webview->NavigateToString(reinterpret_cast<LPCWSTR>(injectedHtml.utf16()));
             pumpUntil([&] { return *navDone; }, 4000);
             webview->remove_NavigationCompleted(tok);
             navCb->Release();
@@ -516,14 +538,20 @@ struct WebView2HtmlRenderer::Impl {
             lastLocalTime = -1.0;
         }
 
-        // Drive deterministic animation timeline via JS hook + CSS animation seek.
+        // Drive deterministic animation timeline via DogSCMotion / __dogscSetTime / CSS animations.
         // On backwards scrub or re-entry, revive finished/idle CSS animations cleanly.
         const bool reentered = lastLocalTime >= 0.0 && req.localTime < lastLocalTime - 0.05;
         lastLocalTime = req.localTime;
         const QString js = QStringLiteral(
                                "(function(){"
-                               "try{if(typeof window.__dogscSetTime==='function'){"
+                               "try{"
+                               "if(window.DogSCMotion && typeof window.DogSCMotion.__setClock==='function'){"
+                               "window.DogSCMotion.__setClock(%1,%2,%3,%5);"
+                               "}"
+                               "if(typeof window.__dogscSetTime==='function'){"
                                "window.__dogscSetTime(%1,%2,%3,%5);"
+                               "}else if(typeof window.render==='function'){"
+                               "window.render(%1,%2,%3);"
                                "}else if(document.getAnimations){"
                                "document.getAnimations().forEach(function(a){"
                                "if(a.playState==='finished'||a.playState==='idle'){a.play();}"
@@ -715,24 +743,26 @@ QString WebView2HtmlRenderer::defaultSampleHtml(const QString &title, const QStr
     const QString safeSub = subtitle.toHtmlEscaped();
     return QStringLiteral(
                "<!DOCTYPE html><html><head><meta charset='utf-8'><style>"
+               ":root{--accent:#38BDF8;--accent-end:#A855F7;--surface:rgba(15,23,42,0.92);--ink:#F8FAFC;}"
                "html,body{margin:0;padding:0;width:100vw;height:100vh;background:transparent;"
                "overflow:hidden;font-family:'Microsoft YaHei UI','Segoe UI',sans-serif;}"
                ".card{box-sizing:border-box;width:calc(100vw - 8px);height:calc(100vh - 8px);"
                "margin:4px;padding:14px 20px;border-radius:16px;"
-               "background:linear-gradient(135deg,rgba(15,23,42,0.92),rgba(30,41,59,0.88));"
-               "border:1.5px solid rgba(56,189,248,0.65);display:flex;flex-direction:column;"
+               "background:linear-gradient(135deg,var(--surface),rgba(30,41,59,0.88));"
+               "border:1.5px solid var(--accent);display:flex;flex-direction:column;"
                "justify-content:center;gap:4px;position:relative;overflow:hidden;}"
                ".bar{position:absolute;left:0;top:0;bottom:0;width:6px;"
-               "background:linear-gradient(180deg,#38BDF8,#A855F7);}"
-               ".title{color:#F8FAFC;font-size:26px;font-weight:700;padding-left:10px;}"
+               "background:linear-gradient(180deg,var(--accent),var(--accent-end));}"
+               ".title{color:var(--ink);font-size:26px;font-weight:700;padding-left:10px;}"
                ".sub{color:rgba(226,232,240,0.78);font-size:15px;padding-left:10px;}"
                ".prog{position:absolute;left:14px;right:14px;bottom:8px;height:3px;border-radius:2px;"
                "background:rgba(255,255,255,0.12);}"
                ".prog-fill{height:100%%;width:100%%;border-radius:2px;"
-               "background:linear-gradient(90deg,#38BDF8,#A855F7);transform-origin:left center;}"
+               "background:linear-gradient(90deg,var(--accent),var(--accent-end));transform-origin:left center;}"
                "</style></head><body>"
                "<div class='card'><div class='bar'></div>"
-               "<div class='title'>%1</div><div class='sub'>%2</div>"
+               "<div class='title' data-dogsc-text='title'>%1</div>"
+               "<div class='sub' data-dogsc-text='subtitle'>%2</div>"
                "<div class='prog'><div id='pf' class='prog-fill'></div></div></div>"
                "<script>window.__dogscSetTime=function(t,p,d){"
                "var el=document.getElementById('pf');"
@@ -741,10 +771,142 @@ QString WebView2HtmlRenderer::defaultSampleHtml(const QString &title, const QStr
         .arg(safeTitle, safeSub);
 }
 
+QString WebView2HtmlRenderer::loadMotionRuntimeScript() {
+    static const QString cached = [] {
+        QStringList candidates;
+        const QString appDir = QCoreApplication::applicationDirPath();
+        if (!appDir.isEmpty())
+            candidates << QDir(appDir).filePath(QStringLiteral("resources/agent/DogSCMotion.js"));
+        candidates << QDir::current().filePath(QStringLiteral("resources/agent/DogSCMotion.js"));
+#ifdef DOGSC_SOURCE_DIR
+        candidates << QDir(QStringLiteral(DOGSC_SOURCE_DIR))
+                          .filePath(QStringLiteral("resources/agent/DogSCMotion.js"));
+#endif
+        for (const QString &path : candidates) {
+            QFile f(path);
+            if (f.exists() && f.open(QIODevice::ReadOnly)) {
+                const QString body = QString::fromUtf8(f.readAll());
+                if (!body.trimmed().isEmpty())
+                    return body;
+            }
+        }
+        return QStringLiteral(
+            "window.DogSCMotion=window.DogSCMotion||{clock:{time:0,progress:0,duration:0,reentered:false},"
+            "__setClock:function(t,p,d,r){this.clock={time:t,progress:p,duration:d,reentered:!!r};}};");
+    }();
+    return cached;
+}
+
+QString WebView2HtmlRenderer::injectMotionRuntime(const QString &html) {
+    if (html.trimmed().isEmpty())
+        return html;
+    if (html.contains(QLatin1String("__DOGSC_MOTION_RUNTIME_INJECTED__")))
+        return html;
+    const QString runtime = loadMotionRuntimeScript();
+    const QString bridge = QStringLiteral(
+        "\n;(function(){/*__DOGSC_MOTION_RUNTIME_INJECTED__*/"
+        "if(typeof DogSCMotion!=='undefined'&&!window.DogSCMotion){window.DogSCMotion=DogSCMotion;}"
+        "window.DogSCMotion=window.DogSCMotion||{};"
+        "window.DogSCMotion.clock=window.DogSCMotion.clock||{time:0,progress:0,duration:0,reentered:false};"
+        "window.DogSCMotion.__setClock=function(t,p,d,r){this.clock={time:t,progress:p,duration:d,reentered:!!r};};"
+        "})();\n");
+    const QString tag = QStringLiteral("<script>") + runtime + bridge + QStringLiteral("</script>");
+    static const QRegularExpression headRe(QStringLiteral("<head\\b[^>]*>"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    const auto m = headRe.match(html);
+    if (m.hasMatch()) {
+        QString out = html;
+        out.insert(m.capturedEnd(), tag);
+        return out;
+    }
+    return tag + html;
+}
+
+QString WebView2HtmlRenderer::makeCacheKey(const QString &html, int width, int height,
+                                           double localTime, double fpsBucket) {
+    const double fps = std::clamp(fpsBucket, 1.0, 240.0);
+    const qint64 bucket = qRound64(std::max(0.0, localTime) * fps);
+    const QByteArray digest =
+        QCryptographicHash::hash(html.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QStringLiteral("%1|%2x%3|%4")
+        .arg(QString::fromLatin1(digest.left(24)))
+        .arg(width)
+        .arg(height)
+        .arg(bucket);
+}
+
+QImage WebView2HtmlRenderer::getCachedFrame(const QString &key) {
+    const std::string stdKey = key.toStdString();
+    std::lock_guard lock(m_impl->cacheMutex);
+    auto it = m_impl->cacheIndex.find(stdKey);
+    if (it == m_impl->cacheIndex.end()) {
+        ++m_impl->cacheMisses;
+        return {};
+    }
+    m_impl->cacheLru.splice(m_impl->cacheLru.begin(), m_impl->cacheLru, it->second);
+    ++m_impl->cacheHits;
+    return it->second->image;
+}
+
+void WebView2HtmlRenderer::putCachedFrame(const QString &key, const QImage &image) {
+    if (key.isEmpty() || image.isNull())
+        return;
+    const size_t imgBytes = size_t(std::max<qsizetype>(image.sizeInBytes(), 1));
+    const std::string stdKey = key.toStdString();
+    std::lock_guard lock(m_impl->cacheMutex);
+    if (imgBytes > m_impl->cacheMaxBytes)
+        return;
+    auto existing = m_impl->cacheIndex.find(stdKey);
+    if (existing != m_impl->cacheIndex.end()) {
+        m_impl->cacheBytes -= existing->second->bytes;
+        m_impl->cacheLru.erase(existing->second);
+        m_impl->cacheIndex.erase(existing);
+    }
+    while (!m_impl->cacheLru.empty() && m_impl->cacheBytes + imgBytes > m_impl->cacheMaxBytes) {
+        const auto &oldest = m_impl->cacheLru.back();
+        m_impl->cacheBytes -= oldest.bytes;
+        m_impl->cacheIndex.erase(oldest.key);
+        m_impl->cacheLru.pop_back();
+        ++m_impl->cacheEvictions;
+    }
+    m_impl->cacheLru.push_front(Impl::CacheEntry{stdKey, image, imgBytes});
+    m_impl->cacheIndex[stdKey] = m_impl->cacheLru.begin();
+    m_impl->cacheBytes += imgBytes;
+}
+
+void WebView2HtmlRenderer::clearCache() {
+    std::lock_guard lock(m_impl->cacheMutex);
+    m_impl->cacheLru.clear();
+    m_impl->cacheIndex.clear();
+    m_impl->cacheBytes = 0;
+}
+
+void WebView2HtmlRenderer::setMaxCacheBytes(size_t maxBytes) {
+    std::lock_guard lock(m_impl->cacheMutex);
+    m_impl->cacheMaxBytes = std::max<size_t>(maxBytes, 1024);
+    while (!m_impl->cacheLru.empty() && m_impl->cacheBytes > m_impl->cacheMaxBytes) {
+        const auto &oldest = m_impl->cacheLru.back();
+        m_impl->cacheBytes -= oldest.bytes;
+        m_impl->cacheIndex.erase(oldest.key);
+        m_impl->cacheLru.pop_back();
+        ++m_impl->cacheEvictions;
+    }
+}
+
+WebView2HtmlRenderer::CacheStats WebView2HtmlRenderer::cacheStats() const {
+    std::lock_guard lock(m_impl->cacheMutex);
+    return CacheStats{m_impl->cacheLru.size(), m_impl->cacheBytes, m_impl->cacheMaxBytes,
+                      m_impl->cacheHits,       m_impl->cacheMisses, m_impl->cacheEvictions};
+}
+
 QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, double localTime,
                                     double progress, double duration, int timeoutMs) {
-    if (html.trimmed().isEmpty() || qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST") ||
-        !isRuntimeAvailable())
+    if (html.trimmed().isEmpty())
+        return {};
+    const QString cacheKey = makeCacheKey(html, width, height, localTime);
+    if (QImage cached = getCachedFrame(cacheKey); !cached.isNull())
+        return cached;
+    if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST") || !isRuntimeAvailable())
         return {};
     if (!m_impl->ensureStarted())
         return {};
@@ -770,6 +932,8 @@ QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, 
                           [&] { return req->done; })) {
         return {};
     }
+    if (!req->result.isNull())
+        putCachedFrame(cacheKey, req->result);
     return req->result;
 }
 

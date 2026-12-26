@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DogSCWindows VERSION 0.3.1 LANGUAGES CXX)
+project(DogSCWindows VERSION 0.4.0 LANGUAGES CXX)
 # cl.exe localizes its /showIncludes prefix (e.g. "注意: 包含文件:") and prints
 # it as UTF-8, while CMake's own detection decodes it with the console code
 # page. A mismatched prefix makes Ninja silently drop every header dependency,
@@ -62,7 +62,11 @@ target_sources(dogsc_core PRIVATE src/core/MediaAnalysis.h src/core/MediaAnalysi
     src/core/ScreenOptics.h src/core/ScreenOptics.cpp
     src/core/KeyboardHints.h src/core/KeyboardHints.cpp
     src/core/InteractionSound.h src/core/InteractionSound.cpp
-    src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp)
+    src/core/SubtitleSrt.h src/core/SubtitleSrt.cpp
+    src/core/TitleArtworkRenderer.h src/core/TitleArtworkRenderer.cpp
+    src/core/HtmlMotionEditing.h src/core/HtmlMotionEditing.cpp
+    src/core/SpeechAnalysis.h src/core/SpeechAnalysis.cpp
+    src/core/SoundSynth.h src/core/SoundSynth.cpp)
 target_compile_definitions(dogsc_core PRIVATE DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(dogsc_core PUBLIC src)
 target_link_libraries(dogsc_core PUBLIC Qt6::Core Qt6::Gui)
@@ -181,14 +185,15 @@ if(WIN32)
         src/app/SingleInstanceGuard.h src/app/SingleInstanceGuard.cpp
         src/app/AppShell.h src/app/AppShell.cpp)
     set(DOGSC_UPDATE_REPO "document97/DogSC-Windows" CACHE STRING "GitHub owner/repo used for in-app update checks")
-    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="31"
+    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="40"
         DOGSC_UPDATE_REPO="${DOGSC_UPDATE_REPO}"
         PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_media winmm shell32 ole32 user32)
+    target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_export dogsc_media winmm shell32 ole32 user32)
     qt_add_resources(dogsc_app dogsc_app_qml PREFIX /dogsc BASE src/app FILES ${DOGSC_APP_QML})
     qt_add_resources(dogsc_app dogsc_i18n PREFIX /dogsc BASE resources FILES
         resources/i18n/en.strings resources/i18n/zh-Hans.strings resources/i18n/windows-en.strings)
     add_library(dogsc_export STATIC src/export/DirectExportPipeline.h src/export/DirectExportPipeline.cpp
+        src/export/PreparedVideoCache.h src/export/PreparedVideoCache.cpp
         src/export/VideoExporter.h src/export/VideoExporter.cpp)
     target_compile_definitions(dogsc_export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_export PUBLIC src)
@@ -202,13 +207,16 @@ if(WIN32)
         src/app/EditorCanvasInteractionController.h src/app/EditorCanvasInteractionController.cpp
         src/app/EditorClipClipboard.h src/app/EditorClipClipboard.cpp
         src/app/EditorLibraryController.h src/app/EditorLibraryController.cpp
+        src/app/WindowsSpeechTranscriber.h src/app/WindowsSpeechTranscriber.cpp
+        src/app/AgentMediaDownloader.h src/app/AgentMediaDownloader.cpp
         src/app/EditorAgentBridge.h src/app/EditorAgentBridge.cpp
         src/app/EditorAiAssistantController.h src/app/EditorAiAssistantController.cpp
         src/app/EditorVisualWidgets.h src/app/EditorVisualWidgets.cpp
         src/app/EditorWindowController.h src/app/EditorWindowController.cpp)
-    target_compile_definitions(dogsc_editor_ui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(dogsc_editor_ui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
+        DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_include_directories(dogsc_editor_ui PUBLIC src)
-    target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE winmm)
+    target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_recording_win dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE winmm)
     set(DOGSC_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/dogsc.ico")
     configure_file(resources/dogsc.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dogsc.rc" @ONLY)
     qt_add_executable(dogsc WIN32 src/app/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/dogsc.rc")
@@ -216,7 +224,10 @@ if(WIN32)
     add_custom_command(TARGET dogsc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/resources/soundtrack"
-            "$<TARGET_FILE_DIR:dogsc>/resources/soundtrack")
+            "$<TARGET_FILE_DIR:dogsc>/resources/soundtrack"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/agent"
+            "$<TARGET_FILE_DIR:dogsc>/resources/agent")
     qt_add_executable(dogsc-cli src/cli/main.cpp)
     target_compile_definitions(dogsc-cli PRIVATE DOGSC_VERSION="${PROJECT_VERSION}")
     target_link_libraries(dogsc-cli PRIVATE Qt6::Core Qt6::Network)

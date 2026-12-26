@@ -1,4 +1,5 @@
 // Pixel contracts for the Direct3D 11 lowering of SharedFrameRenderer.swift.
+#include "core/TitleArtworkRenderer.h"
 #include "render/SharedFrameRenderer.h"
 #include "render/WebView2HtmlRenderer.h"
 #include <QtTest>
@@ -534,6 +535,100 @@ class FrameRenderTests : public QObject {
             QVERIFY(direct.pixelColor(160, 60).alpha() > 200);
         }
         WebView2HtmlRenderer::shared().shutdown();
+    }
+
+    void phase9TitleArtworkAndWebView2LruCacheContract() {
+        // 1. TitleArtworkRenderer: 5 presets, transparent corners, opaque glyph pixels, semi-transparent glyph-shaped shadow halo.
+        const auto presets = TitleArtworkRenderer::builtInPresets();
+        QCOMPARE(presets.size(), 5);
+
+        EditableTitleSpec spec = TitleArtworkRenderer::defaultSpecForPreset(
+            QStringLiteral("clean"), QStringLiteral("DogSC Title"));
+        spec.subtitle = QStringLiteral("Glyph Shadow");
+        spec.glyphShadowEnabled = true;
+        spec.glyphShadowRadius = 18.0;
+        spec.glyphShadowOpacity = 0.65;
+        spec.backgroundOpacity = 0.0;
+
+        const QImage titleImg = TitleArtworkRenderer::render(spec, 960);
+        QVERIFY(!titleImg.isNull());
+        QCOMPARE(titleImg.format(), QImage::Format_ARGB32_Premultiplied);
+        QVERIFY(titleImg.width() > 64 && titleImg.height() > 32);
+        // Transparent corners confirm no rectangular background box.
+        QCOMPARE(titleImg.pixelColor(0, 0).alpha(), 0);
+        QCOMPARE(titleImg.pixelColor(titleImg.width() - 1, 0).alpha(), 0);
+        QCOMPARE(titleImg.pixelColor(0, titleImg.height() - 1).alpha(), 0);
+        QCOMPARE(titleImg.pixelColor(titleImg.width() - 1, titleImg.height() - 1).alpha(), 0);
+
+        int opaquePixels = 0;
+        int softShadowPixels = 0;
+        for (int y = 0; y < titleImg.height(); ++y) {
+            for (int x = 0; x < titleImg.width(); ++x) {
+                const int a = titleImg.pixelColor(x, y).alpha();
+                if (a >= 220)
+                    ++opaquePixels;
+                else if (a > 5 && a < 180)
+                    ++softShadowPixels;
+            }
+        }
+        QVERIFY2(opaquePixels > 200, qPrintable(QStringLiteral("opaque=%1").arg(opaquePixels)));
+        QVERIFY2(softShadowPixels > 200,
+                 qPrintable(QStringLiteral("softShadow=%1").arg(softShadowPixels)));
+
+        // Portable PNG write.
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString pngPath = tempDir.filePath(QStringLiteral("media/titles/test_title.png"));
+        QVERIFY(TitleArtworkRenderer::writePng(spec, pngPath, 640));
+        QImage reloaded(pngPath);
+        QVERIFY(!reloaded.isNull());
+        QCOMPARE(reloaded.pixelColor(0, 0).alpha(), 0);
+
+        // 2. WebView2HtmlRenderer: DogSCMotion.js runtime injection + thread-safe LRU frame cache.
+        const QString rawHtml = QStringLiteral(
+            "<!doctype html><html><head><title>t</title></head><body><div>hi</div></body></html>");
+        const QString injected = WebView2HtmlRenderer::injectMotionRuntime(rawHtml);
+        QVERIFY(injected.contains(QStringLiteral("DogSCMotion")));
+        QVERIFY(injected.contains(QStringLiteral("__setClock")));
+        // Idempotent injection.
+        QCOMPARE(WebView2HtmlRenderer::injectMotionRuntime(injected), injected);
+
+        const QString k1 = WebView2HtmlRenderer::makeCacheKey(rawHtml, 320, 180, 1.001, 60.0);
+        const QString k1SameBucket = WebView2HtmlRenderer::makeCacheKey(rawHtml, 320, 180, 1.005, 60.0);
+        const QString k2 = WebView2HtmlRenderer::makeCacheKey(rawHtml, 320, 180, 1.500, 60.0);
+        QCOMPARE(k1, k1SameBucket);
+        QVERIFY(k1 != k2);
+
+        auto &renderer = WebView2HtmlRenderer::shared();
+        renderer.clearCache();
+        const size_t imgBytes = static_cast<size_t>(64 * 64 * 4);
+        renderer.setMaxCacheBytes(imgBytes * 2 + 64); // fits 2 entries, 3rd evicts LRU
+
+        QImage f1(64, 64, QImage::Format_ARGB32_Premultiplied);
+        f1.fill(Qt::red);
+        QImage f2(64, 64, QImage::Format_ARGB32_Premultiplied);
+        f2.fill(Qt::green);
+        QImage f3(64, 64, QImage::Format_ARGB32_Premultiplied);
+        f3.fill(Qt::blue);
+
+        renderer.putCachedFrame(QStringLiteral("k1"), f1);
+        renderer.putCachedFrame(QStringLiteral("k2"), f2);
+        // Touch k1 so k2 becomes least-recently used.
+        QVERIFY(!renderer.getCachedFrame(QStringLiteral("k1")).isNull());
+        renderer.putCachedFrame(QStringLiteral("k3"), f3);
+
+        QVERIFY(!renderer.getCachedFrame(QStringLiteral("k1")).isNull());
+        QVERIFY(renderer.getCachedFrame(QStringLiteral("k2")).isNull());
+        QVERIFY(!renderer.getCachedFrame(QStringLiteral("k3")).isNull());
+        const auto stats = renderer.cacheStats();
+        QCOMPARE(stats.entries, static_cast<size_t>(2));
+        QVERIFY(stats.hits >= 3);
+        QVERIFY(stats.misses >= 1);
+        QVERIFY(stats.evictions >= 1);
+
+        renderer.clearCache();
+        renderer.setMaxCacheBytes(96 * 1024 * 1024);
+        QCOMPARE(renderer.cacheStats().entries, static_cast<size_t>(0));
     }
 };
 int main(int argc, char **argv) {

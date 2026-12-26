@@ -11,6 +11,76 @@ Item {
     readonly property var insp: editor.inspector
     visible: !editor.isCropping && editor.open
 
+    // Ctrl + Wheel scales the currently selected overlay target (or screen canvas).
+    WheelHandler {
+        acceptedModifiers: Qt.ControlModifier
+        onWheel: event => {
+            if (!ov.cameraFramingMode) {
+                if (ov.scaleSelectedTargetByWheel(event.angleDelta.y, true))
+                    event.accepted = true
+            }
+        }
+    }
+
+    // Floating HTML Motion quick text & color swatch bar on the canvas when selected.
+    Rectangle {
+        id: htmlMotionQuickBar
+        z: 50
+        readonly property bool hasHtmlParams: (insp.animation.templateKind || "") === "customHtml" &&
+            ((insp.motionEditableTexts || []).length > 0 || (insp.motionColorSwatches || []).length > 0)
+        visible: hasHtmlParams && !ov.cameraFramingMode
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 12
+        width: Math.min(parent.width - 24, htmlQuickRow.implicitWidth + 20)
+        height: 36
+        radius: 18
+        color: Qt.alpha("#0F172A", 0.90)
+        border.width: 1
+        border.color: Qt.alpha(theme.chrome, 0.22)
+        Row {
+            id: htmlQuickRow
+            anchors.centerIn: parent
+            spacing: 8
+            Repeater {
+                model: (insp.motionEditableTexts || []).slice(0, 2)
+                delegate: Rectangle {
+                    required property var modelData
+                    width: 112; height: 24; radius: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Qt.alpha("#FFFFFF", 0.10)
+                    border.width: 1; border.color: Qt.alpha("#FFFFFF", 0.18)
+                    TextInput {
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                        verticalAlignment: TextInput.AlignVCenter
+                        text: modelData.text || ""
+                        font.family: theme.fontFamily; font.pixelSize: 11
+                        color: "#F8FAFC"; selectByMouse: true
+                        onEditingFinished: insp.updateMotionText(modelData.id, text)
+                    }
+                }
+            }
+            Repeater {
+                model: (insp.motionColorSwatches || []).slice(0, 4)
+                delegate: Rectangle {
+                    required property var modelData
+                    width: 18; height: 18; radius: 9
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: modelData.hexColor || "#38BDF8"
+                    border.width: 1.5; border.color: "#FFFFFF"
+                    MouseArea {
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            const palette = ["#38BDF8", "#A855F7", "#10B981", "#F59E0B", "#EF4444", "#F8FAFC"]
+                            const cur = (modelData.hexColor || "").toUpperCase()
+                            const idx = palette.indexOf(cur)
+                            insp.updateMotionColorSwatch(modelData.id, palette[(idx + 1) % palette.length])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 1. Screen selection visual frame (lowest layer)
     Item {
         visible: !!ov.screenTarget.visible

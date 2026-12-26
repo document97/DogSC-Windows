@@ -129,31 +129,124 @@ void writeMcpResponse(const QJsonObject &obj, bool useContentLength) {
 }
 
 QJsonObject mcpToolsList() {
+    auto makeTool = [](const char *name, const char *desc, const QJsonObject &props,
+                       const QJsonArray &req = {}) {
+        QJsonObject schema{{"type", "object"}, {"properties", props}};
+        if (!req.isEmpty())
+            schema["required"] = req;
+        return QJsonObject{{"name", name}, {"description", desc}, {"inputSchema", schema}};
+    };
+
     QJsonArray tools;
-    tools.append(QJsonObject{
-        {"name", "dogsc_get_project"},
-        {"description", "Inspect the currently open DogSC project summary (title, duration, playhead, canvas style, track counts)."},
-        {"inputSchema", QJsonObject{{"type", "object"}, {"properties", QJsonObject{}}}},
-    });
-    tools.append(QJsonObject{
-        {"name", "dogsc_get_timeline"},
-        {"description", "Read the full timeline snapshot of the open DogSC project (segments, zooms, subtitles, animations)."},
-        {"inputSchema", QJsonObject{{"type", "object"}, {"properties", QJsonObject{}}}},
-    });
-    tools.append(QJsonObject{
-        {"name", "dogsc_apply_actions"},
-        {"description", "Apply one or more atomic undoable editing actions to the open DogSC project (addSubtitle, importSrt, cleanSubtitles, setSubtitleStyle, addZoom, addAnimation, splitSegment, setSegmentRate, setSegmentTransition, setSegmentStyle, setCanvasStyle, setAudioDucking, seek, undo, redo)."},
-        {"inputSchema",
-         QJsonObject{
-             {"type", "object"},
-             {"properties",
-              QJsonObject{
-                  {"actions", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"}}}}},
-                  {"undoLabel", QJsonObject{{"type", "string"}}},
-              }},
-             {"required", QJsonArray{"actions"}},
-         }},
-    });
+    tools.append(makeTool("dogsc_get_project",
+                          "Inspect the currently open DogSC project summary (title, duration, playhead, canvas style, track counts).",
+                          {}));
+    tools.append(makeTool("dogsc_get_timeline",
+                          "Read the full timeline snapshot of the open DogSC project (segments, zooms, subtitles, animations).",
+                          {}));
+    tools.append(makeTool("dogsc_apply_actions",
+                          "Apply one or more atomic undoable editing actions to the open DogSC project.",
+                          {{"actions", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"}}}}},
+                           {"undoLabel", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"actions"}));
+    tools.append(makeTool("media_list",
+                          "List project recording sources, imported media assets, media folders, and bundled built-in soundtracks.",
+                          {}));
+    tools.append(makeTool("media_import",
+                          "Import a local image, audio, or video file into the project media library.",
+                          {{"path", QJsonObject{{"type", "string"}}},
+                           {"folderId", QJsonObject{{"type", "string"}}},
+                           {"name", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"path"}));
+    tools.append(makeTool("image_download",
+                          "Download a remote http/https image into the project media library (and optionally place as a sticker).",
+                          {{"url", QJsonObject{{"type", "string"}}},
+                           {"name", QJsonObject{{"type", "string"}}},
+                           {"placeOnTimeline", QJsonObject{{"type", "boolean"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}}},
+                          QJsonArray{"url"}));
+    tools.append(makeTool("sound_download",
+                          "Download a remote http/https audio file into the project media library (and optionally place on the audio track).",
+                          {{"url", QJsonObject{{"type", "string"}}},
+                           {"name", QJsonObject{{"type", "string"}}},
+                           {"placeOnTimeline", QJsonObject{{"type", "boolean"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"role", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"url"}));
+    tools.append(makeTool("sound_synth",
+                          "Synthesize a procedural 48kHz PCM WAV SFX (whoosh, pop, chime, click, tick, shutter, riser, success, alert, softThud) and optionally place it on the timeline.",
+                          {{"preset", QJsonObject{{"type", "string"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"pitchHz", QJsonObject{{"type", "number"}}},
+                           {"gain", QJsonObject{{"type", "number"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"addToTimeline", QJsonObject{{"type", "boolean"}}}},
+                          QJsonArray{"preset"}));
+    tools.append(makeTool("timeline_add_audio",
+                          "Insert an audio clip onto the timeline audio track.",
+                          {{"sourcePath", QJsonObject{{"type", "string"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"sourceStart", QJsonObject{{"type", "number"}}},
+                           {"volume", QJsonObject{{"type", "number"}}},
+                           {"role", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"sourcePath"}));
+    tools.append(makeTool("timeline_add_video",
+                          "Insert a B-roll / picture-in-picture video clip onto the timeline overlay track.",
+                          {{"sourcePath", QJsonObject{{"type", "string"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"sourceStart", QJsonObject{{"type", "number"}}},
+                           {"volume", QJsonObject{{"type", "number"}}},
+                           {"x", QJsonObject{{"type", "number"}}},
+                           {"y", QJsonObject{{"type", "number"}}},
+                           {"width", QJsonObject{{"type", "number"}}}},
+                          QJsonArray{"sourcePath"}));
+    tools.append(makeTool("subtitles_get",
+                          "Read all subtitle cues with id, startTime, duration, text, and manuallyEdited metadata.",
+                          {}));
+    tools.append(makeTool("subtitles_update_text",
+                          "Update specific subtitle cue text(s) by id without clobbering timing or untouched cues.",
+                          {{"id", QJsonObject{{"type", "string"}}},
+                           {"text", QJsonObject{{"type", "string"}}},
+                           {"updates", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"}}}}}}));
+    tools.append(makeTool("subtitles_set",
+                          "Replace or align subtitle cues while preserving manually edited cues by default.",
+                          {{"cues", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"}}}}},
+                           {"preserveManualEdits", QJsonObject{{"type", "boolean"}}}},
+                          QJsonArray{"cues"}));
+    tools.append(makeTool("speech_analyze",
+                          "Run pure-Qt acoustic pause detection, Chinese/English repeated-take detection, and ASR availability probe.",
+                          {{"minPauseSeconds", QJsonObject{{"type", "number"}}},
+                           {"noiseFloorDb", QJsonObject{{"type", "number"}}}}));
+    tools.append(makeTool("template_read",
+                          "Read a bundled DogSC agent guide or motion runtime doc (DogSC-Guide.md, DogSC-Skill.md, DogSCMotion.js, Skill-MotionPackaging.md, Skill-SpeechCut.md, Skill-Subtitles.md).",
+                          {{"name", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"name"}));
+    tools.append(makeTool("html_create",
+                          "Create a custom HTML motion graphics clip (supports optional speechAnchor to snap timing to a subtitle cue).",
+                          {{"title", QJsonObject{{"type", "string"}}},
+                           {"htmlSource", QJsonObject{{"type", "string"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"x", QJsonObject{{"type", "number"}}},
+                           {"y", QJsonObject{{"type", "number"}}},
+                           {"width", QJsonObject{{"type", "number"}}},
+                           {"speechAnchor", QJsonObject{{"type", "object"}}}}));
+    tools.append(makeTool("html_update",
+                          "Update an existing HTML motion graphics clip by id (htmlSource, timing, layout, or speechAnchor).",
+                          {{"id", QJsonObject{{"type", "string"}}},
+                           {"htmlSource", QJsonObject{{"type", "string"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"speechAnchor", QJsonObject{{"type", "object"}}}},
+                          QJsonArray{"id"}));
+    tools.append(makeTool("canvas_snapshot",
+                          "Capture a PNG snapshot of the current canvas frame (optionally seeking to time first) for visual self-review.",
+                          {{"time", QJsonObject{{"type", "number"}}},
+                           {"includeBase64", QJsonObject{{"type", "boolean"}}}}));
     return {{"tools", tools}};
 }
 
@@ -227,6 +320,16 @@ int runMcpServer() {
             const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
             const BridgeEndpoint ep = resolveBridge();
             HttpResult hr;
+            static const QStringList kDirectActionTools = {
+                QStringLiteral("media_list"),           QStringLiteral("media_import"),
+                QStringLiteral("image_download"),       QStringLiteral("sound_download"),
+                QStringLiteral("sound_synth"),          QStringLiteral("timeline_add_audio"),
+                QStringLiteral("timeline_add_video"),   QStringLiteral("subtitles_get"),
+                QStringLiteral("subtitles_update_text"), QStringLiteral("subtitles_set"),
+                QStringLiteral("speech_analyze"),       QStringLiteral("template_read"),
+                QStringLiteral("html_create"),          QStringLiteral("html_update"),
+                QStringLiteral("canvas_snapshot"),
+            };
             if (toolName == QLatin1String("dogsc_get_project")) {
                 hr = requestBridge(ep, "GET", "/project");
             } else if (toolName == QLatin1String("dogsc_get_timeline")) {
@@ -234,6 +337,15 @@ int runMcpServer() {
             } else if (toolName == QLatin1String("dogsc_apply_actions")) {
                 hr = requestBridge(ep, "POST", "/actions",
                                    QJsonDocument(args).toJson(QJsonDocument::Compact));
+            } else if (kDirectActionTools.contains(toolName)) {
+                QJsonObject singleAction = args;
+                singleAction.insert(QStringLiteral("type"), toolName);
+                QJsonObject body{
+                    {QStringLiteral("actions"), QJsonArray{singleAction}},
+                    {QStringLiteral("undoLabel"), QStringLiteral("MCP: %1").arg(toolName)},
+                };
+                hr = requestBridge(ep, "POST", "/actions",
+                                   QJsonDocument(body).toJson(QJsonDocument::Compact));
             } else {
                 hr.error = QStringLiteral("Unknown tool: %1").arg(toolName);
             }

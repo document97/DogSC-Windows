@@ -272,7 +272,8 @@ RecorderProject RecorderProject::decode(const QJsonObject &o) {
         const auto m = v.toObject();
         RecordingMarker marker{uuid(m, "id"), requiredNumber(m, "sourceTime"),
                                requiredInteger(m, "number"),
-                               present(m, "sourceID") ? uuid(m, "sourceID") : QString{}};
+                               present(m, "sourceID") ? uuid(m, "sourceID") : QString{},
+                               string(m, "label")};
         // Swift's synthesized marker decoder bypasses its convenience initializer.
         if (std::isfinite(marker.sourceTime) && marker.sourceTime >= 0 && marker.number > 0 &&
             !markerIds.contains(marker.id)) {
@@ -291,6 +292,8 @@ QJsonObject RecorderProject::encode() const {
         QJsonObject obj{{"id", m.id}, {"sourceTime", m.sourceTime}, {"number", m.number}};
         if (!m.sourceId.isEmpty() && m.sourceId != QLatin1String(kPrimaryRecordingSourceId))
             obj["sourceID"] = m.sourceId;
+        if (!m.label.isEmpty())
+            obj["label"] = m.label;
         markers.append(obj);
     }
     QJsonObject o{{"version", currentProjectVersion},

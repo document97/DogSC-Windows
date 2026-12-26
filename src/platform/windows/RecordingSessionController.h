@@ -29,6 +29,8 @@ class RecordingSessionController {
     using UnexpectedStop = std::function<void(const QUuid &runId, const QString &message)>;
     // Called from the calling (worker) thread as start and stop advance.
     std::function<void(RecorderTransitionStage)> onStage;
+    // Called from the worker/audio thread when the microphone disconnects mid-recording.
+    std::function<void(const QString &)> onMicrophoneInterruption;
     RecordingSessionController(WindowsScreenRecorder &, WindowsCameraRecorder &,
                                WindowsMicrophoneRecorder &,
                                PointerEventRecorder &);

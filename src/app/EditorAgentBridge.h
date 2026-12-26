@@ -60,6 +60,9 @@ class EditorAgentBridge : public QObject {
     QJsonObject executeActions(const QJsonArray &actions,
                                const QString &undoLabel = QStringLiteral("AI 编辑"));
 
+    static QStringList allowedTemplateNames();
+    static QString resolveAgentTemplatePath(const QString &fileName);
+
   signals:
     void stateChanged();
     void activityLogged(const QString &summary);
@@ -72,7 +75,8 @@ class EditorAgentBridge : public QObject {
     void writeDiscoveryFile();
     void removeDiscoveryFile();
     QJsonObject applySingleAction(const QJsonObject &action, RecorderProject &working,
-                                  QStringList &notes, bool &needsSeek, double &seekTarget);
+                                  QStringList &notes, bool &needsSeek, double &seekTarget,
+                                  QVariantList &inkRanges, double &inspectionTime);
 
     QPointer<EditorWindowController> m_owner;
     QPointer<EditorStore> m_store;

@@ -150,10 +150,19 @@ void SharedPreviewSurface::update(const SharedPreviewInputs &in) {
         ++m_contentRevision;
     }
     if (!sameImage(m_pausedScreenImage, in.pausedScreenImage)) {
+        if (in.pausedScreenImage && !in.pausedScreenImage->isNull())
+            m_screenFrame = in.pausedScreenImage;
         m_pausedScreenImage = in.pausedScreenImage;
         ++m_contentRevision;
     }
     if (!sameImage(m_pausedCameraImage, in.pausedCameraImage)) {
+        if (in.pausedCameraImage && !in.pausedCameraImage->isNull()) {
+            m_cameraFrame = in.pausedCameraImage;
+            if (in.renderTick) {
+                m_cameraFrameMediaGeneration = in.renderTick->mediaGeneration;
+                m_cameraFrameDiscontinuityID = in.renderTick->discontinuityID;
+            }
+        }
         m_pausedCameraImage = in.pausedCameraImage;
         ++m_contentRevision;
     }

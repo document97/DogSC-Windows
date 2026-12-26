@@ -202,6 +202,12 @@ class EditorPlaybackController : public QObject {
     bool isPreviewActive() const {
         return m_isPreviewActive;
     }
+    float playbackRate() const {
+        return m_playbackRate;
+    }
+    bool loopPlaybackEnabled() const {
+        return m_loopPlaybackEnabled;
+    }
     bool canPlay() const;
     bool scrubIsActive() const {
         return m_scrubIsActive;
@@ -225,6 +231,8 @@ class EditorPlaybackController : public QObject {
     void togglePlayback();
     void togglePlaybackFromUserIntent();
     void play();
+    void setPlaybackRate(float rate);
+    void setLoopPlaybackEnabled(bool enabled);
     void setPreviewActive(bool active);
     void pause(bool revealingPlayhead = true);
     void seek(double time, bool pausing = true, bool resumeAfterCompletion = false,
@@ -334,5 +342,7 @@ class EditorPlaybackController : public QObject {
     double m_cameraFrameRate = 30;
     bool m_deferredPlaybackIntent = false;
     bool m_isPreviewActive = true;
+    float m_playbackRate = 1.0f;
+    bool m_loopPlaybackEnabled = false;
 };
 } // namespace dogsc

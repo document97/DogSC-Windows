@@ -41,12 +41,24 @@ class AppPreferences : public QObject {
     void setAiProvider(const QString &);
     QString aiCustomCliCommand() const;
     void setAiCustomCliCommand(const QString &);
+    QString asrBackend() const; // auto | whisperApi | whisperCli
+    void setAsrBackend(const QString &);
+    QString asrApiUrl() const;
+    void setAsrApiUrl(const QString &);
+    QString asrModel() const;
+    void setAsrModel(const QString &);
+    QString whisperCliPath() const;
+    void setWhisperCliPath(const QString &);
     bool autoCheckUpdatesEnabled() const;
     void setAutoCheckUpdatesEnabled(bool);
     ExportVideoCodec defaultExportVideoCodec() const;
     void setDefaultExportVideoCodec(ExportVideoCodec);
     ExportQuality defaultExportQuality() const;
     void setDefaultExportQuality(ExportQuality);
+    bool exportCacheEnabled() const;
+    void setExportCacheEnabled(bool);
+    int exportCacheLimitMB() const;
+    void setExportCacheLimitMB(int);
     bool recordingCountdownEnabled() const;
     void setRecordingCountdownEnabled(bool);
     bool floatingCameraPreviewEnabled() const;

@@ -17,6 +17,7 @@ struct RecordingMarker {
     double sourceTime = 0;
     qint64 number = 1;
     QString sourceId;
+    QString label;
 };
 struct RecordingSource {
     bool operator==(const RecordingSource &) const = default;

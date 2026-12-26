@@ -1490,6 +1490,70 @@ class RecorderControlTests : public QObject {
         const auto decoded = CaptureConfiguration::decode(cfg.encode());
         QCOMPARE(decoded.recordsKeyboardHints, true);
     }
+
+    void phase8MicNoticeAndTakeReviewPreservationContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings store(dir.filePath(QStringLiteral("p8-rec.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&store);
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(workDir);
+
+        RecorderModel::Dependencies deps;
+        deps.cameras = [] { return QVector<CaptureInputDeviceInfo>{}; };
+        deps.microphones = [] { return QVector<CaptureInputDeviceInfo>{}; };
+        deps.cameraResolutions = [](const QString &) { return QVector<CameraCaptureResolution>{}; };
+        deps.startMicrophoneMonitoring = [](const QString &) {};
+        deps.stopMicrophoneMonitoring = [](const QString &) {};
+        deps.microphoneLevel = [] { return 0.0; };
+        deps.deviceRefreshDelaysMs = {};
+        deps.registersMarkerHotKey = false;
+
+        RecorderModel recorder(&prefs, workDir, std::move(deps));
+
+        // 1. Microphone interruption notice propagates cleanly and can be cleared.
+        QVERIFY(recorder.microphoneNotice().isEmpty());
+        recorder.reportMicrophoneNotice(QStringLiteral("麦克风连接已中断：USB 设备断开"),
+                                        QStringLiteral("warning"));
+        QCOMPARE(recorder.microphoneNotice(), QStringLiteral("麦克风连接已中断：USB 设备断开"));
+        QCOMPARE(recorder.microphoneNoticeSeverity(), QStringLiteral("warning"));
+        recorder.clearMicrophoneNotice();
+        QVERIFY(recorder.microphoneNotice().isEmpty());
+
+        // 2. Post-recording dual-track take review and preserved-take protection before returning to setup.
+        const QString takeDir = QDir(workDir).filePath(QStringLiteral("take-1.dogsc"));
+        QVERIFY(QDir().mkpath(takeDir));
+        const QString screenFile = QDir(takeDir).filePath(QStringLiteral("screen.mp4"));
+        QFile f(screenFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("fake-mp4");
+        f.close();
+
+        RecordingSession session(takeDir);
+        RecorderProject project;
+        project.title = QStringLiteral("Phase 8 Take");
+        MediaManifest manifest;
+        manifest.camera = MediaReference{QStringLiteral("camera.mp4")};
+        project.media = manifest;
+
+        recorder.presentCompletedTakeForReview(session, project, screenFile, 6.0);
+        QCOMPARE(recorder.phase(), QStringLiteral("recordingComplete"));
+        QCOMPARE(recorder.takeReviewHasCamera(), true);
+        QCOMPARE(recorder.takeReviewDuration(), 6.0);
+
+        recorder.toggleTakeReviewPlayback();
+        QCOMPARE(recorder.takeReviewPlaying(), true);
+        recorder.seekTakeReview(2.5);
+        QVERIFY(std::abs(recorder.takeReviewPosition() - 2.5) < 1e-4);
+
+        // Returning to setup preserves the take on disk instead of trashing/overwriting it.
+        recorder.returnToSetupPreservingTake();
+        QCOMPARE(recorder.phase(), QStringLiteral("setup"));
+        QCOMPARE(recorder.takeReviewPlaying(), false);
+        QCOMPARE(recorder.preservedTakePath(), takeDir);
+        QVERIFY(QDir(takeDir).exists());
+        QVERIFY(QFileInfo::exists(screenFile));
+    }
 };
 
 QTEST_MAIN(RecorderControlTests)

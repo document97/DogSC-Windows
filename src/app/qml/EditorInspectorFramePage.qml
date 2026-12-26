@@ -437,6 +437,53 @@ Column {
         readonly property var s: insp.sticker
 
         EditorSectionCard {
+            visible: !!parent.s.exists && !!parent.s.isTitle
+            title: qsTr("可编辑标题样式")
+            Column {
+                width: parent.width
+                spacing: 8
+                Rectangle {
+                    width: parent.width; height: 30; radius: 7
+                    color: theme.cardFill; border.width: 1; border.color: Qt.alpha(theme.chrome, 0.14)
+                    TextInput {
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                        verticalAlignment: TextInput.AlignVCenter
+                        text: insp.sticker.titleText || ""
+                        font.family: theme.fontFamily; font.pixelSize: 12
+                        color: theme.primaryText; selectByMouse: true
+                        onEditingFinished: insp.updateSelectedTitleSpec({ text: text })
+                    }
+                }
+                Flow {
+                    width: parent.width; spacing: 5
+                    Repeater {
+                        model: [
+                            { id: "clean", name: qsTr("纯净") },
+                            { id: "editorial", name: qsTr("衬线") },
+                            { id: "boldCard", name: qsTr("卡片") },
+                            { id: "kinetic", name: qsTr("色条") },
+                            { id: "glassPill", name: qsTr("胶囊") }
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool active: (insp.sticker.titlePreset || "clean") === modelData.id
+                            height: 22; width: tpLbl.implicitWidth + 14; radius: 11
+                            color: active ? Qt.alpha(theme.platinumAccent, 0.24) : theme.cardFill
+                            border.width: 1; border.color: active ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.12)
+                            Text { id: tpLbl; anchors.centerIn: parent; text: modelData.name; font.family: theme.fontFamily; font.pixelSize: 11; color: theme.primaryText }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: insp.updateSelectedTitleSpec({ preset: modelData.id }) }
+                        }
+                    }
+                }
+                EditorToggleSwitch {
+                    title: qsTr("字形轮廓阴影")
+                    checked: insp.sticker.titleGlyphShadowEnabled !== false
+                    onToggled: v => insp.updateSelectedTitleSpec({ glyphShadowEnabled: v })
+                }
+            }
+        }
+
+        EditorSectionCard {
             visible: !!parent.s.exists
             title: qsTr("贴图布局")
 
@@ -1799,6 +1846,74 @@ Column {
                             color: theme.amberAccent
                             Text { id: dlWvTxt; anchors.centerIn: parent; text: qsTr("下载 WebView2 Runtime"); font.family: theme.fontFamily; font.pointSize: 8; font.weight: Font.DemiBold; color: "#0B0F19" }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Qt.openUrlExternally(insp.webView2DownloadUrl) }
+                        }
+                    }
+                }
+
+                // Live HTML Motion editable text & grouped color swatches
+                Column {
+                    visible: (insp.motionEditableTexts || []).length > 0 || (insp.motionColorSwatches || []).length > 0
+                    width: parent.width
+                    spacing: 6
+                    Text {
+                        visible: (insp.motionEditableTexts || []).length > 0
+                        text: qsTr("实时文本参数")
+                        font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
+                        color: theme.secondaryText
+                    }
+                    Repeater {
+                        model: insp.motionEditableTexts || []
+                        delegate: Row {
+                            required property var modelData
+                            width: parent.width; spacing: 6
+                            Text {
+                                width: 58; anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.label || ""; elide: Text.ElideRight
+                                font.family: theme.fontFamily; font.pixelSize: 11; color: theme.secondaryText
+                            }
+                            Rectangle {
+                                width: parent.width - 64; height: 26; radius: 6
+                                color: theme.cardFill; border.width: 1; border.color: Qt.alpha(theme.chrome, 0.14)
+                                TextInput {
+                                    anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    text: modelData.text || ""
+                                    font.family: theme.fontFamily; font.pixelSize: 11; color: theme.primaryText; selectByMouse: true
+                                    onEditingFinished: insp.updateMotionText(modelData.id, text)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: (insp.motionColorSwatches || []).length > 0
+                        text: qsTr("实时主题色板")
+                        font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
+                        color: theme.secondaryText
+                    }
+                    Flow {
+                        visible: (insp.motionColorSwatches || []).length > 0
+                        width: parent.width; spacing: 6
+                        Repeater {
+                            model: insp.motionColorSwatches || []
+                            delegate: Rectangle {
+                                required property var modelData
+                                height: 24; width: swRow.implicitWidth + 12; radius: 12
+                                color: theme.cardFill; border.width: 1; border.color: Qt.alpha(theme.chrome, 0.14)
+                                Row {
+                                    id: swRow; anchors.centerIn: parent; spacing: 5
+                                    Rectangle { width: 12; height: 12; radius: 6; anchors.verticalCenter: parent.verticalCenter; color: modelData.hexColor || "#38BDF8"; border.width: 1; border.color: Qt.alpha("#FFFFFF", 0.35) }
+                                    Text { anchors.verticalCenter: parent.verticalCenter; text: modelData.label || ""; font.family: theme.fontFamily; font.pixelSize: 10; color: theme.primaryText }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        const palette = ["#38BDF8", "#A855F7", "#10B981", "#F59E0B", "#EF4444", "#F8FAFC"]
+                                        const cur = (modelData.hexColor || "").toUpperCase()
+                                        const idx = palette.indexOf(cur)
+                                        insp.updateMotionColorSwatch(modelData.id, palette[(idx + 1) % palette.length])
+                                    }
+                                }
+                            }
                         }
                     }
                 }

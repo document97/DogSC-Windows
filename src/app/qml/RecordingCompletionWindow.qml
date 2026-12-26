@@ -129,20 +129,92 @@ Window {
                 }
                 Rectangle {
                     x: 10
-                    y: parent.height - height - 10
-                    width: metadata.implicitWidth + 16
-                    height: metadata.implicitHeight + 8
+                    y: 10
+                    visible: recorder.takeReviewHasCamera
+                    width: dualBadgeText.implicitWidth + 14
+                    height: dualBadgeText.implicitHeight + 6
                     radius: height / 2
                     color: theme.mediaOverlay
                     Text {
-                        id: metadata
+                        id: dualBadgeText
                         anchors.centerIn: parent
-                        text: recorder.completedMetadata
+                        text: qsTr("含摄像头双轨")
                         font.family: theme.fontFamily
-                        font.pixelSize: 11
+                        font.pixelSize: 10
                         font.weight: Font.DemiBold
-                        font.features: { "tnum": 1 }
                         color: theme.mediaInk
+                    }
+                }
+                Rectangle {
+                    objectName: "recording.completion.reviewBar"
+                    x: 10
+                    y: parent.height - height - 10
+                    width: parent.width - 20
+                    height: 28
+                    radius: 14
+                    color: theme.mediaOverlay
+                    Row {
+                        anchors.fill: parent
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 10
+                        spacing: 8
+                        Rectangle {
+                            objectName: "recording.completion.playToggle"
+                            width: 20; height: 20; radius: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: Qt.alpha(theme.mediaInk, playToggleArea.containsMouse ? 0.24 : 0.14)
+                            Text {
+                                anchors.centerIn: parent
+                                text: recorder.takeReviewPlaying ? "❚❚" : "▶"
+                                font.pixelSize: 9
+                                color: theme.mediaInk
+                            }
+                            MouseArea {
+                                id: playToggleArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: recorder.toggleTakeReviewPlayback()
+                            }
+                        }
+                        Item {
+                            width: Math.max(40, parent.width - 20 - metadata.implicitWidth - 32)
+                            height: 16
+                            anchors.verticalCenter: parent.verticalCenter
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width
+                                height: 3
+                                radius: 1.5
+                                color: Qt.alpha(theme.mediaInk, 0.26)
+                                Rectangle {
+                                    height: parent.height
+                                    radius: 1.5
+                                    width: recorder.takeReviewDuration > 0
+                                           ? Math.max(0, Math.min(parent.width, parent.width * (recorder.takeReviewPosition / recorder.takeReviewDuration)))
+                                           : 0
+                                    color: theme.mediaInk
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: function(mouse) {
+                                    if (recorder.takeReviewDuration > 0 && width > 0)
+                                        recorder.seekTakeReview(recorder.takeReviewDuration * Math.max(0, Math.min(1, mouse.x / width)))
+                                }
+                            }
+                        }
+                        Text {
+                            id: metadata
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: recorder.completedMetadata
+                            font.family: theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            font.features: { "tnum": 1 }
+                            color: theme.mediaInk
+                        }
                     }
                 }
                 Rectangle {
@@ -244,6 +316,13 @@ Window {
                     kind: "soft"
                     text: root.resolving ? recorder.transitionTitle : "直出 MP4"
                     onClicked: recorder.directExportCompletedRecording()
+                }
+                RecorderPillButton {
+                    objectName: "recording.completion.preserveReturn"
+                    width: root.cardWidth - 16
+                    kind: "soft"
+                    text: qsTr("保留并返回设置")
+                    onClicked: recorder.returnToSetupPreservingTake()
                 }
             }
         }

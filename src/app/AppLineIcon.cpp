@@ -36,7 +36,7 @@ const QStringList allKinds{
     "film", "magnet", "clock", "cube", "link", "photoAdd", "paste", "expand", "aspect", "target",
     "move", "pin", "speed", "drop", "halfCircle", "bookmark", "swap", "speakerOff", "cameraOff",
     "search", "noSymbol", "chevronLeft", "chevronUp", "noFrame", "portrait", "arrowRight",
-    "arrowUpLeft", "arrowDownRight", "deleteLeft", "deleteRight", "list", "presets"};
+    "arrowUpLeft", "arrowDownRight", "deleteLeft", "deleteRight", "list", "presets", "keyboard"};
 } // namespace
 
 AppLineIcon::AppLineIcon(QQuickItem *parent) : QQuickPaintedItem(parent) {
@@ -356,6 +356,13 @@ QPainterPath AppLineIcon::path(const QString &k) {
         d.rounded(2, 3, 14, 12, 2), d.line({{5.5, 3}, {5.5, 15}}), d.line({{12.5, 3}, {12.5, 15}});
         for (const double y : {7.0, 11.0})
             d.line({{2, y}, {5.5, y}}), d.line({{12.5, y}, {16, y}});
+    } else if (k == "keyboard") {
+        d.rounded(1.8, 4.2, 14.4, 9.6, 2.0);
+        for (const double x : {4.5, 7.5, 10.5, 13.5})
+            d.circle(x, 7.2, .45);
+        for (const double x : {5.5, 9.0, 12.5})
+            d.circle(x, 9.6, .45);
+        d.line({{5.5, 11.8}, {12.5, 11.8}});
     }
     return p;
 }

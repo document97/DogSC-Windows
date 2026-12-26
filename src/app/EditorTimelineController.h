@@ -19,10 +19,12 @@
 #include <QObject>
 #include <QPointer>
 #include <QSet>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
+#include <memory>
 #include <optional>
 namespace dogsc {
 
@@ -101,6 +103,14 @@ void normalizeScreenMotionOrder(QVector<ScreenMotionClip> &);
 void normalizeCameraMotionOrder(QVector<CameraMotionClip> &);
 } // namespace EditorTimelineMath
 
+class VoiceoverRecorderBackend {
+  public:
+    virtual ~VoiceoverRecorderBackend() = default;
+    virtual bool start(const QString &outputPath, QString *errorOut) = 0;
+    virtual double currentPeakLevel() const = 0;
+    virtual void stop() = 0;
+};
+
 class EditorTimelineController : public QObject {
     Q_OBJECT
     Q_PROPERTY(double duration READ duration NOTIFY timelineChanged)
@@ -159,9 +169,23 @@ class EditorTimelineController : public QObject {
     Q_PROPERTY(double snapGuideTime READ snapGuideTime NOTIFY snapChanged)
     Q_PROPERTY(int waveformRevision READ waveformRevision NOTIFY waveformChanged)
     Q_PROPERTY(int filmstripRevision READ filmstripRevision NOTIFY filmstripChanged)
+    Q_PROPERTY(QVariantMap trackLocks READ trackLocks NOTIFY timelineChanged)
+    Q_PROPERTY(bool voiceoverRecording READ voiceoverRecording NOTIFY voiceoverChanged)
+    Q_PROPERTY(double voiceoverStartTime READ voiceoverStartTime NOTIFY voiceoverChanged)
+    Q_PROPERTY(double voiceoverDuration READ voiceoverDuration NOTIFY voiceoverChanged)
+    Q_PROPERTY(QVariantList voiceoverLivePeaks READ voiceoverLivePeaks NOTIFY voiceoverChanged)
+    Q_PROPERTY(bool agentTimelineActive READ agentTimelineActive NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(double agentInspectionTime READ agentInspectionTime NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(QString agentActivityLabel READ agentActivityLabel NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(QVariantList agentInkRanges READ agentInkRanges NOTIFY agentFeedbackChanged)
 
   public:
+    using VoiceoverRecorderFactory = std::function<std::unique_ptr<VoiceoverRecorderBackend>()>;
     explicit EditorTimelineController(AppPreferences *preferences, QObject *parent = nullptr);
+    ~EditorTimelineController() override;
+    void setVoiceoverRecorderFactory(VoiceoverRecorderFactory factory) {
+        m_voiceoverFactory = std::move(factory);
+    }
 
     void setWaveformAnalyzer(EditorTimelineWaveformLoader::Analyze analyzer) {
         m_waveformAnalyzer = std::move(analyzer);
@@ -248,9 +272,21 @@ class EditorTimelineController : public QObject {
         return m_filmstripRevision;
     }
 
-    // Waveform sampling for TimelineWaveformItem.
+    // Waveform sampling for TimelineWaveformItem & SpeechAnalysis.
     QVector<double> sampleMergedWaveform(double width, double outputStart,
                                          double outputDuration) const;
+    QVector<float> mergedWaveformPeaks() const;
+
+    // Live AI timeline inspection pointer & blue ink overlay.
+    bool agentTimelineActive() const { return m_agentTimelineActive; }
+    double agentInspectionTime() const { return m_agentInspectionTime; }
+    QString agentActivityLabel() const { return m_agentActivityLabel; }
+    QVariantList agentInkRanges() const { return m_agentInkRanges; }
+    Q_INVOKABLE void showAgentTimelineFeedback(double inspectionTime,
+                                               const QString &activityLabel,
+                                               const QVariantList &inkRanges = {},
+                                               int autoClearMs = 2800);
+    Q_INVOKABLE void clearAgentTimelineFeedback();
     // Cached filmstrip frames for TimelineFilmstripItem + async trigger.
     QHash<qint64, QImage> filmstripFrames(double sourceStart, double sourceDuration) const;
     void requestFilmstripTiles(double sourceStart, double sourceDuration, QSizeF clipSize,
@@ -346,6 +382,25 @@ class EditorTimelineController : public QObject {
     Q_INVOKABLE void setPrimarySegmentRate(const QString &segmentId, double rate);
     Q_INVOKABLE void mergeAdjacentSegments(const QString &previousId, const QString &nextId);
     Q_INVOKABLE void restoreCutGap(const QString &previousId, const QString &nextId);
+    Q_INVOKABLE bool canJoinSeam(const QString &leftId, const QString &rightId) const;
+    Q_INVOKABLE bool canRecoverSeamGap(const QString &leftId, const QString &rightId) const;
+    Q_INVOKABLE bool joinSegmentsAtSeam(const QString &leftId, const QString &rightId);
+    Q_INVOKABLE bool recoverSeamGap(const QString &leftId, const QString &rightId);
+
+    // Track locks.
+    QVariantMap trackLocks() const;
+    Q_INVOKABLE bool isTrackLocked(const QString &trackName) const;
+    Q_INVOKABLE void setTrackLocked(const QString &trackName, bool locked);
+    Q_INVOKABLE void toggleTrackLock(const QString &trackName);
+
+    // Voiceover recording.
+    bool voiceoverRecording() const { return m_voiceoverRecording; }
+    double voiceoverStartTime() const { return m_voiceoverStartTime; }
+    double voiceoverDuration() const { return m_voiceoverDuration; }
+    QVariantList voiceoverLivePeaks() const { return m_voiceoverLivePeaks; }
+    Q_INVOKABLE bool startVoiceoverRecording();
+    Q_INVOKABLE QString stopVoiceoverRecording();
+    Q_INVOKABLE void cancelVoiceoverRecording();
 
     // Zoom lane edits.
     Q_INVOKABLE void createZoomRange(double startTime, double endTime);
@@ -367,7 +422,8 @@ class EditorTimelineController : public QObject {
     Q_INVOKABLE void endOverlayDrag(bool commit);
     Q_INVOKABLE void removeOverlayById(const QString &kind, const QString &id);
 
-    // Recording markers.
+    // Recording markers (source-aware).
+    Q_INVOKABLE QString addSourceAwareMarkerAtPlayhead(const QString &label = QString());
     Q_INVOKABLE void seekRecordingMarker(const QString &id);
     Q_INVOKABLE void removeRecordingMarker(const QString &id);
 
@@ -391,6 +447,8 @@ class EditorTimelineController : public QObject {
     void snapChanged();
     void waveformChanged();
     void filmstripChanged();
+    void voiceoverChanged();
+    void agentFeedbackChanged();
     void errorOccurred(const QString &message);
 
   private:
@@ -472,6 +530,26 @@ class EditorTimelineController : public QObject {
     // In-flight filmstrip decode deduplication.
     QSet<qint64> m_inflightFilmstripTimes;
     int m_filmstripRevision = 0;
+
+    // Voiceover live recording state.
+    VoiceoverRecorderFactory m_voiceoverFactory;
+    std::unique_ptr<VoiceoverRecorderBackend> m_voiceoverRecorder;
+    QTimer *m_voiceoverTimer = nullptr;
+    bool m_voiceoverRecording = false;
+    bool m_voiceoverStartedPlayback = false;
+    double m_voiceoverStartTime = 0.0;
+    double m_voiceoverDuration = 0.0;
+    qint64 m_voiceoverStartedMs = 0;
+    QString m_voiceoverRelPath;
+    QString m_voiceoverAbsPath;
+    QVariantList m_voiceoverLivePeaks;
+
+    // Live AI timeline inspection pointer & ink overlay.
+    QTimer *m_agentFeedbackTimer = nullptr;
+    bool m_agentTimelineActive = false;
+    double m_agentInspectionTime = -1.0;
+    QString m_agentActivityLabel;
+    QVariantList m_agentInkRanges;
 };
 
 } // namespace dogsc

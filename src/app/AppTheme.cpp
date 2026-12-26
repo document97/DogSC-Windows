@@ -96,6 +96,11 @@ QVariantMap AppTheme::palette(bool d) {
         {"playhead", rgb(1.0, .27, .23)},
         {"amberAccent", rgb(.95, .68, .28)},
         {"success", rgb(.52, .82, .26)},
+        // Phase 11 Mono visual polish contrast tokens.
+        {"recessedSurface", pick(rgb(.938, .942, .950), rgb(.048, .050, .058))},
+        {"raisedSurface", pick(rgb(.996, .996, .998), rgb(.115, .118, .130))},
+        {"subtleDivider", pick(white(0.0, .08), white(1.0, .09))},
+        {"focusRingBlue", hex(0x3B82F6)},
     };
     // EditorInspectorPalette.swift / EditorConsole.Track hues.
     track(result, "trackZoom", 0xB5E655, 0x5A9E1C, 0x223400, 0x2F5A05);

@@ -1,9 +1,11 @@
 #pragma once
 #include "editor/AppPreferences.h"
 #include <QNetworkAccessManager>
+#include <QPointer>
 #include <QUrl>
 #include <QVariantList>
 #include <functional>
+class QNetworkReply;
 namespace dogsc {
 // Windows privacy switches for one capability ("webcam" or "microphone"):
 // the device-wide switch, the user's switch and the desktop-apps switch.
@@ -29,6 +31,10 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(QString aiModel READ aiModel WRITE setAiModel NOTIFY changed)
     Q_PROPERTY(QString aiProvider READ aiProvider WRITE setAiProvider NOTIFY changed)
     Q_PROPERTY(QString aiCustomCliCommand READ aiCustomCliCommand WRITE setAiCustomCliCommand NOTIFY changed)
+    Q_PROPERTY(QString asrBackend READ asrBackend WRITE setAsrBackend NOTIFY changed)
+    Q_PROPERTY(QString asrApiUrl READ asrApiUrl WRITE setAsrApiUrl NOTIFY changed)
+    Q_PROPERTY(QString asrModel READ asrModel WRITE setAsrModel NOTIFY changed)
+    Q_PROPERTY(QString whisperCliPath READ whisperCliPath WRITE setWhisperCliPath NOTIFY changed)
     Q_PROPERTY(bool agentBridgeEnabled READ agentBridgeEnabled WRITE setAgentBridgeEnabled NOTIFY changed)
     Q_PROPERTY(QString agentBridgeDiscoveryPath READ agentBridgeDiscoveryPath CONSTANT)
     Q_PROPERTY(QString appearance READ appearance WRITE setAppearance NOTIFY changed)
@@ -58,15 +64,32 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY updateChanged)
     Q_PROPERTY(QString updateReleaseNotes READ updateReleaseNotes NOTIFY updateChanged)
     Q_PROPERTY(QString updateDownloadUrl READ updateDownloadUrl NOTIFY updateChanged)
+    Q_PROPERTY(QString updateInstallerUrl READ updateInstallerUrl NOTIFY updateChanged)
+    Q_PROPERTY(QString updateAssetName READ updateAssetName NOTIFY updateChanged)
+    Q_PROPERTY(qint64 updateAssetSizeBytes READ updateAssetSizeBytes NOTIFY updateChanged)
+    Q_PROPERTY(bool downloadingUpdate READ downloadingUpdate NOTIFY updateChanged)
+    Q_PROPERTY(double updateDownloadProgress READ updateDownloadProgress NOTIFY updateChanged)
+    Q_PROPERTY(QString downloadedUpdatePath READ downloadedUpdatePath NOTIFY updateChanged)
+    Q_PROPERTY(QString updateDownloadError READ updateDownloadError NOTIFY updateChanged)
     Q_PROPERTY(QString updateStatusText READ updateStatusText NOTIFY updateChanged)
+    Q_PROPERTY(bool exportCacheEnabled READ exportCacheEnabled WRITE setExportCacheEnabled NOTIFY changed)
+    Q_PROPERTY(int exportCacheLimitMB READ exportCacheLimitMB WRITE setExportCacheLimitMB NOTIFY changed)
+    Q_PROPERTY(qint64 exportCacheUsageBytes READ exportCacheUsageBytes NOTIFY exportCacheChanged)
+    Q_PROPERTY(QString exportCacheUsageText READ exportCacheUsageText NOTIFY exportCacheChanged)
+    Q_PROPERTY(QVariantList shortcutGroups READ shortcutGroups CONSTANT)
     Q_PROPERTY(bool guideAvailable READ guideAvailable NOTIFY changed)
   public:
     using ConsentReader = std::function<CapabilityConsent(const QString &)>;
     using UpdateFetcher = std::function<void(std::function<void(QByteArray, QString)>)>;
+    using UpdateDownloader = std::function<void(const QString &url, const QString &destPath,
+                                                std::function<void(double)> onProgress,
+                                                std::function<void(QString, QString)> onFinished)>;
     AppSettingsController(AppPreferences *, QObject *parent = nullptr);
     // Tests replace the system services; the defaults use Windows.
     ConsentReader consentReader = readCapabilityConsent;
     UpdateFetcher updateFetcher;
+    UpdateDownloader updateDownloader;
+    std::function<bool(const QString &)> installerLauncher;
     std::function<void()> soundPlayer;
     std::function<void(const QString &)> revealer, privacyOpener;
     static int compareSemver(const QString &a, const QString &b);
@@ -112,6 +135,22 @@ class AppSettingsController : public QObject {
         return m_preferences->aiCustomCliCommand();
     }
     void setAiCustomCliCommand(const QString &);
+    QString asrBackend() const {
+        return m_preferences->asrBackend();
+    }
+    void setAsrBackend(const QString &);
+    QString asrApiUrl() const {
+        return m_preferences->asrApiUrl();
+    }
+    void setAsrApiUrl(const QString &);
+    QString asrModel() const {
+        return m_preferences->asrModel();
+    }
+    void setAsrModel(const QString &);
+    QString whisperCliPath() const {
+        return m_preferences->whisperCliPath();
+    }
+    void setWhisperCliPath(const QString &);
     bool agentBridgeEnabled() const {
         return m_preferences->agentBridgeEnabled();
     }
@@ -194,13 +233,51 @@ class AppSettingsController : public QObject {
     QString updateDownloadUrl() const {
         return m_updateDownloadUrl;
     }
+    QString updateInstallerUrl() const {
+        return m_updateInstallerUrl;
+    }
+    QString updateAssetName() const {
+        return m_updateAssetName;
+    }
+    qint64 updateAssetSizeBytes() const {
+        return m_updateAssetSizeBytes;
+    }
+    bool downloadingUpdate() const {
+        return m_downloadingUpdate;
+    }
+    double updateDownloadProgress() const {
+        return m_updateDownloadProgress;
+    }
+    QString downloadedUpdatePath() const {
+        return m_downloadedUpdatePath;
+    }
+    QString updateDownloadError() const {
+        return m_updateDownloadError;
+    }
     QString updateStatusText() const {
         return m_updateStatusText;
     }
+    bool exportCacheEnabled() const {
+        return m_preferences->exportCacheEnabled();
+    }
+    void setExportCacheEnabled(bool);
+    int exportCacheLimitMB() const {
+        return m_preferences->exportCacheLimitMB();
+    }
+    void setExportCacheLimitMB(int);
+    qint64 exportCacheUsageBytes() const {
+        return m_exportCacheUsageBytes;
+    }
+    QString exportCacheUsageText() const {
+        return m_exportCacheUsageText;
+    }
+    QVariantList shortcutGroups() const;
     bool guideAvailable() const {
         return m_guideAvailable;
     }
     void setGuideAvailable(bool);
+    void setExportCacheRoot(const QString &dir);
+    void setUpdateDownloadDirectory(const QString &dir);
 
     Q_INVOKABLE void chooseProjectsFolder(const QUrl &);
     Q_INVOKABLE void chooseExportFolder(const QUrl &);
@@ -212,6 +289,11 @@ class AppSettingsController : public QObject {
     Q_INVOKABLE void refreshDesktopPicture();
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void openUpdateDownload();
+    Q_INVOKABLE void downloadUpdate();
+    Q_INVOKABLE void cancelUpdateDownload();
+    Q_INVOKABLE bool installDownloadedUpdate();
+    Q_INVOKABLE void refreshExportCacheUsage();
+    Q_INVOKABLE void clearExportCache();
     Q_INVOKABLE double sectionScrollY(const QString &section) const;
     Q_INVOKABLE void setSectionScrollY(const QString &section, double y);
     Q_INVOKABLE void clearSectionScrollMemory();
@@ -226,19 +308,31 @@ class AppSettingsController : public QObject {
     void permissionsChanged();
     void desktopPictureChanged();
     void updateChanged();
+    void exportCacheChanged();
     void firstLaunchGuideRequested();
 
   private:
     void handleUpdatePayload(const QByteArray &payload, const QString &error);
+    QString resolvedExportCacheRoot() const;
+    QString resolvedUpdateDownloadDir() const;
 
     AppPreferences *m_preferences;
     QNetworkAccessManager m_nam;
+    QPointer<QNetworkReply> m_activeDownloadReply;
     QString m_section = QStringLiteral("general");
     QHash<QString, double> m_sectionScrollY;
     QString m_fileLocationError;
     bool m_didResetWindowState = false, m_guideAvailable = false;
     bool m_checkingUpdates = false, m_updateAvailable = false;
+    bool m_downloadingUpdate = false;
+    double m_updateDownloadProgress = 0.0;
+    qint64 m_updateAssetSizeBytes = 0;
     QString m_latestVersion, m_updateReleaseNotes, m_updateDownloadUrl, m_updateStatusText;
+    QString m_updateInstallerUrl, m_updateAssetName, m_downloadedUpdatePath, m_updateDownloadError;
+    QString m_updateDownloadDir;
+    QString m_exportCacheRoot;
+    qint64 m_exportCacheUsageBytes = 0;
+    QString m_exportCacheUsageText;
     QVariantList m_permissions;
     QUrl m_desktopPicture;
 };

@@ -1,13 +1,22 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import DogSC
 
 // Collapsible in-editor AI Editing Assistant drawer: per-project persistent chat,
-// local Agent Bridge status + copy, quick editing chips, and one-click undo.
+// interactive speech cut review, local Agent Bridge status + copy, and one-click undo.
 Rectangle {
     id: root
     readonly property var ai: editor.aiAssistant
+    property string activeTab: "chat"
     color: theme.base
+
+    FileDialog {
+        id: srtFileDialog
+        title: qsTr("选择 SRT 字幕文件")
+        nameFilters: [qsTr("字幕文件 (*.srt)")]
+        onAccepted: ai.transcribeProjectSpeech(selectedFile.toString())
+    }
 
     // Right hairline separator
     Rectangle {
@@ -121,24 +130,108 @@ Rectangle {
                     color: theme.secondaryText
                 }
             }
-            Rectangle {
-                visible: ai.bridgeRunning
+            Row {
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                height: 20; width: copyBridgeTxt.implicitWidth + 14; radius: 10
-                color: Qt.alpha(theme.chrome, copyBridgeMa.containsMouse ? 0.14 : 0.07)
-                Text {
-                    id: copyBridgeTxt
-                    anchors.centerIn: parent
-                    text: qsTr("复制连接")
-                    font.family: theme.fontFamily
-                    font.pointSize: 7.75
-                    color: theme.primaryText
+                spacing: 6
+                Rectangle {
+                    height: 20; width: asrBadgeTxt.implicitWidth + 12; radius: 10
+                    color: Qt.rgba(0.23, 0.51, 0.96, 0.16)
+                    border.width: 1
+                    border.color: Qt.rgba(0.23, 0.51, 0.96, 0.42)
+                    Text {
+                        id: asrBadgeTxt
+                        anchors.centerIn: parent
+                        text: ai.asrAvailabilityBadge
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: "#93C5FD"
+                    }
                 }
-                MouseArea {
-                    id: copyBridgeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: ai.copyBridgeInfo()
+                Rectangle {
+                    visible: ai.bridgeRunning
+                    height: 20; width: copyBridgeTxt.implicitWidth + 14; radius: 10
+                    color: Qt.alpha(theme.chrome, copyBridgeMa.containsMouse ? 0.14 : 0.07)
+                    Text {
+                        id: copyBridgeTxt
+                        anchors.centerIn: parent
+                        text: qsTr("复制连接")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 10
+                        color: theme.primaryText
+                    }
+                    MouseArea {
+                        id: copyBridgeMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: ai.copyBridgeInfo()
+                    }
+                }
+            }
+        }
+
+        Rectangle { width: parent.width; height: 1; color: theme.hairline }
+
+        // 2a. Mode tabs: 对话 | 口播精剪
+        Item {
+            width: parent.width
+            height: 36
+            Row {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                anchors.topMargin: 5
+                anchors.bottomMargin: 5
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "chat", label: qsTr("对话") },
+                        { id: "speech", label: qsTr("口播精剪") }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool selected: root.activeTab === modelData.id
+                        objectName: "editor.ai.tab." + modelData.id
+                        width: Math.floor((parent.width - 6) / 2)
+                        height: parent.height
+                        radius: 8
+                        color: selected ? theme.raisedSurface : theme.recessedSurface
+                        border.width: 1
+                        border.color: selected ? theme.focusRingBlue : theme.subtleDivider
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.label
+                                font.family: theme.fontFamily
+                                font.pixelSize: 12
+                                font.weight: selected ? Font.DemiBold : Font.Medium
+                                color: selected ? theme.primaryText : theme.secondaryText
+                            }
+                            Rectangle {
+                                visible: modelData.id === "speech" && ai.speechReviewItems.length > 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: badgeNum.implicitWidth + 10
+                                height: 16
+                                radius: 8
+                                color: Qt.rgba(0.23, 0.51, 0.96, 0.22)
+                                Text {
+                                    id: badgeNum
+                                    anchors.centerIn: parent
+                                    text: String(ai.speechReviewItems.length)
+                                    font.family: "Consolas"
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: "#93C5FD"
+                                }
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.activeTab = modelData.id
+                        }
+                    }
                 }
             }
         }
@@ -147,8 +240,9 @@ Rectangle {
 
         // 2b. AI Provider switcher (Built-in SSE / Claude Code CLI / Codex CLI / Antigravity / Custom CLI)
         Item {
+            visible: root.activeTab === "chat"
             width: parent.width
-            height: ai.cliUpdateMessage.length > 0 ? 54 : 34
+            height: visible ? (ai.cliUpdateMessage.length > 0 ? 54 : 34) : 0
             Column {
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.leftMargin: 10; anchors.rightMargin: 10
@@ -205,12 +299,68 @@ Rectangle {
             }
         }
 
-        Rectangle { width: parent.width; height: 1; color: theme.hairline }
+        Rectangle { visible: root.activeTab === "chat"; width: parent.width; height: 1; color: theme.hairline }
+
+        // 2c. Live turn step-progress pills
+        Item {
+            visible: root.activeTab === "chat" && ai.turnProgressSteps.length > 0
+            width: parent.width
+            height: visible ? (stepCol.implicitHeight + 12) : 0
+            Column {
+                id: stepCol
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.topMargin: 6
+                spacing: 4
+                Repeater {
+                    model: ai.turnProgressSteps
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: parent.width
+                        height: 24
+                        radius: 6
+                        color: Qt.rgba(0.23, 0.51, 0.96, modelData.state === "running" ? 0.16 : 0.08)
+                        border.width: 1
+                        border.color: Qt.rgba(0.23, 0.51, 0.96, modelData.state === "running" ? 0.45 : 0.22)
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8; anchors.rightMargin: 8
+                            spacing: 6
+                            Rectangle {
+                                width: 6; height: 6; radius: 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: modelData.state === "done" ? "#34D399"
+                                       : (modelData.state === "error" ? "#F87171" : "#3B82F6")
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.title || ""
+                                font.family: theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: theme.primaryText
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.max(0, parent.width - 120)
+                                text: modelData.detail || ""
+                                font.family: theme.fontFamily
+                                font.pixelSize: 10
+                                color: theme.secondaryText
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { visible: root.activeTab === "chat" && ai.turnProgressSteps.length > 0; width: parent.width; height: 1; color: theme.hairline }
 
         // 3. Quick-action chips
         Item {
+            visible: root.activeTab === "chat"
             width: parent.width
-            height: chipFlow.implicitHeight + 16
+            height: visible ? (chipFlow.implicitHeight + 16) : 0
             Flow {
                 id: chipFlow
                 anchors.left: parent.left
@@ -257,16 +407,19 @@ Rectangle {
             }
         }
 
-        Rectangle { width: parent.width; height: 1; color: theme.hairline }
+        Rectangle { visible: root.activeTab === "chat"; width: parent.width; height: 1; color: theme.hairline }
 
         // 4. Conversation transcript
         Item {
+            visible: root.activeTab === "chat"
             width: parent.width
-            height: Math.max(
-                parent.height - 44 - 1 - 32 - 1 - 34 - 1 - (chipFlow.implicitHeight + 16) - 1
+            height: visible ? Math.max(
+                parent.height - 44 - 1 - 32 - 1 - 36 - 1 - (ai.cliUpdateMessage.length > 0 ? 54 : 34) - 1
+                - (ai.turnProgressSteps.length > 0 ? (stepCol.implicitHeight + 13) : 0)
+                - (chipFlow.implicitHeight + 16) - 1
                 - (ai.canUndoLastEdit ? 34 : 0) - 24 - 58,
                 80
-            )
+            ) : 0
 
             // Empty welcome state
             Column {
@@ -375,7 +528,7 @@ Rectangle {
 
         // 5. Undo last AI edit bar
         Item {
-            visible: ai.canUndoLastEdit
+            visible: root.activeTab === "chat" && ai.canUndoLastEdit
             width: parent.width
             height: visible ? 34 : 0
             Rectangle {
@@ -400,8 +553,9 @@ Rectangle {
 
         // 6. Status line
         Text {
+            visible: root.activeTab === "chat"
             width: parent.width
-            height: 24
+            height: visible ? 24 : 0
             leftPadding: 12; rightPadding: 12
             verticalAlignment: Text.AlignVCenter
             text: ai.statusText
@@ -413,8 +567,9 @@ Rectangle {
 
         // 7. Input box + send button
         Item {
+            visible: root.activeTab === "chat"
             width: parent.width
-            height: 58
+            height: visible ? 58 : 0
             Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: theme.hairline }
 
             Rectangle {
@@ -473,6 +628,356 @@ Rectangle {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: ai.busy ? ai.cancelRequest() : root.submitInput()
+                }
+            }
+        }
+
+        // 8. Interactive Speech Cut Review view (口播精剪)
+        Item {
+            visible: root.activeTab === "speech"
+            width: parent.width
+            height: visible ? Math.max(parent.height - 44 - 1 - 32 - 1 - 36 - 1, 160) : 0
+
+            Column {
+                anchors.fill: parent
+                spacing: 0
+
+                // Top action bar: scan + transcribe + import SRT
+                Item {
+                    id: speechActionBar
+                    width: parent.width
+                    height: speechActionCol.implicitHeight + 16
+                    Column {
+                        id: speechActionCol
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.margins: 10
+                        spacing: 6
+                        Rectangle {
+                            objectName: "editor.ai.speech.scan"
+                            width: parent.width
+                            height: 30
+                            radius: 8
+                            color: theme.platinumAccent
+                            opacity: ai.speechReviewScanning ? 0.65 : 1.0
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 6
+                                ActivityRing {
+                                    visible: ai.speechReviewScanning
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 13; strokeWidth: 2; indeterminate: true; color: theme.onAccent
+                                }
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("扫描停顿与重复句")
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    color: theme.onAccent
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: !ai.speechReviewScanning
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: ai.scanSpeechCuts()
+                            }
+                        }
+                        Row {
+                            width: parent.width
+                            spacing: 6
+                            Rectangle {
+                                objectName: "editor.ai.speech.transcribe"
+                                width: Math.floor((parent.width - 6) / 2)
+                                height: 26
+                                radius: 7
+                                color: theme.recessedSurface
+                                border.width: 1
+                                border.color: theme.subtleDivider
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    ActivityRing {
+                                        visible: ai.transcribingSpeech
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        size: 12; strokeWidth: 2; indeterminate: true; color: theme.platinumAccent
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: qsTr("转写字幕")
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        color: theme.primaryText
+                                    }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: !ai.transcribingSpeech
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: ai.transcribeProjectSpeech()
+                                }
+                            }
+                            Rectangle {
+                                objectName: "editor.ai.speech.import-srt"
+                                width: Math.floor((parent.width - 6) / 2)
+                                height: 26
+                                radius: 7
+                                color: theme.recessedSurface
+                                border.width: 1
+                                border.color: theme.subtleDivider
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("导入 SRT")
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    color: theme.primaryText
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: !ai.transcribingSpeech
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: srtFileDialog.open()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: theme.hairline }
+
+                // Batch filter & summary bar
+                Item {
+                    id: speechFilterBar
+                    width: parent.width
+                    height: speechFilterCol.implicitHeight + 12
+                    Column {
+                        id: speechFilterCol
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.top: parent.top; anchors.leftMargin: 10; anchors.rightMargin: 10; anchors.topMargin: 6
+                        spacing: 5
+                        Row {
+                            width: parent.width
+                            spacing: 5
+                            Repeater {
+                                model: [
+                                    { kind: "pause", sel: true, label: qsTr("全选停顿") },
+                                    { kind: "repeat", sel: true, label: qsTr("全选重复句") },
+                                    { kind: "none", sel: false, label: qsTr("清空") }
+                                ]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    height: 22
+                                    width: fTxt.implicitWidth + 14
+                                    radius: 6
+                                    color: theme.recessedSurface
+                                    border.width: 1
+                                    border.color: theme.subtleDivider
+                                    Text {
+                                        id: fTxt
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: 11
+                                        color: theme.secondaryText
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: ai.selectSpeechReviewKind(modelData.kind, modelData.sel)
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            text: ai.selectedSpeechCutCount > 0
+                                  ? qsTr("已选 %1 处 · 共 %2s").arg(ai.selectedSpeechCutCount).arg(ai.selectedSpeechCutDuration.toFixed(1))
+                                  : (ai.speechReviewSummary.length > 0 ? ai.speechReviewSummary : qsTr("点击上方「扫描停顿与重复句」开始分析口播停顿与重复重录片段。"))
+                            font.family: theme.fontFamily
+                            font.pixelSize: 11
+                            color: theme.secondaryText
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: theme.hairline }
+
+                // Scrollable candidate review list
+                Item {
+                    width: parent.width
+                    height: Math.max(parent.height - speechActionBar.height - speechFilterBar.height - speechFooterBar.height - 3, 60)
+                    ListView {
+                        id: speechList
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+                        clip: true
+                        model: ai.speechReviewItems
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: speechList.width
+                            height: cardCol.implicitHeight + 14
+                            radius: 10
+                            color: modelData.selected ? theme.raisedSurface : theme.recessedSurface
+                            border.width: 1
+                            border.color: modelData.selected ? theme.focusRingBlue : theme.subtleDivider
+
+                            Column {
+                                id: cardCol
+                                anchors.left: parent.left; anchors.right: parent.right
+                                anchors.top: parent.top; anchors.margins: 8
+                                spacing: 4
+                                Item {
+                                    width: parent.width; height: 20
+                                    Row {
+                                        anchors.left: parent.left
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+                                        Rectangle {
+                                            height: 18; width: kindTxt.implicitWidth + 10; radius: 5
+                                            color: modelData.kind === "repeat" ? Qt.rgba(0.96, 0.62, 0.04, 0.22) : Qt.rgba(0.23, 0.51, 0.96, 0.22)
+                                            Text {
+                                                id: kindTxt
+                                                anchors.centerIn: parent
+                                                text: modelData.kind === "repeat" ? qsTr("重复句") : qsTr("停顿")
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                                color: modelData.kind === "repeat" ? "#FBBF24" : "#93C5FD"
+                                            }
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: modelData.timecodeText || ""
+                                            font.family: "Consolas"
+                                            font.pixelSize: 11
+                                            color: theme.secondaryText
+                                        }
+                                    }
+                                    Row {
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 4
+                                        Rectangle {
+                                            height: 20; width: prevTxt.implicitWidth + 12; radius: 6
+                                            color: Qt.alpha(theme.chrome, 0.08)
+                                            Text {
+                                                id: prevTxt
+                                                anchors.centerIn: parent
+                                                text: qsTr("预览")
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: 10
+                                                color: theme.primaryText
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: ai.previewSpeechReviewItem(modelData.id)
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 20; width: selTxt.implicitWidth + 12; radius: 6
+                                            color: modelData.selected ? theme.platinumAccent : Qt.alpha(theme.chrome, 0.08)
+                                            Text {
+                                                id: selTxt
+                                                anchors.centerIn: parent
+                                                text: modelData.selected ? qsTr("剪除") : qsTr("保留")
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                                color: modelData.selected ? theme.onAccent : theme.secondaryText
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: ai.toggleSpeechReviewItem(modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: modelData.title || ""
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: theme.primaryText
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: modelData.reason || ""
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: 11
+                                    color: theme.secondaryText
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { width: parent.width; height: 1; color: theme.hairline }
+
+                // Bottom primary action bar
+                Item {
+                    id: speechFooterBar
+                    width: parent.width
+                    height: ai.canUndoLastEdit ? 76 : 46
+                    Column {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+                        Rectangle {
+                            objectName: "editor.ai.speech.apply"
+                            width: parent.width
+                            height: 30
+                            radius: 8
+                            color: ai.selectedSpeechCutCount > 0 ? theme.platinumAccent : theme.recessedSurface
+                            opacity: ai.selectedSpeechCutCount > 0 ? 1.0 : 0.55
+                            Text {
+                                anchors.centerIn: parent
+                                text: qsTr("应用勾选剪除")
+                                font.family: theme.fontFamily
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: ai.selectedSpeechCutCount > 0 ? theme.onAccent : theme.secondaryText
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: ai.selectedSpeechCutCount > 0
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: ai.applySelectedSpeechCuts()
+                            }
+                        }
+                        Rectangle {
+                            visible: ai.canUndoLastEdit
+                            width: parent.width
+                            height: 24
+                            radius: 7
+                            color: Qt.alpha(theme.amberAccent, 0.14)
+                            border.width: 1
+                            border.color: Qt.alpha(theme.amberAccent, 0.35)
+                            Text {
+                                anchors.centerIn: parent
+                                text: qsTr("撤销上次剪辑")
+                                font.family: theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: theme.amberAccent
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: ai.undoLastAiEdit()
+                            }
+                        }
+                    }
                 }
             }
         }
