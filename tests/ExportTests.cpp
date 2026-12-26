@@ -895,6 +895,105 @@ class ExportTests : public QObject {
         QVERIFY(PreparedVideoCache::formatByteSize(2048).contains(QStringLiteral("KB")));
         QVERIFY(PreparedVideoCache::formatByteSize(5LL * 1024 * 1024).contains(QStringLiteral("MB")));
     }
+
+    void phase12SpanSplitAndSegmentCacheReuseContract() {
+        // 1. PreparedVideoSpan::split produces 10s GOP spans and folds tiny < 1s tails.
+        const auto spans25 = PreparedVideoSpan::split(25.0, 30);
+        QCOMPARE(spans25.size(), 3);
+        QCOMPARE(spans25[0].firstFrame, 0);
+        QCOMPARE(spans25[0].frameCount, 300);
+        QCOMPARE(spans25[1].firstFrame, 300);
+        QCOMPARE(spans25[1].frameCount, 300);
+        QCOMPARE(spans25[2].firstFrame, 600);
+        QCOMPARE(spans25[2].frameCount, 150);
+
+        const auto spansTail = PreparedVideoSpan::split(20.2, 30);
+        QCOMPARE(spansTail.size(), 2);
+        QCOMPARE(spansTail[0].frameCount, 300);
+        QCOMPARE(spansTail[1].frameCount, 306);
+
+        // 2. Modifying an overlay/subtitle strictly inside Span 1 ([10s..20s]) leaves
+        //    Span 0's fingerprint IDENTICAL while changing Span 1's fingerprint.
+        const auto spans20 = PreparedVideoSpan::split(20.0, 30);
+        QCOMPARE(spans20.size(), 2);
+
+        RecorderProject projA;
+        projA.exportSettings.frameRate = 30;
+        SubtitleCue cue0;
+        cue0.timing = OverlayTiming{1.0, 3.0};
+        cue0.text = QStringLiteral("第一段字幕");
+        projA.timeline.subtitleCues.push_back(cue0);
+
+        RecorderProject projB = projA;
+        SubtitleCue cue1;
+        cue1.timing = OverlayTiming{12.0, 3.0};
+        cue1.text = QStringLiteral("第二段新增字幕");
+        projB.timeline.subtitleCues.push_back(cue1);
+        ScreenEffectClip fx1;
+        fx1.startTime = 11.5;
+        fx1.duration = 4.0;
+        projB.timeline.screenEffectClips.push_back(fx1);
+
+        auto makeSpanFp = [&](const RecorderProject &p, const PreparedVideoSpan &sp) {
+            SpanFingerprintInput in;
+            in.sourcePath = QStringLiteral("C:/demo/source.mp4");
+            in.sourceSize = 512000;
+            in.sourceMtimeMs = 1700000000000LL;
+            in.span = sp;
+            in.width = 64;
+            in.height = 36;
+            in.fps = 30;
+            in.codec = QStringLiteral("h264");
+            in.quality = QStringLiteral("high");
+            in.spanSceneDigest = PreparedVideoCache::computeProjectSpanDigest(p, sp);
+            return PreparedVideoCache::computeSpanFingerprint(in);
+        };
+
+        const QString fpA0 = makeSpanFp(projA, spans20[0]);
+        const QString fpA1 = makeSpanFp(projA, spans20[1]);
+        const QString fpB0 = makeSpanFp(projB, spans20[0]);
+        const QString fpB1 = makeSpanFp(projB, spans20[1]);
+        QCOMPARE(fpA0, fpB0);
+        QVERIFY(fpA1 != fpB1);
+
+        // 3. Storing & loading span frames produces 1 HIT (Span 0) + 1 MISS (Span 1)
+        //    when only Span 1 changes, and LRU prune/clear accounts for .dspan files.
+        QTemporaryDir cacheDir;
+        QVERIFY(cacheDir.isValid());
+        PreparedVideoCache cache(cacheDir.filePath(QStringLiteral("spans-root")));
+
+        const int w = 64, h = 36;
+        const int nv12Size = w * h * 3 / 2;
+        QVector<QByteArray> dummySpan0(spans20[0].frameCount, QByteArray(nv12Size, char(0x40)));
+        QVector<QByteArray> dummySpan1(spans20[1].frameCount, QByteArray(nv12Size, char(0x80)));
+        QVERIFY(cache.storeSpanFrames(fpA0, w, h, 30, dummySpan0, 64 * 1024 * 1024));
+        QVERIFY(cache.storeSpanFrames(fpA1, w, h, 30, dummySpan1, 64 * 1024 * 1024));
+        QCOMPARE(cache.entryCount(), 2);
+        QVERIFY(cache.totalBytes() > 0);
+
+        ExportSpanCacheStats stats;
+        stats.totalSpans = 2;
+        const auto hit0 = cache.loadSpanFrames(fpB0, w, h, spans20[0].frameCount);
+        const auto hit1 = cache.loadSpanFrames(fpB1, w, h, spans20[1].frameCount);
+        if (hit0.has_value())
+            ++stats.cachedSpanHits;
+        else
+            ++stats.renderedSpanMisses;
+        if (hit1.has_value())
+            ++stats.cachedSpanHits;
+        else
+            ++stats.renderedSpanMisses;
+
+        QCOMPARE(stats.cachedSpanHits, 1);
+        QCOMPARE(stats.renderedSpanMisses, 1);
+        QCOMPARE(hit0->size(), spans20[0].frameCount);
+        QCOMPARE(hit0->first().size(), nv12Size);
+
+        // LRU prune & clear account for .dspan files.
+        QVERIFY(cache.clear());
+        QCOMPARE(cache.entryCount(), 0);
+        QCOMPARE(cache.totalBytes(), 0);
+    }
 };
 int main(int argc, char **argv) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);

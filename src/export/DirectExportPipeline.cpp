@@ -545,10 +545,75 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         metricsByAssetId.insert(it.key(), it->metrics);
     const auto styleCursor = job.cursorSources.constFind(job.project.cursorStyle.assetId);
 
+    // Span-level export cache (10s GOP spans): unchanged spans bypass decode + GPU compositing.
+    PreparedVideoCache spanCache(job.spanCacheDirectory);
+    QVector<PreparedVideoSpan> spans;
+    QVector<QString> spanFps;
+    QVector<std::optional<QVector<QByteArray>>> cachedSpanFrames;
+    QVector<int> frameSpanIndex;
+    ExportSpanCacheStats spanStats;
+    if (job.enableSpanCache) {
+        spans = PreparedVideoSpan::split(duration, job.frameRate);
+        const bool spansCoverTotal =
+            !spans.isEmpty() && (spans.last().firstFrame + spans.last().frameCount) == totalFrames;
+        if (spansCoverTotal) {
+            spanStats.totalSpans = int(spans.size());
+            spanFps.resize(spans.size());
+            cachedSpanFrames.resize(spans.size());
+            frameSpanIndex.fill(-1, int(totalFrames));
+            const QFileInfo srcFi(job.sourcePath);
+            const QFileInfo camFi(job.cameraPath ? *job.cameraPath : QString{});
+            const QString codecStr =
+                job.project.exportSettings.resolvedVideoCodec() == ExportVideoCodec::hevc
+                    ? QStringLiteral("hevc")
+                    : QStringLiteral("h264");
+            const auto qual = job.project.exportSettings.resolvedQuality();
+            const QString qualityStr = qual == ExportQuality::compact
+                                           ? QStringLiteral("compact")
+                                           : (qual == ExportQuality::maximum
+                                                  ? QStringLiteral("maximum")
+                                                  : QStringLiteral("high"));
+            for (int s = 0; s < spans.size(); ++s) {
+                PreparedVideoSpan shifted = spans[s];
+                shifted.start += offset;
+                SpanFingerprintInput fpIn;
+                fpIn.sourcePath = job.sourcePath;
+                fpIn.sourceSize = srcFi.size();
+                fpIn.sourceMtimeMs = srcFi.lastModified().toMSecsSinceEpoch();
+                if (job.cameraPath) {
+                    fpIn.cameraPath = *job.cameraPath;
+                    fpIn.cameraSize = camFi.size();
+                    fpIn.cameraMtimeMs = camFi.lastModified().toMSecsSinceEpoch();
+                }
+                fpIn.span = shifted;
+                fpIn.width = encodedSize.width();
+                fpIn.height = encodedSize.height();
+                fpIn.fps = job.frameRate;
+                fpIn.codec = codecStr;
+                fpIn.quality = qualityStr;
+                fpIn.spanSceneDigest = PreparedVideoCache::computeProjectSpanDigest(job.project, shifted);
+                spanFps[s] = PreparedVideoCache::computeSpanFingerprint(fpIn);
+                cachedSpanFrames[s] = spanCache.loadSpanFrames(
+                    spanFps[s], encodedSize.width(), encodedSize.height(), spans[s].frameCount);
+                if (cachedSpanFrames[s].has_value())
+                    ++spanStats.cachedSpanHits;
+                else
+                    ++spanStats.renderedSpanMisses;
+                for (int f = spans[s].firstFrame; f < spans[s].firstFrame + spans[s].frameCount; ++f)
+                    frameSpanIndex[f] = s;
+            }
+        } else {
+            spans.clear();
+        }
+    }
+    const bool spanCacheActive = !spans.isEmpty();
+
     struct DecodedFramePacket {
         qint64 index = 0;
         qint64 start100ns = 0;
         qint64 duration100ns = 0;
+        int cachedSpanIndex = -1;
+        int cachedSpanLocalFrame = 0;
         QImage screenImage;
         std::optional<QImage> cameraImage;
         std::optional<QImage> wallpaperFrame;
@@ -669,6 +734,34 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 const auto timestamp = *schedule->frame(index);
                 const double outputTime = double(timestamp.value) / timestamp.timescale;
                 const double target = offset + outputTime;
+                if (spanCacheActive && index < frameSpanIndex.size()) {
+                    const int s = frameSpanIndex[int(index)];
+                    if (s >= 0 && cachedSpanFrames[s].has_value()) {
+                        DecodedFramePacket pkt;
+                        pkt.index = index;
+                        pkt.start100ns = hundredNanoseconds(outputTime);
+                        const qint64 end100ns = hundredNanoseconds(
+                            double(timestamp.value + schedule->frameTicks()) / timestamp.timescale);
+                        pkt.duration100ns = std::max<qint64>(end100ns - pkt.start100ns, 1);
+                        pkt.cachedSpanIndex = s;
+                        pkt.cachedSpanLocalFrame = int(index - spans[s].firstFrame);
+                        std::unique_lock lock(state.mutex);
+                        while (state.decodedQueue.size() >= maxDecodedQueue && !state.abortFlag.load()) {
+                            state.decodeCv.wait_for(lock, std::chrono::milliseconds(50));
+                            if (!state.abortFlag.load() &&
+                                (stalled.load() || (callbacks.cancelled && callbacks.cancelled()))) {
+                                lock.unlock();
+                                checkStop();
+                            }
+                        }
+                        if (state.abortFlag.load())
+                            return;
+                        state.decodedQueue.push_back(std::move(pkt));
+                        lock.unlock();
+                        state.gpuCv.notify_one();
+                        continue;
+                    }
+                }
                 if (!screen->covers(target))
                     throw ExportError::failed("成片时间没有对应的主录屏片段");
                 auto screenImage = screen->frame(target);
@@ -951,6 +1044,9 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         };
         std::optional<StaticFrameKey> lastStaticKey;
         std::vector<uchar> lastStaticNv12;
+        QVector<QVector<QByteArray>> missSpanAccum;
+        if (spanCacheActive)
+            missSpanAccum.resize(spans.size());
 
         for (;;) {
             DecodedFramePacket pkt;
@@ -975,6 +1071,41 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             state.decodeCv.notify_one();
 
             checkStop();
+
+            if (pkt.cachedSpanIndex >= 0 && pkt.cachedSpanIndex < cachedSpanFrames.size() &&
+                cachedSpanFrames[pkt.cachedSpanIndex].has_value()) {
+                std::vector<uchar> nv12Buf;
+                {
+                    std::lock_guard lock(state.mutex);
+                    if (!state.nv12Pool.empty()) {
+                        nv12Buf = std::move(state.nv12Pool.back());
+                        state.nv12Pool.pop_back();
+                    }
+                }
+                if (nv12Buf.size() != nv12Bytes)
+                    nv12Buf.resize(nv12Bytes);
+                const QByteArray &cached = (*cachedSpanFrames[pkt.cachedSpanIndex])[pkt.cachedSpanLocalFrame];
+                if (size_t(cached.size()) == nv12Bytes)
+                    std::memcpy(nv12Buf.data(), cached.constData(), nv12Bytes);
+                activity();
+                {
+                    std::unique_lock lock(state.mutex);
+                    while (state.encodedQueue.size() >= maxEncodedQueue && !state.abortFlag.load()) {
+                        state.gpuCv.wait_for(lock, std::chrono::milliseconds(50));
+                        if (!state.abortFlag.load() &&
+                            (stalled.load() || (callbacks.cancelled && callbacks.cancelled()))) {
+                            lock.unlock();
+                            checkStop();
+                        }
+                    }
+                    if (state.abortFlag.load())
+                        break;
+                    state.encodedQueue.push_back(
+                        {pkt.index, pkt.start100ns, pkt.duration100ns, std::move(nv12Buf)});
+                }
+                state.encodeCv.notify_one();
+                continue;
+            }
 
             // Validate active stickers and resolve animated GIF frames before static reuse check.
             QVector<QPair<QString, int>> activeAnimatedFrames;
@@ -1105,6 +1236,22 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                     lastStaticNv12.clear();
                 }
             }
+            if (spanCacheActive && pkt.index < frameSpanIndex.size()) {
+                const int s = frameSpanIndex[int(pkt.index)];
+                if (s >= 0 && !cachedSpanFrames[s].has_value()) {
+                    auto &acc = missSpanAccum[s];
+                    if (acc.isEmpty())
+                        acc.reserve(spans[s].frameCount);
+                    acc.push_back(QByteArray(reinterpret_cast<const char *>(nv12Buf.data()),
+                                             qsizetype(nv12Buf.size())));
+                    if (acc.size() == spans[s].frameCount) {
+                        spanCache.storeSpanFrames(spanFps[s], encodedSize.width(), encodedSize.height(),
+                                                  job.frameRate, acc, job.spanCacheMaxBytes);
+                        acc.clear();
+                        acc.squeeze();
+                    }
+                }
+            }
             activity();
 
             {
@@ -1141,6 +1288,8 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
     if (state.firstError)
         std::rethrow_exception(state.firstError);
     checkStop();
+    if (job.spanCacheStats)
+        *job.spanCacheStats = spanStats;
     optimizeForNetworkUse(job.outputPath);
     watchdog.reset();
 }

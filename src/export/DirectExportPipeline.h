@@ -8,6 +8,7 @@
 #pragma once
 #include "editor/EditorExport.h"
 #include "editor/TimelineComposition.h"
+#include "export/PreparedVideoCache.h"
 #include "platform/windows/CursorAssetLibrary.h"
 #include "platform/windows/VideoReader.h"
 #include <QTransform>
@@ -85,6 +86,10 @@ struct DirectExportJob {
     std::optional<NormalizedCrop> cameraContentCrop;
     QString outputPath;
     QString packagePath;
+    bool enableSpanCache = false;
+    QString spanCacheDirectory;
+    qint64 spanCacheMaxBytes = 2048LL * 1024 * 1024;
+    ExportSpanCacheStats *spanCacheStats = nullptr;
 };
 struct ExportCallbacks {
     std::function<void(double)> progress;

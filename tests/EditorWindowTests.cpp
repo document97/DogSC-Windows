@@ -2591,6 +2591,140 @@ class EditorWindowTests : public QObject {
         QVERIFY(!tl->agentTimelineActive());
         QVERIFY(tl->agentInkRanges().isEmpty());
     }
+
+    void phase12SpeechCutReviewWorkflowContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase12-speech"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("p12.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *ai = editor.aiAssistant();
+        auto *bridge = ai ? ai->bridge() : nullptr;
+        auto *tl = editor.timeline();
+        QVERIFY(ai && bridge && tl);
+
+        // 1. Seed subtitle cues containing both an inter-cue silence gap (> 1.5s) and a repeated take.
+        const QString cue1Id = QStringLiteral("00000000-0000-4000-8000-000000001201");
+        const QString cue2Id = QStringLiteral("00000000-0000-4000-8000-000000001202");
+        const QString cue3Id = QStringLiteral("00000000-0000-4000-8000-000000001203");
+        const QJsonObject subSetRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("subtitles_set")},
+            {QStringLiteral("cues"),
+             QJsonArray{
+                 QJsonObject{{QStringLiteral("id"), cue1Id},
+                             {QStringLiteral("startTime"), 0.5},
+                             {QStringLiteral("duration"), 1.5},
+                             {QStringLiteral("text"), QStringLiteral("欢迎来到产品演示")}},
+                 QJsonObject{{QStringLiteral("id"), cue2Id},
+                             {QStringLiteral("startTime"), 4.0},
+                             {QStringLiteral("duration"), 1.5},
+                             {QStringLiteral("text"), QStringLiteral("今天我们来演示")}},
+                 QJsonObject{{QStringLiteral("id"), cue3Id},
+                             {QStringLiteral("startTime"), 5.7},
+                             {QStringLiteral("duration"), 2.2},
+                             {QStringLiteral("text"), QStringLiteral("今天我们来演示全新的导出缓存引擎")}},
+             }},
+        }});
+        QVERIFY(subSetRes.value(QStringLiteral("ok")).toBool());
+
+        // 2. Scan speech cuts -> detects both "pause" (2.0s..4.0s) and "repeat" (cue2).
+        ai->scanSpeechCuts(0.5);
+        const QVariantList items = ai->speechReviewItems();
+        QVERIFY(items.size() >= 2);
+        bool hasPause = false;
+        bool hasRepeat = false;
+        QString firstId;
+        double firstStart = 0.0;
+        for (const QVariant &v : items) {
+            const QVariantMap m = v.toMap();
+            if (firstId.isEmpty()) {
+                firstId = m.value(QStringLiteral("id")).toString();
+                firstStart = m.value(QStringLiteral("startTime")).toDouble();
+            }
+            const QString kind = m.value(QStringLiteral("kind")).toString();
+            if (kind == QStringLiteral("pause")) {
+                hasPause = true;
+            } else if (kind == QStringLiteral("repeat")) {
+                hasRepeat = true;
+            }
+        }
+        QVERIFY(hasPause);
+        QVERIFY(hasRepeat);
+        QVERIFY(ai->selectedSpeechCutCount() >= 2);
+        QVERIFY(ai->selectedSpeechCutDuration() > 0.5);
+        QVERIFY(tl->agentTimelineActive());
+
+        // 3. Preview seeks near startTime - 0.35 and activates blue AI timeline feedback.
+        ai->previewSpeechReviewItem(firstId);
+        const double expectedSeek = std::max(0.0, firstStart - 0.35);
+        QVERIFY(std::abs(editor.outputTime() - expectedSeek) < 0.25);
+        QVERIFY(tl->agentTimelineActive());
+
+        // 4. Toggle item selection, apply selected cuts in one undoable batch, then undo.
+        const int beforeSelectedCount = ai->selectedSpeechCutCount();
+        ai->toggleSpeechReviewItem(firstId);
+        QCOMPARE(ai->selectedSpeechCutCount(), beforeSelectedCount - 1);
+        ai->selectSpeechReviewKind(QStringLiteral("all"), true);
+        QCOMPARE(ai->selectedSpeechCutCount(), items.size());
+
+        const double durationBefore = tl->duration();
+        ai->applySelectedSpeechCuts();
+        QVERIFY(ai->canUndoLastEdit());
+        const double durationAfter = tl->duration();
+        QVERIFY(durationAfter < durationBefore - 0.5);
+
+        ai->undoLastAiEdit();
+        QVERIFY(std::abs(tl->duration() - durationBefore) < 0.15);
+
+        // 5. One-click SRT import preserves manuallyEdited == true cues verbatim.
+        const QJsonObject markEditedRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("subtitles_update_text")},
+            {QStringLiteral("id"), cue3Id},
+            {QStringLiteral("text"), QStringLiteral("手工精修字幕，导入时不可覆盖")},
+        }});
+        QVERIFY(markEditedRes.value(QStringLiteral("ok")).toBool());
+
+        const QString srtPath = dir.filePath(QStringLiteral("imported.srt"));
+        QFile srtFile(srtPath);
+        QVERIFY(srtFile.open(QIODevice::WriteOnly | QIODevice::Text));
+        srtFile.write("1\n00:00:00,200 --> 00:00:01,800\n导入的第一句字幕\n\n"
+                      "2\n00:00:08,500 --> 00:00:10,200\n导入的第二句字幕\n");
+        srtFile.close();
+
+        ai->transcribeProjectSpeech(srtPath);
+        const auto &cuesAfter = editor.editorStore()->project().timeline.subtitleCues;
+        bool keptManualCue = false;
+        bool importedNewCue = false;
+        for (const auto &cue : cuesAfter) {
+            if (cue.manuallyEdited && cue.text == QStringLiteral("手工精修字幕，导入时不可覆盖")) {
+                keptManualCue = true;
+            }
+            if (cue.text == QStringLiteral("导入的第二句字幕")) {
+                importedNewCue = true;
+            }
+        }
+        QVERIFY(keptManualCue);
+        QVERIFY(importedNewCue);
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

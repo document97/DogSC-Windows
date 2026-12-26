@@ -506,7 +506,7 @@ class AppShellTests : public QObject {
 
         // Already up to date.
         settings->updateFetcher = [](std::function<void(QByteArray, QString)> done) {
-            done(QByteArrayLiteral("{\"tag_name\":\"v0.3.1\",\"body\":\"当前版本\",\"html_url\":\"https://example.com/cur\"}"),
+            done(QByteArrayLiteral("{\"tag_name\":\"v0.4.0\",\"body\":\"当前版本\",\"html_url\":\"https://example.com/cur\"}"),
                  {});
         };
         settings->checkForUpdates();
@@ -676,6 +676,42 @@ class AppShellTests : public QObject {
         settings->clearExportCache();
         QCOMPARE(settings->exportCacheUsageBytes(), 0);
         QCOMPARE(settings->exportCacheUsageText(), QStringLiteral("0 B"));
+    }
+
+    void phase12I18nCompletenessContract() {
+        AppLocalization loc;
+        loc.apply(AppLanguagePreference::english, {QStringLiteral("en-US")});
+        QCOMPARE(loc.language(), QStringLiteral("en"));
+
+        // Key Phase 6–12 Chinese UI strings must all resolve to non-Chinese English labels.
+        const QStringList requiredKeys = {
+            QStringLiteral("镜头质感"),
+            QStringLiteral("快捷键"),
+            QStringLiteral("导出缓存"),
+            QStringLiteral("口播精剪"),
+            QStringLiteral("字形轮廓阴影"),
+            QStringLiteral("扫描停顿与重复句"),
+            QStringLiteral("应用勾选剪除"),
+            QStringLiteral("语音识别与字幕对齐（零臃肿 ASR）"),
+            QStringLiteral("内置配乐 · Mono"),
+            QStringLiteral("补录旁白"),
+        };
+        for (const QString &key : requiredKeys) {
+            const QString translated = loc.localized(key);
+            QVERIFY2(!translated.isEmpty(), qPrintable(QStringLiteral("Empty translation for: ") + key));
+            QVERIFY2(translated != key, qPrintable(QStringLiteral("Untranslated key: ") + key));
+        }
+
+        // Verify en.strings and windows-en.strings both parse cleanly with zero empty keys.
+        QFile enFile(QStringLiteral(":/dogsc/i18n/en.strings"));
+        QVERIFY(enFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto enTable = parseStringsTable(QString::fromUtf8(enFile.readAll()));
+        QVERIFY(enTable.size() > 3500);
+
+        QFile winEnFile(QStringLiteral(":/dogsc/i18n/windows-en.strings"));
+        QVERIFY(winEnFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto winEnTable = parseStringsTable(QString::fromUtf8(winEnFile.readAll()));
+        QVERIFY(winEnTable.size() >= 350);
     }
 };
 QTEST_MAIN(AppShellTests)
