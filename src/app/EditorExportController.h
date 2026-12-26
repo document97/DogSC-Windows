@@ -200,6 +200,8 @@ class EditorExportController : public QObject {
     std::optional<QString> m_outputDirectory;
     QString m_outputNameError;
     QString m_requestErrorMessage;
+    QString m_activeExportFingerprint;
+    QString m_cachedCompletedPath;
 };
 
 } // namespace dogsc

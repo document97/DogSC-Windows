@@ -329,7 +329,7 @@ int main(int argc, char *argv[]) {
             });
         const int afterPopovers = 400 + 500 * int(steps.size()) + 200;
         QTimer::singleShot(afterPopovers, &app, [&] {
-            for (const auto *section : {"editor", "recording", "permissions", "about", "general"})
+            for (const auto *section : {"editor", "recording", "shortcuts", "ai", "permissions", "about", "general"})
                 appShell.settings()->setSection(QString::fromLatin1(section));
             memo.setVisible(true);
             recorder.rollMode(1);

@@ -188,11 +188,12 @@ if(WIN32)
     target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="31"
         DOGSC_UPDATE_REPO="${DOGSC_UPDATE_REPO}"
         PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_media winmm shell32 ole32 user32)
+    target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_export dogsc_media winmm shell32 ole32 user32)
     qt_add_resources(dogsc_app dogsc_app_qml PREFIX /dogsc BASE src/app FILES ${DOGSC_APP_QML})
     qt_add_resources(dogsc_app dogsc_i18n PREFIX /dogsc BASE resources FILES
         resources/i18n/en.strings resources/i18n/zh-Hans.strings resources/i18n/windows-en.strings)
     add_library(dogsc_export STATIC src/export/DirectExportPipeline.h src/export/DirectExportPipeline.cpp
+        src/export/PreparedVideoCache.h src/export/PreparedVideoCache.cpp
         src/export/VideoExporter.h src/export/VideoExporter.cpp)
     target_compile_definitions(dogsc_export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_export PUBLIC src)

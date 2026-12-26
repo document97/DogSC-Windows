@@ -55,6 +55,10 @@ class AppPreferences : public QObject {
     void setDefaultExportVideoCodec(ExportVideoCodec);
     ExportQuality defaultExportQuality() const;
     void setDefaultExportQuality(ExportQuality);
+    bool exportCacheEnabled() const;
+    void setExportCacheEnabled(bool);
+    int exportCacheLimitMB() const;
+    void setExportCacheLimitMB(int);
     bool recordingCountdownEnabled() const;
     void setRecordingCountdownEnabled(bool);
     bool floatingCameraPreviewEnabled() const;

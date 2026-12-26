@@ -14,6 +14,7 @@ Window {
         { id: "general", label: "通用", icon: "settings" },
         { id: "editor", label: "编辑器", icon: "sliders" },
         { id: "recording", label: "录制", icon: "record" },
+        { id: "shortcuts", label: "快捷键", icon: "keyboard" },
         { id: "ai", label: "AI", icon: "sparkle" },
         { id: "permissions", label: "权限", icon: "shield" },
         { id: "about", label: "关于", icon: "info" }

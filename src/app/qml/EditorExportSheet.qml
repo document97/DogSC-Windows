@@ -454,9 +454,37 @@ Item {
                             spacing: 7
                             Item {
                                 visible: exp.isExporting
-                                width: parent.width; height: 18
-                                Text { anchors.left: parent.left; text: exp.statusTitle; font.family: theme.fontFamily; font.pointSize: 8.75; font.weight: Font.Medium; color: theme.primaryText }
-                                Text { anchors.right: parent.right; text: Math.round(exp.exportProgress * 100) + "%"; font.family: "Consolas"; font.pointSize: 8.75; font.weight: Font.DemiBold; color: theme.primaryText }
+                                width: parent.width; height: 20
+                                Row {
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 8
+                                    ActivityRing {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        size: 15
+                                        strokeWidth: 2
+                                        indeterminate: exp.exportProgress <= 0
+                                        progress: exp.exportProgress
+                                        color: theme.platinumAccent
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: exp.statusTitle
+                                        font.family: theme.fontFamily
+                                        font.pointSize: 8.75
+                                        font.weight: Font.Medium
+                                        color: theme.primaryText
+                                    }
+                                }
+                                Text {
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: Math.round(exp.exportProgress * 100) + "%"
+                                    font.family: "Consolas"
+                                    font.pointSize: 8.75
+                                    font.weight: Font.DemiBold
+                                    color: theme.primaryText
+                                }
                             }
                             Rectangle {
                                 visible: exp.isExporting

@@ -219,6 +219,18 @@ void AppPreferences::setDefaultExportQuality(ExportQuality quality) {
              : quality == ExportQuality::maximum ? QStringLiteral("maximum")
                                                  : QStringLiteral("high"));
 }
+bool AppPreferences::exportCacheEnabled() const {
+    return value("export.cache.enabled", true).toBool();
+}
+void AppPreferences::setExportCacheEnabled(bool enabled) {
+    setValue("export.cache.enabled", enabled);
+}
+int AppPreferences::exportCacheLimitMB() const {
+    return std::clamp(value("export.cache.limit-mb", 2048).toInt(), 256, 32768);
+}
+void AppPreferences::setExportCacheLimitMB(int limitMB) {
+    setValue("export.cache.limit-mb", std::clamp(limitMB, 256, 32768));
+}
 bool AppPreferences::recordingCountdownEnabled() const {
     return value("recorder.countdown.enabled", false).toBool();
 }

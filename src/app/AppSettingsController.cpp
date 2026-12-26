@@ -1,9 +1,12 @@
 #include "AppSettingsController.h"
+#include "export/PreparedVideoCache.h"
 #include "platform/windows/SystemWallpaperLibrary.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
@@ -12,6 +15,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <algorithm>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <mmsystem.h>
@@ -63,8 +67,18 @@ AppSettingsController::AppSettingsController(AppPreferences *preferences, QObjec
     privacyOpener = [](const QString &pane) {
         QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:privacy-") + pane));
     };
+    installerLauncher = [this](const QString &path) -> bool {
+        if (path.isEmpty() || !QFileInfo::exists(path))
+            return false;
+        if (path.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
+            reveal(path);
+            return true;
+        }
+        return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    };
     connect(preferences, &AppPreferences::changed, this, &AppSettingsController::changed);
     refreshPermissions();
+    refreshExportCacheUsage();
 }
 
 void AppSettingsController::setSection(const QString &section) {
@@ -73,6 +87,8 @@ void AppSettingsController::setSection(const QString &section) {
     emit sectionChanged();
     if (section == QLatin1String("permissions"))
         refreshPermissions();
+    else if (section == QLatin1String("editor"))
+        refreshExportCacheUsage();
 }
 
 double AppSettingsController::sectionScrollY(const QString &section) const {
@@ -385,6 +401,10 @@ void AppSettingsController::checkForUpdates() {
 
 void AppSettingsController::handleUpdatePayload(const QByteArray &payload, const QString &error) {
     m_checkingUpdates = false;
+    m_updateInstallerUrl.clear();
+    m_updateAssetName.clear();
+    m_updateAssetSizeBytes = 0;
+    m_updateDownloadError.clear();
     if (!error.isEmpty()) {
         m_updateAvailable = false;
         m_updateStatusText = QStringLiteral("检查更新失败：%1").arg(error);
@@ -405,6 +425,36 @@ void AppSettingsController::handleUpdatePayload(const QByteArray &payload, const
     if (m_updateDownloadUrl.isEmpty())
         m_updateDownloadUrl = QStringLiteral("https://github.com/ShenfanLaogou/DogSC/releases");
 
+    // Select best Windows installer asset (.exe setup preferred, fallback .zip).
+    int bestScore = -1;
+    const QJsonArray assets = obj.value(QStringLiteral("assets")).toArray();
+    for (const QJsonValue &val : assets) {
+        const QJsonObject asset = val.toObject();
+        const QString name = asset.value(QStringLiteral("name")).toString().trimmed();
+        const QString dlUrl = asset.value(QStringLiteral("browser_download_url")).toString().trimmed();
+        if (name.isEmpty() || dlUrl.isEmpty())
+            continue;
+        const QString lower = name.toLower();
+        int score = -1;
+        if (lower.endsWith(QLatin1String(".exe"))) {
+            score = 10;
+            if (lower.contains(QLatin1String("setup")) || lower.contains(QLatin1String("installer")))
+                score += 10;
+            if (lower.contains(QLatin1String("win")) || lower.contains(QLatin1String("x64")))
+                score += 3;
+        } else if (lower.endsWith(QLatin1String(".zip")) &&
+                   (lower.contains(QLatin1String("win")) || lower.contains(QLatin1String("x64")) ||
+                    lower.contains(QLatin1String("dogsc")))) {
+            score = 5;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            m_updateInstallerUrl = dlUrl;
+            m_updateAssetName = name;
+            m_updateAssetSizeBytes = asset.value(QStringLiteral("size")).toInteger(0);
+        }
+    }
+
     if (compareSemver(QStringLiteral(DOGSC_VERSION), tag) < 0) {
         m_updateAvailable = true;
         m_updateStatusText = QStringLiteral("发现新版本 %1（当前 v%2）").arg(tag, QStringLiteral(DOGSC_VERSION));
@@ -420,6 +470,214 @@ void AppSettingsController::openUpdateDownload() {
                             ? QStringLiteral("https://github.com/ShenfanLaogou/DogSC/releases")
                             : m_updateDownloadUrl;
     QDesktopServices::openUrl(QUrl(url));
+}
+
+QString AppSettingsController::resolvedUpdateDownloadDir() const {
+    if (!m_updateDownloadDir.isEmpty())
+        return m_updateDownloadDir;
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    return QDir(base.isEmpty() ? QDir::tempPath() : base).filePath(QStringLiteral("DogSC/updates"));
+}
+
+void AppSettingsController::setUpdateDownloadDirectory(const QString &dir) {
+    m_updateDownloadDir = dir;
+}
+
+void AppSettingsController::downloadUpdate() {
+    if (m_downloadingUpdate || m_updateInstallerUrl.isEmpty())
+        return;
+    const QString dir = resolvedUpdateDownloadDir();
+    QDir().mkpath(dir);
+    const QString safeName = m_updateAssetName.isEmpty() ? QStringLiteral("DogSC-Setup.exe") : QFileInfo(m_updateAssetName).fileName();
+    const QString destPath = QDir(dir).filePath(safeName);
+
+    m_downloadingUpdate = true;
+    m_updateDownloadProgress = 0.0;
+    m_downloadedUpdatePath.clear();
+    m_updateDownloadError.clear();
+    emit updateChanged();
+
+    auto onProgress = [this](double p) {
+        if (!m_downloadingUpdate)
+            return;
+        m_updateDownloadProgress = std::clamp(p, 0.0, 1.0);
+        emit updateChanged();
+    };
+    auto onFinished = [this](const QString &savedPath, const QString &err) {
+        m_downloadingUpdate = false;
+        if (!err.isEmpty()) {
+            m_updateDownloadError = err;
+            m_downloadedUpdatePath.clear();
+        } else {
+            m_updateDownloadProgress = 1.0;
+            m_downloadedUpdatePath = savedPath;
+            m_updateDownloadError.clear();
+        }
+        emit updateChanged();
+    };
+
+    if (updateDownloader) {
+        updateDownloader(m_updateInstallerUrl, destPath, std::move(onProgress), std::move(onFinished));
+        return;
+    }
+
+    QNetworkRequest req(QUrl{m_updateInstallerUrl});
+    req.setRawHeader("User-Agent", QByteArray("DogSC/") + QByteArray(DOGSC_VERSION));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *reply = m_nam.get(req);
+    m_activeDownloadReply = reply;
+    auto tempFile = std::make_shared<QFile>(destPath + QStringLiteral(".part"));
+    if (!tempFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        reply->abort();
+        reply->deleteLater();
+        m_activeDownloadReply = nullptr;
+        onFinished({}, QStringLiteral("无法写入更新安装包：%1").arg(tempFile->errorString()));
+        return;
+    }
+    connect(reply, &QNetworkReply::readyRead, this, [reply, tempFile]() {
+        if (tempFile->isOpen())
+            tempFile->write(reply->readAll());
+    });
+    connect(reply, &QNetworkReply::downloadProgress, this, [onProgress](qint64 received, qint64 total) {
+        if (total > 0)
+            onProgress(double(received) / double(total));
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, tempFile, destPath, onFinished]() {
+        if (m_activeDownloadReply == reply)
+            m_activeDownloadReply = nullptr;
+        if (tempFile->isOpen()) {
+            tempFile->write(reply->readAll());
+            tempFile->flush();
+            tempFile->close();
+        }
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        if (netErr == QNetworkReply::OperationCanceledError) {
+            QFile::remove(tempFile->fileName());
+            m_downloadingUpdate = false;
+            m_updateDownloadProgress = 0.0;
+            emit updateChanged();
+            return;
+        }
+        if (netErr != QNetworkReply::NoError) {
+            QFile::remove(tempFile->fileName());
+            onFinished({}, QStringLiteral("下载失败：%1").arg(errStr));
+            return;
+        }
+        QFile::remove(destPath);
+        if (!QFile::rename(tempFile->fileName(), destPath)) {
+            QFile::remove(tempFile->fileName());
+            onFinished({}, QStringLiteral("保存更新文件失败"));
+            return;
+        }
+        onFinished(destPath, {});
+    });
+}
+
+void AppSettingsController::cancelUpdateDownload() {
+    if (m_activeDownloadReply) {
+        m_activeDownloadReply->abort();
+        m_activeDownloadReply = nullptr;
+    }
+    if (m_downloadingUpdate) {
+        m_downloadingUpdate = false;
+        m_updateDownloadProgress = 0.0;
+        emit updateChanged();
+    }
+}
+
+bool AppSettingsController::installDownloadedUpdate() {
+    if (m_downloadedUpdatePath.isEmpty() || !QFileInfo::exists(m_downloadedUpdatePath))
+        return false;
+    if (installerLauncher)
+        return installerLauncher(m_downloadedUpdatePath);
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(m_downloadedUpdatePath));
+}
+
+QString AppSettingsController::resolvedExportCacheRoot() const {
+    return m_exportCacheRoot.isEmpty() ? PreparedVideoCache::defaultCacheDirectory() : m_exportCacheRoot;
+}
+
+void AppSettingsController::setExportCacheRoot(const QString &dir) {
+    m_exportCacheRoot = dir;
+    refreshExportCacheUsage();
+}
+
+void AppSettingsController::setExportCacheEnabled(bool enabled) {
+    m_preferences->setExportCacheEnabled(enabled);
+}
+
+void AppSettingsController::setExportCacheLimitMB(int limitMB) {
+    m_preferences->setExportCacheLimitMB(limitMB);
+    PreparedVideoCache cache(resolvedExportCacheRoot());
+    cache.pruneToLimit(qint64(m_preferences->exportCacheLimitMB()) * 1024LL * 1024LL);
+    refreshExportCacheUsage();
+}
+
+void AppSettingsController::refreshExportCacheUsage() {
+    const PreparedVideoCache cache(resolvedExportCacheRoot());
+    const qint64 bytes = cache.totalBytes();
+    const QString text = PreparedVideoCache::formatByteSize(bytes);
+    if (bytes != m_exportCacheUsageBytes || text != m_exportCacheUsageText) {
+        m_exportCacheUsageBytes = bytes;
+        m_exportCacheUsageText = text;
+        emit exportCacheChanged();
+    }
+}
+
+void AppSettingsController::clearExportCache() {
+    PreparedVideoCache cache(resolvedExportCacheRoot());
+    cache.clear();
+    refreshExportCacheUsage();
+}
+
+QVariantList AppSettingsController::shortcutGroups() const {
+    auto item = [](const char *action, const char *keys, const char *note = "") -> QVariantMap {
+        return {
+            {QStringLiteral("action"), QString::fromUtf8(action)},
+            {QStringLiteral("keys"), QString::fromUtf8(keys)},
+            {QStringLiteral("note"), QString::fromUtf8(note)},
+        };
+    };
+    auto group = [](const char *id, const char *title, QVariantList items) -> QVariantMap {
+        return {
+            {QStringLiteral("id"), QString::fromUtf8(id)},
+            {QStringLiteral("title"), QString::fromUtf8(title)},
+            {QStringLiteral("items"), std::move(items)},
+        };
+    };
+    return {
+        group("recording", "录制与全局", {
+            item("开始 / 停止录制", "Alt + Shift + R", "全局热键"),
+            item("录制中标记重点", "Ctrl + Shift + M", "在时间轴写入标记点"),
+            item("退出选区 / 隐藏浮窗", "Esc"),
+        }),
+        group("timeline", "编辑与时间轴", {
+            item("播放 / 暂停", "Space"),
+            item("上一帧 / 下一帧", "Left / Right"),
+            item("在播放头处切分", "S"),
+            item("撤销", "Ctrl + Z"),
+            item("重做", "Ctrl + Y"),
+            item("复制选中片段", "Ctrl + C"),
+            item("粘贴片段", "Ctrl + V"),
+            item("删除选中片段", "Delete"),
+            item("放大 / 缩小时间轴", "Ctrl + = / Ctrl + -"),
+            item("适配整个时间轴", "Ctrl + 0"),
+        }),
+        group("canvas", "画布与导出", {
+            item("缩放预览画布", "Ctrl + Wheel"),
+            item("重置画布视图", "Shift + 0"),
+            item("打开导出面板", "Ctrl + E"),
+            item("打开 AI 助手", "Ctrl + Shift + A"),
+        }),
+        group("window", "项目与窗口", {
+            item("新建录制", "Ctrl + N"),
+            item("保存项目", "Ctrl + S"),
+            item("打开设置", "Ctrl + ,"),
+            item("关闭当前窗口", "Ctrl + W"),
+        }),
+    };
 }
 
 void AppSettingsController::playExportCompletionSound() {

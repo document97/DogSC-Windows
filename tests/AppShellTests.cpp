@@ -140,7 +140,7 @@ class AppShellTests : public QObject {
         QCoreApplication::removeTranslator(language.localization());
     }
     void everyLineIconDrawsInsideItsGrid() {
-        QCOMPARE(AppLineIcon::kinds().size(), 93);
+        QCOMPARE(AppLineIcon::kinds().size(), 94);
         for (const auto &kind : AppLineIcon::kinds()) {
             const auto path = AppLineIcon::path(kind);
             QVERIFY2(!path.isEmpty(), qPrintable(kind));
@@ -573,6 +573,109 @@ class AppShellTests : public QObject {
         settings->setWindowCaptureCompactHevc(true);
         QCOMPARE(settings->windowCaptureCompactHevc(), true);
         QCOMPARE(shell.preferences()->windowCaptureCompactHevc(), true);
+    }
+
+    void phase11ShortcutsUpdateAndExportCacheSettingsContract() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QSettings settingsStore(temp.filePath(QStringLiteral("phase11.ini")), QSettings::IniFormat);
+        AppShell shell(&settingsStore);
+        auto *settings = shell.settings();
+
+        // 1. Shortcuts settings page & Windows-native key bindings (no macOS glyphs).
+        settings->setSection(QStringLiteral("shortcuts"));
+        QCOMPARE(settings->section(), QStringLiteral("shortcuts"));
+        const QVariantList groups = settings->shortcutGroups();
+        QVERIFY(groups.size() >= 4);
+        bool sawCtrl = false, sawAlt = false;
+        for (const QVariant &gVar : groups) {
+            const QVariantMap g = gVar.toMap();
+            QVERIFY(!g.value(QStringLiteral("title")).toString().isEmpty());
+            const QVariantList items = g.value(QStringLiteral("items")).toList();
+            QVERIFY(!items.isEmpty());
+            for (const QVariant &itVar : items) {
+                const QString keys = itVar.toMap().value(QStringLiteral("keys")).toString();
+                QVERIFY(!keys.isEmpty());
+                QVERIFY(!keys.contains(QChar(0x2318))); // no macOS ⌘
+                QVERIFY(!keys.contains(QChar(0x2325))); // no macOS ⌥
+                if (keys.contains(QStringLiteral("Ctrl")))
+                    sawCtrl = true;
+                if (keys.contains(QStringLiteral("Alt")))
+                    sawAlt = true;
+            }
+        }
+        QVERIFY(sawCtrl);
+        QVERIFY(sawAlt);
+
+        // 2. GitHub release asset parsing (.exe preferred over .zip) + injectable update download & install.
+        const QByteArray releaseJson =
+            "{"
+            "\"tag_name\": \"v9.9.9\","
+            "\"html_url\": \"https://example.com/r\","
+            "\"body\": \"Phase 11 release notes\","
+            "\"assets\": ["
+            "  {\"name\": \"DogSC-9.9.9-win64.zip\", \"size\": 12000000, \"browser_download_url\": \"mock-asset://win64-zip\"},"
+            "  {\"name\": \"DogSC-Setup-9.9.9-x64.exe\", \"size\": 15000000, \"browser_download_url\": \"mock-asset://setup-x64-exe\"}"
+            "]"
+            "}";
+        settings->updateFetcher = [&](std::function<void(QByteArray, QString)> cb) {
+            cb(releaseJson, {});
+        };
+        settings->checkForUpdates();
+        QVERIFY(settings->updateAvailable());
+        QCOMPARE(settings->latestVersion(), QStringLiteral("v9.9.9"));
+        QCOMPARE(settings->updateAssetName(), QStringLiteral("DogSC-Setup-9.9.9-x64.exe"));
+        QCOMPARE(settings->updateInstallerUrl(), QStringLiteral("mock-asset://setup-x64-exe"));
+        QCOMPARE(settings->updateAssetSizeBytes(), 15000000);
+
+        settings->setUpdateDownloadDirectory(temp.filePath(QStringLiteral("updates")));
+        QString launchedInstaller;
+        settings->installerLauncher = [&](const QString &path) {
+            launchedInstaller = path;
+            return true;
+        };
+        settings->updateDownloader = [&](const QString &url, const QString &destPath,
+                                         std::function<void(double)> onProgress,
+                                         std::function<void(QString, QString)> onFinished) {
+            QCOMPARE(url, QStringLiteral("mock-asset://setup-x64-exe"));
+            onProgress(0.5);
+            QVERIFY(settings->downloadingUpdate());
+            QCOMPARE(settings->updateDownloadProgress(), 0.5);
+            QFile f(destPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MZ-dummy-installer");
+            f.close();
+            onFinished(destPath, {});
+        };
+        settings->downloadUpdate();
+        QVERIFY(!settings->downloadingUpdate());
+        QCOMPARE(settings->updateDownloadProgress(), 1.0);
+        QVERIFY(QFileInfo::exists(settings->downloadedUpdatePath()));
+        QVERIFY(settings->installDownloadedUpdate());
+        QCOMPARE(launchedInstaller, settings->downloadedUpdatePath());
+
+        // 3. Export cache settings & cleanup in isolated cache root.
+        const QString cacheRoot = temp.filePath(QStringLiteral("export-cache"));
+        QDir().mkpath(cacheRoot);
+        {
+            QFile dummy(QDir(cacheRoot).filePath(QStringLiteral("abc123.mp4")));
+            QVERIFY(dummy.open(QIODevice::WriteOnly));
+            dummy.write(QByteArray(8192, 'X'));
+        }
+        settings->setExportCacheRoot(cacheRoot);
+        QCOMPARE(settings->exportCacheEnabled(), true);
+        QCOMPARE(settings->exportCacheLimitMB(), 2048);
+        QCOMPARE(settings->exportCacheUsageBytes(), 8192);
+        QVERIFY(!settings->exportCacheUsageText().isEmpty());
+
+        settings->setExportCacheEnabled(false);
+        QCOMPARE(settings->exportCacheEnabled(), false);
+        settings->setExportCacheLimitMB(4096);
+        QCOMPARE(settings->exportCacheLimitMB(), 4096);
+
+        settings->clearExportCache();
+        QCOMPARE(settings->exportCacheUsageBytes(), 0);
+        QCOMPARE(settings->exportCacheUsageText(), QStringLiteral("0 B"));
     }
 };
 QTEST_MAIN(AppShellTests)
