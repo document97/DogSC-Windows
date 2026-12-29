@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DogSC for Windows — 原生 165fps D3D11 录屏与剪辑工作室</title>
-  <meta name="description" content="DogSC for Windows 是基于 C++20、Qt 6 与 Direct3D 11 开发的开源免费 Windows 录屏与视频剪辑工作室（同步上游 DogSC v0.4.3）。支持最高 165fps 硬编录制、自动鼠标缩放、自然感 GPU 美颜、DXGI 共享纹理零拷贝预览、口播精剪与 AI / MCP 自动化。">
-  <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, 免费录屏剪辑, Screen Studio Windows 替代, 自动缩放录屏, 165fps 录屏, D3D11 视频编辑器, 口播精剪, MCP">
+  <title>DogSC for Windows — 开源免费的 Windows 录屏与剪辑工作室</title>
+  <meta name="description" content="DogSC for Windows 是免费开源的 Windows 屏幕录制与视频剪辑工作室（同步上游 DogSC v0.4.3）。高帧率流畅录制、自动跟焦缩放、自然人像美颜、动态视频壁纸、多轨时间线与 AI 口播精剪，打开即用。">
+  <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, 免费录屏剪辑, Screen Studio Windows 替代, 自动缩放录屏, 视频编辑器">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
   <link rel="canonical" href="https://document97.github.io/DogSC-Windows/">
   <link rel="alternate" hreflang="zh-CN" href="https://document97.github.io/DogSC-Windows/">
@@ -17,273 +17,191 @@
   <meta property="og:site_name" content="DogSC for Windows">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:locale:alternate" content="en_US">
-  <meta property="og:title" content="DogSC for Windows v0.4.3 — 原生 165fps D3D11 录屏与剪辑工作室">
-  <meta property="og:description" content="C++20 / Qt 6 / Direct3D 11 开源免费 Windows 录屏剪辑工具：165fps 硬编、自然感 GPU 美颜、DXGI 零拷贝预览、口播精剪与 AI / MCP。">
+  <meta property="og:title" content="DogSC for Windows — 录屏，本该如此动人">
+  <meta property="og:description" content="免费开源的 Windows 录屏与剪辑工作室，同步上游 DogSC v0.4.3。自动缩放、自然美颜、顺滑预览与 AI 口播精剪。">
   <meta property="og:url" content="https://document97.github.io/DogSC-Windows/">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DogSC for Windows v0.4.3">
-  <meta name="twitter:description" content="Native C++20 / Qt 6 / D3D11 Windows screen recorder &amp; studio video editor up to 165fps.">
+  <meta name="twitter:description" content="Free, open-source native screen recorder and studio editor for Windows.">
 
   <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "SoftwareApplication",
-        "name": "DogSC for Windows",
-        "alternateName": ["DogSC Windows", "DogSC 录屏", "DogSC"],
-        "url": "https://document97.github.io/DogSC-Windows/",
-        "downloadUrl": "https://github.com/document97/DogSC-Windows/releases/latest",
-        "softwareVersion": "0.4.3",
-        "operatingSystem": "Windows 10 (2004+), Windows 11 (x64)",
-        "applicationCategory": "MultimediaApplication",
-        "license": "https://github.com/document97/DogSC-Windows/blob/main/LICENSE",
-        "isAccessibleForFree": true,
-        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-        "codeRepository": "https://github.com/document97/DogSC-Windows",
-        "description": "DogSC 的 Windows x64 原生 C++20 / Qt 6 / Direct3D 11 移植版本，提供最高 165fps 硬件录屏、鼠标自动缩放、自然感 GPU 摄像头美颜、DXGI 共享纹理零拷贝预览、多轨时间线剪辑、口播精剪与 AI/MCP 自动化能力。"
-      },
-      {
-        "@type": "FAQPage",
-        "mainEntity": [
-          {
-            "@type": "Question",
-            "name": "DogSC for Windows 是免费开源软件吗？",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "是的。DogSC for Windows 基于上游 laogou717/dogsc（MIT 协议）移植至 Windows x64 平台，完全免费开源，无水印、无订阅。"
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "支持哪些 Windows 系统和硬件加速？",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "支持 Windows 10（2004+）与 Windows 11 x64，自动适配 NVIDIA / AMD / Intel 多显卡 D3D11 与 Media Foundation H.264 / HEVC 硬编硬解，最高 165fps。"
-            }
-          }
-        ]
-      }
-    ]
+    "@type": "SoftwareApplication",
+    "name": "DogSC for Windows",
+    "alternateName": ["DogSC Windows", "DogSC 录屏", "DogSC"],
+    "url": "https://document97.github.io/DogSC-Windows/",
+    "downloadUrl": "https://github.com/document97/DogSC-Windows/releases/latest",
+    "softwareVersion": "0.4.3",
+    "operatingSystem": "Windows 10, Windows 11",
+    "applicationCategory": "MultimediaApplication",
+    "license": "https://github.com/document97/DogSC-Windows/blob/main/LICENSE",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "codeRepository": "https://github.com/document97/DogSC-Windows",
+    "description": "DogSC 的 Windows 原生开源移植版本，提供高帧率流畅录屏、自动跟焦缩放、自然感人像美颜、动态视频壁纸、多轨时间线剪辑与 AI 口播精剪。"
   }
   </script>
 </head>
 <body>
-  <div class="wwdc-aura" aria-hidden="true"></div>
-  <div class="page-shell">
-    <header class="wwdc-nav">
-      <div class="wrap inner">
-        <a class="brand" href="./">
-          <span class="brand-ring" aria-hidden="true"></span>
-          <span>DogSC for Windows</span>
-        </a>
-        <nav class="nav-right" aria-label="主导航">
-          <a href="#showcase">特性一览</a>
-          <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
-          <a href="./en/" hreflang="en">EN</a>
-          <a class="nav-dl" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载 v0.4.3</a>
-        </nav>
-      </div>
+  <div class="canvas">
+    <!-- Flowing Colorful Apple Silk Ribbons -->
+    <div class="ribbons-stage" aria-hidden="true">
+      <svg class="ribbons-svg" viewBox="0 0 1600 900" fill="none">
+        <defs>
+          <linearGradient id="rib1" x1="0%" y1="30%" x2="100%" y2="70%">
+            <stop offset="0%" stop-color="#ff3b30" stop-opacity="0.72"/>
+            <stop offset="38%" stop-color="#ff9500" stop-opacity="0.72"/>
+            <stop offset="72%" stop-color="#ff2d55" stop-opacity="0.65"/>
+            <stop offset="100%" stop-color="#af52de" stop-opacity="0.68"/>
+          </linearGradient>
+          <linearGradient id="rib2" x1="0%" y1="70%" x2="100%" y2="20%">
+            <stop offset="0%" stop-color="#007aff" stop-opacity="0.68"/>
+            <stop offset="45%" stop-color="#32ade6" stop-opacity="0.70"/>
+            <stop offset="78%" stop-color="#34c759" stop-opacity="0.64"/>
+            <stop offset="100%" stop-color="#ffcc00" stop-opacity="0.65"/>
+          </linearGradient>
+          <linearGradient id="rib3" x1="10%" y1="10%" x2="90%" y2="90%">
+            <stop offset="0%" stop-color="#5856d6" stop-opacity="0.58"/>
+            <stop offset="50%" stop-color="#af52de" stop-opacity="0.60"/>
+            <stop offset="100%" stop-color="#00c7be" stop-opacity="0.60"/>
+          </linearGradient>
+          <linearGradient id="rib4" x1="100%" y1="20%" x2="0%" y2="80%">
+            <stop offset="0%" stop-color="#ff6b6b" stop-opacity="0.45"/>
+            <stop offset="50%" stop-color="#ffd166" stop-opacity="0.52"/>
+            <stop offset="100%" stop-color="#48bfe3" stop-opacity="0.48"/>
+          </linearGradient>
+        </defs>
+        <path class="ribbon ribbon-1" stroke="url(#rib1)" stroke-width="58"
+              d="M -120 260 C 160 80, 390 480, 740 310 C 1030 170, 1240 420, 1720 190"/>
+        <path class="ribbon ribbon-2" stroke="url(#rib2)" stroke-width="52"
+              d="M -100 660 C 220 790, 480 420, 820 560 C 1140 690, 1340 410, 1720 590"/>
+        <path class="ribbon ribbon-3" stroke="url(#rib3)" stroke-width="34"
+              d="M -80 440 C 260 220, 520 690, 860 440 C 1180 210, 1390 560, 1700 350"/>
+        <path class="ribbon ribbon-4" stroke="url(#rib4)" stroke-width="26"
+              d="M -120 140 C 280 340, 560 90, 920 260 C 1220 400, 1420 150, 1720 280"/>
+      </svg>
+    </div>
+    <div class="center-veil" aria-hidden="true"></div>
+
+    <!-- Minimal Apple Top Bar -->
+    <header class="top-nav">
+      <a class="brand" href="./">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>DogSC</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
+        <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">v0.4.3 更新日志</a>
+        <a href="./en/" hreflang="en">English</a>
+        <a class="nav-pill" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载</a>
+      </nav>
     </header>
 
-    <main class="wrap">
-      <!-- Screen 1: Compact Keynote Hero -->
-      <section class="hero">
-        <div class="emblem" aria-hidden="true">
-          <div class="emblem-core"></div>
+    <!-- Single-Viewport Centerpiece -->
+    <main class="hero-stage">
+      <!-- Iconic Flowing Cursive "hello" -->
+      <div class="hello-wrap" aria-hidden="true">
+        <svg class="hello-svg" viewBox="0 0 320 96">
+          <defs>
+            <linearGradient id="helloGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+              <stop offset="0%" stop-color="#ff3b30"/>
+              <stop offset="22%" stop-color="#ff9500"/>
+              <stop offset="45%" stop-color="#34c759"/>
+              <stop offset="72%" stop-color="#007aff"/>
+              <stop offset="100%" stop-color="#af52de"/>
+            </linearGradient>
+          </defs>
+          <path class="hello-stroke"
+                d="M 22 66 C 36 48, 52 14, 46 12 C 39 10, 29 52, 26 70 C 33 50, 50 40, 57 46 C 63 51, 56 69, 66 69 C 77 69, 95 57, 100 47 C 103 40, 94 37, 88 45 C 80 56, 86 71, 102 69 C 117 67, 134 26, 132 14 C 130 6, 118 28, 117 55 C 116 70, 129 73, 144 63 C 159 53, 174 24, 172 14 C 170 6, 158 28, 157 55 C 156 70, 170 73, 186 64 C 198 57, 206 44, 222 44 C 235 44, 239 58, 228 67 C 216 76, 198 67, 204 53 C 210 40, 234 44, 248 52 C 260 59, 275 55, 294 44"/>
+        </svg>
+      </div>
+
+      <!-- Morphing Icon Sequence (Record -> Cursor Zoom -> Camera -> Timeline -> Sparkle -> Studio Laptop) -->
+      <div class="morph-stage" aria-hidden="true">
+        <div id="morphHalo" class="morph-halo"></div>
+        <div class="morph-tile">
+          <!-- 1. Screen Capture / Record -->
+          <svg class="morph-icon active" viewBox="0 0 48 48" fill="none" data-color="#ff3b30" data-halo="rgba(255,59,48,0.28)" data-caption="丝滑高刷录屏，全屏、窗口与区域随心截取">
+            <rect x="6" y="10" width="36" height="24" rx="5" stroke="#ff3b30" stroke-width="2.6"/>
+            <path d="M17 40h14M24 34v6" stroke="#ff3b30" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="24" cy="22" r="5" fill="#ff3b30"/>
+          </svg>
+          <!-- 2. Auto Cursor Zoom -->
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#007aff" data-halo="rgba(0,122,255,0.28)" data-caption="鼠标自动平滑跟焦，重点操作自然放大">
+            <circle cx="22" cy="22" r="13" stroke="#007aff" stroke-width="2.6"/>
+            <path d="M32 32l9 9" stroke="#007aff" stroke-width="2.8" stroke-linecap="round"/>
+            <path d="M18 16l10 6.5-4.6 1-2.2 4.5L18 16z" fill="#007aff"/>
+          </svg>
+          <!-- 3. Natural Camera Beauty -->
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#ff2d55" data-halo="rgba(255,45,85,0.26)" data-caption="自然感人像美颜与人声闪避，出镜轻松自信">
+            <rect x="7" y="13" width="24" height="22" rx="6" stroke="#ff2d55" stroke-width="2.6"/>
+            <path d="M31 20l10-5v18l-10-5v-8z" stroke="#ff2d55" stroke-width="2.6" stroke-linejoin="round"/>
+            <circle cx="19" cy="24" r="4.5" stroke="#ff2d55" stroke-width="2.4"/>
+          </svg>
+          <!-- 4. Studio Timeline -->
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#34c759" data-halo="rgba(52,199,89,0.26)" data-caption="多轨时间线、区间标记与统一 Mono 右键交互">
+            <rect x="6" y="11" width="36" height="8" rx="3" stroke="#34c759" stroke-width="2.4"/>
+            <rect x="14" y="23" width="22" height="7" rx="3" fill="rgba(52,199,89,0.2)" stroke="#34c759" stroke-width="2.4"/>
+            <rect x="8" y="34" width="18" height="6" rx="3" stroke="#34c759" stroke-width="2.4"/>
+            <path d="M24 7v36" stroke="#ff3b30" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          <!-- 5. Optics, Motion & AI -->
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#af52de" data-halo="rgba(175,82,222,0.28)" data-caption="镜头质感、动态视频壁纸、HTML 动效与 AI 口播精剪">
+            <path d="M24 7l3.6 10.4L38 21l-10.4 3.6L24 35l-3.6-10.4L10 21l10.4-3.6L24 7z" stroke="#af52de" stroke-width="2.5" stroke-linejoin="round" fill="rgba(175,82,222,0.14)"/>
+            <path d="M37 9l1.4 3.6L42 14l-3.6 1.4L37 19l-1.4-3.6L32 14l3.6-1.4L37 9z" fill="#af52de"/>
+          </svg>
+          <!-- 6. Windows Studio Laptop -->
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#00c7be" data-halo="rgba(0,199,190,0.28)" data-caption="专为 Windows 原生打造，开源免费、打开即剪">
+            <rect x="9" y="10" width="30" height="21" rx="4" stroke="#00c7be" stroke-width="2.6"/>
+            <path d="M5 35h38a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" stroke="#00c7be" stroke-width="2.4" stroke-linejoin="round"/>
+            <path d="M20 20.5l3 3 6-6" stroke="#00c7be" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
         </div>
-        <div class="eyebrow">DogSC for Windows · v0.4.3 · Synced with laogou717/dogsc</div>
-        <h1>原生 165fps，<br><span class="prism">帧帧留在显存。</span></h1>
-        <p class="hero-sub">
-          C++20、Qt 6 与 Direct3D 11 原生构建的 Windows 开源录屏剪辑工作室。自动鼠标缩放、自然感 GPU 美颜、DXGI 零拷贝预览与 AI 口播精剪，一屏即达。
-        </p>
-        <div class="hero-actions">
-          <a class="glass-btn solid" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版 v0.4.3 (.exe)</a>
-          <a class="glass-btn frosted" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">便携版 (.zip)</a>
-          <a class="glass-btn frosted" href="https://github.com/document97/DogSC-Windows">GitHub 源码</a>
-        </div>
+      </div>
 
-        <div class="spec-strip" aria-label="核心规格">
-          <div class="spec-cell"><strong>165 fps</strong><span>7 档多显卡硬编录屏</span></div>
-          <div class="spec-cell"><strong>0.0021 ms</strong><span>1080p DXGI 零拷贝导入</span></div>
-          <div class="spec-cell"><strong>10s GOP</strong><span>分段缓存 + 绿色预渲染</span></div>
-          <div class="spec-cell"><strong>MIT 开源</strong><span>免费 · 无水印 · 中英双语</span></div>
-        </div>
-      </section>
+      <h1>DogSC for Windows</h1>
+      <p class="hero-copy">
+        把录屏、自动缩放、镜头美学与 AI 剪辑融为一体。<br>开源免费，原生流畅，现已同步至 v0.4.3。
+      </p>
 
-      <!-- Screen 2: Single Compact Liquid Glass Interactive Deck -->
-      <section id="showcase" class="deck-section" aria-label="核心特性切换">
-        <div class="deck-tabs-wrap">
-          <div class="deck-tabs" role="tablist">
-            <button class="deck-tab active" type="button" role="tab" aria-selected="true" data-panel="perf">零拷贝性能</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="capture">高刷录制与美颜</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="studio">时间线与光学</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="ai">AI 精剪与 MCP</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="download">下载与校验</button>
-          </div>
-        </div>
+      <div class="story-pill" aria-live="polite">
+        <span id="storyDot" class="story-dot" aria-hidden="true"></span>
+        <span id="storyText">丝滑高刷录屏，全屏、窗口与区域随心截取</span>
+      </div>
 
-        <div class="deck-stage">
-          <!-- Tab 1: Performance -->
-          <div id="panel-perf" class="deck-panel" role="tabpanel">
-            <div>
-              <div class="panel-kicker">Direct3D 11 Zero-Copy Architecture</div>
-              <h2>预览与视频壁纸，全链路留在 GPU。</h2>
-              <p class="panel-desc">彻底移除每帧 GPU→CPU 读回与纹理反复重建。暂停逐帧查看与最终导出仍保持原始分辨率，流畅与锐利兼得。</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>DXGI 3 槽共享环</strong><span>VideoProcessor 硬件预览缩放后纯显存 CopyResource 交接。</span></div>
-                <div class="mini-card"><strong>视频壁纸降采样模糊</strong><span>大半径背景模糊自动 1/2–1/4 降采样，着色器负载降 4×–16×。</span></div>
-                <div class="mini-card"><strong>异步画中画 + GPU UV 裁剪</strong><span>PiP 视频移出 GUI 主线程解码，去黑边零 CPU 像素拷贝。</span></div>
-                <div class="mini-card"><strong>零 60Hz 信号风暴</strong><span>拆分时间轴播放信号，WebView2 HTML 动效播放期异步预热。</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>448×</b>
-                <span>DXGI 零拷贝相对 CPU 回读上传实测提速</span>
-              </div>
-              <div class="bar-group">
-                <div>
-                  <div class="bar-row-top"><span>DXGI 共享纹理导入（1080p 均值）</span><code>0.0021 ms</code></div>
-                  <div class="bar-rail"><div class="bar-fill emerald" style="width:3%"></div></div>
-                </div>
-                <div>
-                  <div class="bar-row-top"><span>DYNAMIC 池回退上传（1080p 均值）</span><code>0.940 ms</code></div>
-                  <div class="bar-rail"><div class="bar-fill" style="width:52%"></div></div>
-                </div>
-                <div>
-                  <div class="bar-row-top"><span>动态视频壁纸模糊（blur=28 均值）</span><code>0.974 ms</code></div>
-                  <div class="bar-rail"><div class="bar-fill" style="width:55%"></div></div>
-                </div>
-              </div>
-            </div>
-          </div>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版 v0.4.3</a>
+        <a class="btn ghost" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">便携版 (.zip)</a>
+        <a class="btn ghost" href="https://github.com/document97/DogSC-Windows">GitHub 仓库</a>
+      </div>
 
-          <!-- Tab 2: Capture & Beauty -->
-          <div id="panel-capture" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">WGC + Media Foundation + WinRT</div>
-              <h2>最高 165fps 硬件直录，搭配自然感美颜。</h2>
-              <p class="panel-desc">自动选卡适配 NVIDIA / AMD / Intel 多显卡环境，全屏、单窗口、区域与摄像头同步分段落盘，意外中断亦可恢复。</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>7 档高刷录制</strong><span>24 / 30 / 45 / 60 / 90 / 120 / 165 fps + 单窗口紧凑 HEVC。</span></div>
-                <div class="mini-card"><strong>自然感 GPU 美颜</strong><span>单通道 HLSL + 异步 WinRT FaceDetector，保留真实皮肤质感。</span></div>
-                <div class="mini-card"><strong>WASAPI 进程树隔离</strong><span>仅录指定 App 或排除指定 App 系统音，麦克风中断实时提醒。</span></div>
-                <div class="mini-card"><strong>隐私安全键盘提示</strong><span>绝不记录具体键入字符，焦点窗口快捷键提示与提词器随行。</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>165 fps</b>
-                <span>WGC 独立线程零 CPU 回读直连硬编</span>
-              </div>
-              <div class="cmd-box">
-                <div><span class="p">CAPTURE</span>  WGC CreateFreeThreaded → TexturePool</div>
-                <div><span class="p">ENCODE</span>   MF D3D11 H.264 / HEVC · Fragmented MP4</div>
-                <div><span class="p">BEAUTY</span>   D3D11 HLSL + WinRT FaceDetector (≤12Hz)</div>
-                <div><span class="g">AUDIO</span>    WASAPI Per-App Tree + VAD Voice Ducking</div>
-              </div>
-            </div>
-          </div>
+      <!-- Interactive 6-Moment Switcher (No Scrolling Needed) -->
+      <div class="icon-dock" role="tablist" aria-label="体验亮点切换">
+        <button class="dock-btn active" type="button" role="tab" aria-selected="true">录屏</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">缩放</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">美颜</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">时间线</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">光效与 AI</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">Windows 原生</button>
+      </div>
 
-          <!-- Tab 3: Studio Timeline & Optics -->
-          <div id="panel-studio" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">Multi-Track Studio · Synced to v0.4.3</div>
-              <h2>范围标记、镜头光学与统一 Mono 交互。</h2>
-              <p class="panel-desc">完整同步上游 v0.4.3 工作室编辑体验，10 处右键菜单全面统一为 Mono 毛玻璃风格，支持自定义 Windows 快捷键。</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>点状与区间范围标记</strong><span>point / note / done 状态、双击改名、两端磁吸与清空可撤销。</span></div>
-                <div class="mini-card"><strong>6 种镜头质感 + 调色</strong><span>CRT / VHS / 鱼眼 / 胶片 / 微距 / 棱镜与 4 层作用域控制。</span></div>
-                <div class="mini-card"><strong>高效剪辑工具集</strong><span>多选批量检查器、选择性属性粘贴（Ctrl+Shift+V）、跟播旁白。</span></div>
-                <div class="mini-card"><strong>预渲染与 10s GOP 缓存</strong><span>绿色预渲染条、复用率提示、取消保留分片与一键清理其他项目。</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>v0.4.3</b>
-                <span>主线同步 · 4,501 条 100% 中英双语</span>
-              </div>
-              <div class="mini-tl" aria-hidden="true">
-                <div class="mini-tl-bar"></div>
-                <div class="mini-track"><div class="mini-seg s1">主录屏轨 · 自动衔接视角 · 变速无爆音</div></div>
-                <div class="mini-track"><div class="mini-seg s2">自动缩放 1.6×</div><div class="mini-seg s3">Film 镜头质感</div></div>
-                <div class="mini-track"><div class="mini-seg s4">HTML 透明动效</div><div class="mini-seg s5">区间标记 · 已完成</div></div>
-                <div class="mini-needle"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Tab 4: AI & MCP -->
-          <div id="panel-ai" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">AI Editing · Speech Rough-Cut · MCP</div>
-              <h2>口播精剪与全自动 CLI / MCP 编排。</h2>
-              <p class="panel-desc">内置 SSE 流式 AI 助手并可托管本机 Claude Code、Codex 与 Antigravity CLI；音频分析缓存自动复用，视觉改动不使精剪失效。</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>本地声学口播精剪</strong><span>自动识别长停顿与重复重录，逐条试听勾选一键剪除并可撤销。</span></div>
-                <div class="mini-card"><strong>轻量零膨胀字幕</strong><span>支持 Whisper 兼容 API、本机 whisper-cli 自动探测与 SRT 导入。</span></div>
-                <div class="mini-card"><strong>WebView2 HTML 动效</strong><span>DogSCMotion.js 协议，96 MB LRU + 不依赖字幕的磁盘帧缓存。</span></div>
-                <div class="mini-card"><strong>标准 MCP Server</strong><span>随包附带 dogsc-cli.exe，支持本地文件直达链接与原子撤销。</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>MCP</b>
-                <span>stdio JSON-RPC 2.0 · 本地 Token Bridge</span>
-              </div>
-              <div class="cmd-box">
-                <div><span class="p">$</span> dogsc-cli health</div>
-                <div><span class="g">{"ok":true,"version":"0.4.3","bridge":"ready"}</span></div>
-                <div><span class="p">$</span> dogsc-cli mcp</div>
-                <div><span class="g">→ markers / subtitles / html_update / rough-cut</span></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Tab 5: Download & Verify -->
-          <div id="panel-download" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">GitHub Actions Verified Release</div>
-              <h2>开源透明，下载即用。</h2>
-              <p class="panel-desc">所有安装包均由 GitHub Actions 在干净的 Windows 10/11 x64 环境构建并通过 25 组单元测试。首次运行若遇 SmartScreen，核对 SHA256 后点击「仍要运行」即可。</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>系统要求</strong><span>Windows 10 (2004+) / Windows 11 x64，免管理员安装。</span></div>
-                <div class="mini-card"><strong>无额外依赖焦虑</strong><span>内置精简 Qt 6 与 VC++ 运行库；未装 WebView2 亦不影响主功能。</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="dl-stack">
-                <a class="dl-row" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">
-                  <div><strong>Windows 安装版（推荐）</strong><small>DogSC-v0.4.3-win64-setup.exe · 24.3 MB</small></div>
-                  <span class="go">下载 →</span>
-                </a>
-                <a class="dl-row" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">
-                  <div><strong>免安装便携版</strong><small>DogSC-v0.4.3-win64-portable.zip · 34.0 MB</small></div>
-                  <span class="go">下载 →</span>
-                </a>
-                <a class="dl-row" href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">
-                  <div><strong>发布说明与 SHA256SUMS.txt</strong><small>github.com/document97/DogSC-Windows</small></div>
-                  <span class="go">查看 →</span>
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
+      <!-- Accessible semantic summary for search engines without adding visual scroll -->
+      <section class="sr-only" aria-label="项目简介">
+        <h2>DogSC for Windows 核心特性</h2>
+        <p>DogSC for Windows 是开源 macOS 录屏与视频编辑工具 laogou717/dogsc（MIT 协议）的 Windows x64 原生 C++20 / Qt 6 / Direct3D 11 移植版本，已同步上游 v0.4.3。支持高帧率硬件录屏、鼠标自动缩放、自然感人像美颜、动态视频壁纸、画面光学与镜头质感、交互音效与内置 Mono 配乐、多轨时间线、区间标记、自定义快捷键、AI 口播精剪、字幕转写与 MCP 自动化工具，提供安装包与便携版免费下载。</p>
       </section>
     </main>
 
-    <footer class="wwdc-footer">
-      <div class="wrap inner">
-        <span>DogSC for Windows · MIT License · 上游版权 Copyright (c) 2026 神烦老狗</span>
-        <span>
-          <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
-          <a href="https://github.com/document97/DogSC-Windows/releases">Releases</a> ·
-          <a href="https://github.com/laogou717/dogsc">上游原版</a> ·
-          <a href="./en/" hreflang="en">English</a>
-        </span>
-      </div>
+    <footer class="bottom-bar">
+      <span>MIT 开源免费 · 同步上游 <a href="https://github.com/laogou717/dogsc">laogou717/dogsc</a> v0.4.3 · Windows 10 / 11</span>
+      <span>
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
+        <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">发布说明</a> ·
+        <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/SHA256SUMS.txt">SHA256</a> ·
+        <a href="./en/" hreflang="en">English</a>
+      </span>
     </footer>
   </div>
 

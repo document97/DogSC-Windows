@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DogSC for Windows — Native 165fps D3D11 Screen Recorder &amp; Studio Editor</title>
-  <meta name="description" content="DogSC for Windows is a free, open-source native C++20, Qt 6, and Direct3D 11 screen recorder and studio video editor (synced to upstream DogSC v0.4.3). Up to 165fps hardware encoding, auto cursor zoom, natural GPU beauty, zero-copy DXGI preview, and AI/MCP.">
-  <meta name="keywords" content="DogSC, DogSC Windows, Windows screen recorder, Screen Studio alternative for Windows, open source screen recorder, 165fps screen recording, D3D11 video editor, auto zoom screen recorder, MCP">
+  <title>DogSC for Windows — Free, Open-Source Screen Recorder &amp; Studio Editor</title>
+  <meta name="description" content="DogSC for Windows is a free, open-source native screen recorder and studio video editor for Windows (synced with upstream DogSC v0.4.3). Smooth capture, automatic cursor zoom, natural camera beauty, live video wallpapers, and AI rough-cut.">
+  <meta name="keywords" content="DogSC, DogSC Windows, Windows screen recorder, Screen Studio alternative for Windows, open source screen recorder, auto zoom video editor">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
   <link rel="canonical" href="https://document97.github.io/DogSC-Windows/en/">
   <link rel="alternate" hreflang="zh-CN" href="https://document97.github.io/DogSC-Windows/">
@@ -17,12 +17,12 @@
   <meta property="og:site_name" content="DogSC for Windows">
   <meta property="og:locale" content="en_US">
   <meta property="og:locale:alternate" content="zh_CN">
-  <meta property="og:title" content="DogSC for Windows v0.4.3 — Native 165fps D3D11 Screen Recorder &amp; Editor">
-  <meta property="og:description" content="Native C++20 / Qt 6 / D3D11 Windows screen recorder up to 165fps with auto-zoom, natural GPU beauty, zero-copy DXGI preview, and AI/MCP.">
+  <meta property="og:title" content="DogSC for Windows — Screen recording, beautifully effortless">
+  <meta property="og:description" content="Free, open-source native screen recorder and studio editor for Windows, synced with upstream DogSC v0.4.3.">
   <meta property="og:url" content="https://document97.github.io/DogSC-Windows/en/">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DogSC for Windows v0.4.3">
-  <meta name="twitter:description" content="Native C++20 / Qt 6 / D3D11 Windows screen recorder &amp; studio video editor up to 165fps.">
+  <meta name="twitter:description" content="Free, open-source native screen recorder and studio editor for Windows.">
 
   <link rel="stylesheet" href="../styles.css">
   <script type="application/ld+json">
@@ -34,224 +34,161 @@
     "url": "https://document97.github.io/DogSC-Windows/en/",
     "downloadUrl": "https://github.com/document97/DogSC-Windows/releases/latest",
     "softwareVersion": "0.4.3",
-    "operatingSystem": "Windows 10 (2004+), Windows 11 (x64)",
+    "operatingSystem": "Windows 10, Windows 11",
     "applicationCategory": "MultimediaApplication",
     "license": "https://github.com/document97/DogSC-Windows/blob/main/LICENSE",
     "isAccessibleForFree": true,
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "codeRepository": "https://github.com/document97/DogSC-Windows",
-    "description": "Native Windows x64 C++20, Qt 6, and Direct3D 11 port of DogSC with up to 165fps hardware recording, automatic cursor zoom, natural GPU camera beauty, zero-copy DXGI preview, multi-track timeline editing, and AI/MCP automation."
+    "description": "Free, open-source native Windows port of DogSC featuring high-refresh screen recording, automatic cursor zoom, natural camera beauty, live video wallpapers, multi-track editing, and AI rough-cut."
   }
   </script>
 </head>
 <body>
-  <div class="wwdc-aura" aria-hidden="true"></div>
-  <div class="page-shell">
-    <header class="wwdc-nav">
-      <div class="wrap inner">
-        <a class="brand" href="./">
-          <span class="brand-ring" aria-hidden="true"></span>
-          <span>DogSC for Windows</span>
-        </a>
-        <nav class="nav-right" aria-label="Main navigation">
-          <a href="#showcase">Highlights</a>
-          <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
-          <a href="../" hreflang="zh-CN">中文</a>
-          <a class="nav-dl" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">Download v0.4.3</a>
-        </nav>
-      </div>
+  <div class="canvas">
+    <div class="ribbons-stage" aria-hidden="true">
+      <svg class="ribbons-svg" viewBox="0 0 1600 900" fill="none">
+        <defs>
+          <linearGradient id="rib1" x1="0%" y1="30%" x2="100%" y2="70%">
+            <stop offset="0%" stop-color="#ff3b30" stop-opacity="0.72"/>
+            <stop offset="38%" stop-color="#ff9500" stop-opacity="0.72"/>
+            <stop offset="72%" stop-color="#ff2d55" stop-opacity="0.65"/>
+            <stop offset="100%" stop-color="#af52de" stop-opacity="0.68"/>
+          </linearGradient>
+          <linearGradient id="rib2" x1="0%" y1="70%" x2="100%" y2="20%">
+            <stop offset="0%" stop-color="#007aff" stop-opacity="0.68"/>
+            <stop offset="45%" stop-color="#32ade6" stop-opacity="0.70"/>
+            <stop offset="78%" stop-color="#34c759" stop-opacity="0.64"/>
+            <stop offset="100%" stop-color="#ffcc00" stop-opacity="0.65"/>
+          </linearGradient>
+          <linearGradient id="rib3" x1="10%" y1="10%" x2="90%" y2="90%">
+            <stop offset="0%" stop-color="#5856d6" stop-opacity="0.58"/>
+            <stop offset="50%" stop-color="#af52de" stop-opacity="0.60"/>
+            <stop offset="100%" stop-color="#00c7be" stop-opacity="0.60"/>
+          </linearGradient>
+          <linearGradient id="rib4" x1="100%" y1="20%" x2="0%" y2="80%">
+            <stop offset="0%" stop-color="#ff6b6b" stop-opacity="0.45"/>
+            <stop offset="50%" stop-color="#ffd166" stop-opacity="0.52"/>
+            <stop offset="100%" stop-color="#48bfe3" stop-opacity="0.48"/>
+          </linearGradient>
+        </defs>
+        <path class="ribbon ribbon-1" stroke="url(#rib1)" stroke-width="58"
+              d="M -120 260 C 160 80, 390 480, 740 310 C 1030 170, 1240 420, 1720 190"/>
+        <path class="ribbon ribbon-2" stroke="url(#rib2)" stroke-width="52"
+              d="M -100 660 C 220 790, 480 420, 820 560 C 1140 690, 1340 410, 1720 590"/>
+        <path class="ribbon ribbon-3" stroke="url(#rib3)" stroke-width="34"
+              d="M -80 440 C 260 220, 520 690, 860 440 C 1180 210, 1390 560, 1700 350"/>
+        <path class="ribbon ribbon-4" stroke="url(#rib4)" stroke-width="26"
+              d="M -120 140 C 280 340, 560 90, 920 260 C 1220 400, 1420 150, 1720 280"/>
+      </svg>
+    </div>
+    <div class="center-veil" aria-hidden="true"></div>
+
+    <header class="top-nav">
+      <a class="brand" href="./">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>DogSC</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
+        <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">v0.4.3 Notes</a>
+        <a href="../" hreflang="zh-CN">简体中文</a>
+        <a class="nav-pill" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">Download</a>
+      </nav>
     </header>
 
-    <main class="wrap">
-      <section class="hero">
-        <div class="emblem" aria-hidden="true">
-          <div class="emblem-core"></div>
+    <main class="hero-stage">
+      <div class="hello-wrap" aria-hidden="true">
+        <svg class="hello-svg" viewBox="0 0 320 96">
+          <defs>
+            <linearGradient id="helloGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+              <stop offset="0%" stop-color="#ff3b30"/>
+              <stop offset="22%" stop-color="#ff9500"/>
+              <stop offset="45%" stop-color="#34c759"/>
+              <stop offset="72%" stop-color="#007aff"/>
+              <stop offset="100%" stop-color="#af52de"/>
+            </linearGradient>
+          </defs>
+          <path class="hello-stroke"
+                d="M 22 66 C 36 48, 52 14, 46 12 C 39 10, 29 52, 26 70 C 33 50, 50 40, 57 46 C 63 51, 56 69, 66 69 C 77 69, 95 57, 100 47 C 103 40, 94 37, 88 45 C 80 56, 86 71, 102 69 C 117 67, 134 26, 132 14 C 130 6, 118 28, 117 55 C 116 70, 129 73, 144 63 C 159 53, 174 24, 172 14 C 170 6, 158 28, 157 55 C 156 70, 170 73, 186 64 C 198 57, 206 44, 222 44 C 235 44, 239 58, 228 67 C 216 76, 198 67, 204 53 C 210 40, 234 44, 248 52 C 260 59, 275 55, 294 44"/>
+        </svg>
+      </div>
+
+      <div class="morph-stage" aria-hidden="true">
+        <div id="morphHalo" class="morph-halo"></div>
+        <div class="morph-tile">
+          <svg class="morph-icon active" viewBox="0 0 48 48" fill="none" data-color="#ff3b30" data-halo="rgba(255,59,48,0.28)" data-caption="Silky high-refresh capture for displays, windows, and custom regions">
+            <rect x="6" y="10" width="36" height="24" rx="5" stroke="#ff3b30" stroke-width="2.6"/>
+            <path d="M17 40h14M24 34v6" stroke="#ff3b30" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="24" cy="22" r="5" fill="#ff3b30"/>
+          </svg>
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#007aff" data-halo="rgba(0,122,255,0.28)" data-caption="Automatic cursor-following zoom that highlights every click smoothly">
+            <circle cx="22" cy="22" r="13" stroke="#007aff" stroke-width="2.6"/>
+            <path d="M32 32l9 9" stroke="#007aff" stroke-width="2.8" stroke-linecap="round"/>
+            <path d="M18 16l10 6.5-4.6 1-2.2 4.5L18 16z" fill="#007aff"/>
+          </svg>
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#ff2d55" data-halo="rgba(255,45,85,0.26)" data-caption="Natural camera refinement and smart voice ducking built right in">
+            <rect x="7" y="13" width="24" height="22" rx="6" stroke="#ff2d55" stroke-width="2.6"/>
+            <path d="M31 20l10-5v18l-10-5v-8z" stroke="#ff2d55" stroke-width="2.6" stroke-linejoin="round"/>
+            <circle cx="19" cy="24" r="4.5" stroke="#ff2d55" stroke-width="2.4"/>
+          </svg>
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#34c759" data-halo="rgba(52,199,89,0.26)" data-caption="Multi-track studio timeline, range markers, and unified Mono menus">
+            <rect x="6" y="11" width="36" height="8" rx="3" stroke="#34c759" stroke-width="2.4"/>
+            <rect x="14" y="23" width="22" height="7" rx="3" fill="rgba(52,199,89,0.2)" stroke="#34c759" stroke-width="2.4"/>
+            <rect x="8" y="34" width="18" height="6" rx="3" stroke="#34c759" stroke-width="2.4"/>
+            <path d="M24 7v36" stroke="#ff3b30" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#af52de" data-halo="rgba(175,82,222,0.28)" data-caption="Lens optics, live video wallpapers, HTML motion, and AI rough-cut">
+            <path d="M24 7l3.6 10.4L38 21l-10.4 3.6L24 35l-3.6-10.4L10 21l10.4-3.6L24 7z" stroke="#af52de" stroke-width="2.5" stroke-linejoin="round" fill="rgba(175,82,222,0.14)"/>
+            <path d="M37 9l1.4 3.6L42 14l-3.6 1.4L37 19l-1.4-3.6L32 14l3.6-1.4L37 9z" fill="#af52de"/>
+          </svg>
+          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-color="#00c7be" data-halo="rgba(0,199,190,0.28)" data-caption="Built natively for Windows — free, open source, and ready to create">
+            <rect x="9" y="10" width="30" height="21" rx="4" stroke="#00c7be" stroke-width="2.6"/>
+            <path d="M5 35h38a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" stroke="#00c7be" stroke-width="2.4" stroke-linejoin="round"/>
+            <path d="M20 20.5l3 3 6-6" stroke="#00c7be" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
         </div>
-        <div class="eyebrow">DogSC for Windows · v0.4.3 · Synced with laogou717/dogsc</div>
-        <h1>Native 165fps.<br><span class="prism">Pure GPU fluidity.</span></h1>
-        <p class="hero-sub">
-          A free, open-source C++20, Qt 6, and Direct3D 11 screen recorder and studio video editor for Windows x64 — uniting hardware capture, auto-zoom, natural GPU beauty, zero-copy preview, and AI/MCP.
-        </p>
-        <div class="hero-actions">
-          <a class="glass-btn solid" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">Download Installer v0.4.3</a>
-          <a class="glass-btn frosted" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">Portable ZIP</a>
-          <a class="glass-btn frosted" href="https://github.com/document97/DogSC-Windows">GitHub Repo</a>
-        </div>
+      </div>
 
-        <div class="spec-strip" aria-label="Key specs">
-          <div class="spec-cell"><strong>165 fps</strong><span>7-tier multi-GPU capture</span></div>
-          <div class="spec-cell"><strong>0.0021 ms</strong><span>1080p DXGI zero-copy</span></div>
-          <div class="spec-cell"><strong>10s GOP</strong><span>Span cache &amp; pre-render</span></div>
-          <div class="spec-cell"><strong>MIT OSS</strong><span>Free · No watermarks</span></div>
-        </div>
-      </section>
+      <h1>DogSC for Windows</h1>
+      <p class="hero-copy">
+        Screen recording, auto-zoom, optics, and AI editing in one calm studio.<br>Free, open source, and synced with v0.4.3.
+      </p>
 
-      <section id="showcase" class="deck-section" aria-label="Interactive Highlights">
-        <div class="deck-tabs-wrap">
-          <div class="deck-tabs" role="tablist">
-            <button class="deck-tab active" type="button" role="tab" aria-selected="true" data-panel="perf">Zero-Copy GPU</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="capture">Capture &amp; Beauty</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="studio">Studio &amp; Optics</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="ai">AI &amp; MCP</button>
-            <button class="deck-tab" type="button" role="tab" aria-selected="false" data-panel="download">Download</button>
-          </div>
-        </div>
+      <div class="story-pill" aria-live="polite">
+        <span id="storyDot" class="story-dot" aria-hidden="true"></span>
+        <span id="storyText">Silky high-refresh capture for displays, windows, and custom regions</span>
+      </div>
 
-        <div class="deck-stage">
-          <div id="panel-perf" class="deck-panel" role="tabpanel">
-            <div>
-              <div class="panel-kicker">Direct3D 11 Zero-Copy Architecture</div>
-              <h2>Preview and video wallpapers stay in VRAM.</h2>
-              <p class="panel-desc">Eliminates per-frame GPU-to-CPU readbacks and wallpaper texture churn during playback while preserving full native resolution for paused inspection and export.</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>3-Slot DXGI Shared Ring</strong><span>Hardware preview scaling + VRAM CopyResource handoff.</span></div>
-                <div class="mini-card"><strong>Downsampled Backdrop Blur</strong><span>1/2–1/4 downsampling cuts shader load by 4×–16×.</span></div>
-                <div class="mini-card"><strong>Async PiP &amp; GPU UV Crop</strong><span>Off-thread PiP decoding and zero-copy camera letterbox crop.</span></div>
-                <div class="mini-card"><strong>Zero 60Hz Signal Storms</strong><span>Decoupled playhead updates + async WebView2 HTML warmup.</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>448×</b>
-                <span>Faster 1080p zero-copy import vs CPU upload</span>
-              </div>
-              <div class="bar-group">
-                <div>
-                  <div class="bar-row-top"><span>DXGI Shared Texture Import (1080p avg)</span><code>0.0021 ms</code></div>
-                  <div class="bar-rail"><div class="bar-fill emerald" style="width:3%"></div></div>
-                </div>
-                <div>
-                  <div class="bar-row-top"><span>DYNAMIC Pool Fallback Upload (1080p avg)</span><code>0.940 ms</code></div>
-                  <div class="bar-rail"><div class="bar-fill" style="width:52%"></div></div>
-                </div>
-                <div>
-                  <div class="bar-row-top"><span>Video Wallpaper Blur (1080p, blur=28)</span><code>0.974 ms</code></div>
-                  <div class="bar-rail"><div class="bar-fill" style="width:55%"></div></div>
-                </div>
-              </div>
-            </div>
-          </div>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">Download v0.4.3</a>
+        <a class="btn ghost" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">Portable ZIP</a>
+        <a class="btn ghost" href="https://github.com/document97/DogSC-Windows">GitHub</a>
+      </div>
 
-          <div id="panel-capture" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">WGC + Media Foundation + WinRT</div>
-              <h2>Up to 165fps hardware capture with natural beauty.</h2>
-              <p class="panel-desc">Multi-GPU selection across NVIDIA, AMD, and Intel with crash-safe fragmented MP4 recording across display, window, region, and camera tracks.</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>7 Frame-Rate Tiers</strong><span>24 / 30 / 45 / 60 / 90 / 120 / 165 fps + compact HEVC toggle.</span></div>
-                <div class="mini-card"><strong>Natural GPU Beauty</strong><span>Single-pass HLSL + async WinRT FaceDetector mask.</span></div>
-                <div class="mini-card"><strong>Per-App WASAPI Audio</strong><span>Include or exclude specific app process trees cleanly.</span></div>
-                <div class="mini-card"><strong>Privacy-Safe Key Hints</strong><span>Never stores typed text; tracks shortcuts even off-window.</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>165 fps</b>
-                <span>Free-threaded WGC straight to D3D11 encoder</span>
-              </div>
-              <div class="cmd-box">
-                <div><span class="p">CAPTURE</span>  WGC CreateFreeThreaded → TexturePool</div>
-                <div><span class="p">ENCODE</span>   MF D3D11 H.264 / HEVC · Fragmented MP4</div>
-                <div><span class="p">BEAUTY</span>   D3D11 HLSL + WinRT FaceDetector (≤12Hz)</div>
-                <div><span class="g">AUDIO</span>    WASAPI Per-App Tree + VAD Voice Ducking</div>
-              </div>
-            </div>
-          </div>
+      <div class="icon-dock" role="tablist" aria-label="Feature highlights">
+        <button class="dock-btn active" type="button" role="tab" aria-selected="true">Capture</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">Auto Zoom</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">Camera</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">Timeline</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">Optics &amp; AI</button>
+        <button class="dock-btn" type="button" role="tab" aria-selected="false">Windows</button>
+      </div>
 
-          <div id="panel-studio" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">Multi-Track Studio · Synced to v0.4.3</div>
-              <h2>Range markers, screen optics, unified Mono UI.</h2>
-              <p class="panel-desc">Full parity with upstream v0.4.3 studio tools, unified Mono context menus across every timeline lane and settings page, plus customizable shortcuts.</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>Point &amp; Range Markers</strong><span>point / note / done statuses, inline rename, two-end snap.</span></div>
-                <div class="mini-card"><strong>6 Lens Textures + Grades</strong><span>CRT, VHS, fisheye, film, macro, prism &amp; 4 effect scopes.</span></div>
-                <div class="mini-card"><strong>Batch &amp; Selective Paste</strong><span>Multi-selection batch inspector &amp; Ctrl+Shift+V attribute paste.</span></div>
-                <div class="mini-card"><strong>Pre-Render &amp; GOP Cache</strong><span>Green timeline cache strip, reuse ratio, one-click pruning.</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>v0.4.3</b>
-                <span>100% English &amp; Chinese UI (4,501 strings)</span>
-              </div>
-              <div class="mini-tl" aria-hidden="true">
-                <div class="mini-tl-bar"></div>
-                <div class="mini-track"><div class="mini-seg s1">Primary Track · Cross-Recording Handoff</div></div>
-                <div class="mini-track"><div class="mini-seg s2">Auto Zoom 1.6×</div><div class="mini-seg s3">Film Optics</div></div>
-                <div class="mini-track"><div class="mini-seg s4">HTML Motion</div><div class="mini-seg s5">Range Marker · Done</div></div>
-                <div class="mini-needle"></div>
-              </div>
-            </div>
-          </div>
-
-          <div id="panel-ai" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">AI Editing · Speech Rough-Cut · MCP</div>
-              <h2>Local speech rough-cut &amp; full CLI / MCP control.</h2>
-              <p class="panel-desc">Built-in SSE AI assistant plus managed Claude Code, Codex, and Antigravity CLI sessions with reusable audio analysis and clickable local file links.</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>Acoustic Rough-Cut</strong><span>Detects long pauses and repeated takes with undoable cuts.</span></div>
-                <div class="mini-card"><strong>Zero-Bloat Subtitles</strong><span>Whisper API, local whisper-cli auto-detect, and SRT import.</span></div>
-                <div class="mini-card"><strong>WebView2 HTML Motion</strong><span>DogSCMotion.js + 96 MB LRU + subtitle-independent disk cache.</span></div>
-                <div class="mini-card"><strong>Standard MCP Server</strong><span>Bundled dogsc-cli.exe exposes atomic undoable actions.</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="vis-metric">
-                <b>MCP</b>
-                <span>stdio JSON-RPC 2.0 · Local Token Bridge</span>
-              </div>
-              <div class="cmd-box">
-                <div><span class="p">$</span> dogsc-cli health</div>
-                <div><span class="g">{"ok":true,"version":"0.4.3","bridge":"ready"}</span></div>
-                <div><span class="p">$</span> dogsc-cli mcp</div>
-                <div><span class="g">→ markers / subtitles / html_update / rough-cut</span></div>
-              </div>
-            </div>
-          </div>
-
-          <div id="panel-download" class="deck-panel is-hidden" role="tabpanel">
-            <div>
-              <div class="panel-kicker">GitHub Actions Verified Release</div>
-              <h2>Open source, reproducible builds.</h2>
-              <p class="panel-desc">Built automatically on clean Windows x64 runners and verified across 25 test suites. Verify SHA256SUMS.txt if Windows SmartScreen prompts on first launch.</p>
-              <div class="feature-pills">
-                <div class="mini-card"><strong>Requirements</strong><span>Windows 10 (2004+) / Windows 11 x64, per-user install.</span></div>
-                <div class="mini-card"><strong>Self-Contained</strong><span>Bundles Qt 6 &amp; MSVC 2022 runtimes; WebView2 optional.</span></div>
-              </div>
-            </div>
-            <div class="panel-visual">
-              <div class="dl-stack">
-                <a class="dl-row" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">
-                  <div><strong>Windows Installer (Recommended)</strong><small>DogSC-v0.4.3-win64-setup.exe · 24.3 MB</small></div>
-                  <span class="go">Download →</span>
-                </a>
-                <a class="dl-row" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">
-                  <div><strong>Portable ZIP</strong><small>DogSC-v0.4.3-win64-portable.zip · 34.0 MB</small></div>
-                  <span class="go">Download →</span>
-                </a>
-                <a class="dl-row" href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">
-                  <div><strong>Release Notes &amp; SHA256SUMS.txt</strong><small>github.com/document97/DogSC-Windows</small></div>
-                  <span class="go">View →</span>
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
+      <section class="sr-only" aria-label="Overview">
+        <h2>DogSC for Windows Features</h2>
+        <p>DogSC for Windows is an open-source native Windows port of laogou717/dogsc (MIT License), synced to upstream v0.4.3. Features hardware screen recording, automatic cursor zoom, natural camera beauty, live video wallpapers, lens optics, interaction sounds, multi-track timeline editing, range markers, custom shortcuts, AI speech rough-cut, and MCP automation.</p>
       </section>
     </main>
 
-    <footer class="wwdc-footer">
-      <div class="wrap inner">
-        <span>DogSC for Windows · MIT License · Upstream Copyright (c) 2026 神烦老狗</span>
-        <span>
-          <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
-          <a href="https://github.com/document97/DogSC-Windows/releases">Releases</a> ·
-          <a href="https://github.com/laogou717/dogsc">Upstream macOS Repo</a> ·
-          <a href="../" hreflang="zh-CN">简体中文</a>
-        </span>
-      </div>
+    <footer class="bottom-bar">
+      <span>MIT Open Source · Synced with <a href="https://github.com/laogou717/dogsc">laogou717/dogsc</a> v0.4.3 · Windows 10 / 11</span>
+      <span>
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
+        <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">Release Notes</a> ·
+        <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/SHA256SUMS.txt">SHA256</a> ·
+        <a href="../" hreflang="zh-CN">简体中文</a>
+      </span>
     </footer>
   </div>
 
