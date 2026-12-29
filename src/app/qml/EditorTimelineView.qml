@@ -924,10 +924,10 @@ Item {
                                     height: rulerBand.height - 8
                                     radius: 4
                                     color: modelData.kind === "done"
-                                           ? Qt.alpha(theme.emeraldInk, 0.24)
+                                           ? Qt.alpha(theme.positiveInk, 0.24)
                                            : Qt.alpha(theme.amberInk, isRangeMarker ? 0.26 : 0.18)
                                     border.width: 1
-                                    border.color: modelData.kind === "done" ? theme.emeraldInk : theme.amberInk
+                                    border.color: modelData.kind === "done" ? theme.positiveInk : theme.amberInk
 
                                     Text {
                                         id: markerLabelText

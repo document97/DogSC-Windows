@@ -1664,7 +1664,7 @@ Window {
         height: 26
         width: bottomLeftRecorderRow.implicitWidth + 16
         radius: 13
-        color: bottomLeftRecorderMa.containsMouse ? theme.controlHover : theme.elevated
+        color: bottomLeftRecorderMa.containsMouse ? theme.raisedSurface : theme.panelRaised
         border.width: 1
         border.color: theme.hairline
         Row {
@@ -1743,7 +1743,7 @@ Window {
                         width: parent.width
                         height: 30
                         radius: 7
-                        color: attrRowMa.containsMouse ? theme.controlHover : theme.elevated
+                        color: attrRowMa.containsMouse ? theme.raisedSurface : theme.panelRaised
                         border.width: 1
                         border.color: checked ? theme.platinumAccent : theme.hairline
                         Row {
@@ -1758,7 +1758,7 @@ Window {
                                 anchors.verticalCenter: parent.verticalCenter
                                 color: checked ? theme.platinumAccent : "transparent"
                                 border.width: 1
-                                border.color: checked ? theme.platinumAccent : theme.inkMuted
+                                border.color: checked ? theme.platinumAccent : theme.muted
                                 Text {
                                     visible: checked
                                     anchors.centerIn: parent
@@ -1793,7 +1793,7 @@ Window {
                     height: 28
                     width: 56
                     radius: 7
-                    color: selectAllMa.containsMouse ? theme.controlHover : theme.elevated
+                    color: selectAllMa.containsMouse ? theme.raisedSurface : theme.panelRaised
                     border.width: 1
                     border.color: theme.hairline
                     Text {
@@ -1821,7 +1821,7 @@ Window {
                     height: 28
                     width: 56
                     radius: 7
-                    color: cancelPasteMa.containsMouse ? theme.controlHover : theme.elevated
+                    color: cancelPasteMa.containsMouse ? theme.raisedSurface : theme.panelRaised
                     border.width: 1
                     border.color: theme.hairline
                     Text {

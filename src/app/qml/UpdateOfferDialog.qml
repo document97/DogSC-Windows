@@ -34,7 +34,7 @@ Window {
         id: card
         anchors.fill: parent
         radius: 14
-        color: theme.panel
+        color: theme.panelSurface
         border.width: 1
         border.color: Qt.alpha(theme.chrome, 0.16)
 

@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 40
     env:
       DOGSC_SKIP_CAPTURE_TEST: '1'
+      QT_FORCE_STDERR_LOGGING: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
