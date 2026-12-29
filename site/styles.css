@@ -1,15 +1,53 @@
 :root {
+  color-scheme: light dark;
   --bg: #ffffff;
-  --surface: #f5f5f7;
   --ink: #1d1d1f;
   --ink-dim: #6e6e73;
   --ink-faint: #86868b;
   --blue: #0071e3;
   --blue-hover: #0077ed;
   --border: rgba(0, 0, 0, 0.08);
+  --tile-bg: rgba(255, 255, 255, 0.86);
+  --tile-border: rgba(0, 0, 0, 0.06);
+  --tile-shadow: 0 22px 48px rgba(0, 0, 0, 0.08), 0 3px 10px rgba(0, 0, 0, 0.04), inset 0 1px 0 rgba(255, 255, 255, 1);
+  --veil-1: rgba(255, 255, 255, 0.90);
+  --veil-2: rgba(255, 255, 255, 0.66);
+  --veil-3: rgba(255, 255, 255, 0.08);
+  --ghost-bg: rgba(245, 245, 247, 0.88);
+  --ghost-hover: rgba(232, 232, 237, 0.95);
+  --ghost-border: rgba(0, 0, 0, 0.07);
+  --pill-bg: #1d1d1f;
+  --pill-ink: #ffffff;
+  --ribbon-blend: multiply;
+  --ribbon-opacity: 0.90;
   --font-display: "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-text: "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --halo: rgba(0, 122, 255, 0.16);
+  --halo: rgba(0, 122, 255, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --ink: #f5f5f7;
+    --ink-dim: #a1a1a6;
+    --ink-faint: #6e6e73;
+    --blue: #2997ff;
+    --blue-hover: #47a6ff;
+    --border: rgba(255, 255, 255, 0.10);
+    --tile-bg: rgba(28, 28, 30, 0.78);
+    --tile-border: rgba(255, 255, 255, 0.14);
+    --tile-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    --veil-1: rgba(0, 0, 0, 0.82);
+    --veil-2: rgba(0, 0, 0, 0.56);
+    --veil-3: rgba(0, 0, 0, 0.05);
+    --ghost-bg: rgba(255, 255, 255, 0.08);
+    --ghost-hover: rgba(255, 255, 255, 0.14);
+    --ghost-border: rgba(255, 255, 255, 0.14);
+    --pill-bg: #f5f5f7;
+    --pill-ink: #000000;
+    --ribbon-blend: screen;
+    --ribbon-opacity: 0.78;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -25,17 +63,16 @@ html, body {
 }
 a { color: inherit; }
 
-/* Single-viewport Apple Gallery Layout */
 .canvas {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
   position: relative;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--bg);
 }
 
-/* Flowing Apple Silk Ribbons on Pure White */
+/* Flowing Apple Silk Ribbons (adapts blend mode cleanly to Light & Dark OS theme) */
 .ribbons-stage {
   position: absolute;
   inset: 0;
@@ -46,60 +83,57 @@ a { color: inherit; }
 .ribbons-svg {
   position: absolute;
   left: 50%;
-  top: 44%;
-  width: min(1680px, 145vw);
+  top: 46%;
+  width: min(1700px, 148vw);
   height: auto;
   transform: translate(-50%, -50%);
-  opacity: 0.9;
+  opacity: var(--ribbon-opacity);
 }
 .ribbon {
   fill: none;
   stroke-linecap: round;
   stroke-linejoin: round;
-  mix-blend-mode: multiply;
+  mix-blend-mode: var(--ribbon-blend);
 }
 .ribbon-1 {
   stroke-dasharray: 2200;
   stroke-dashoffset: 2200;
-  animation: drawRibbon 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards, floatA 11s ease-in-out 2.4s infinite alternate;
+  animation: drawRibbon 2.3s cubic-bezier(0.22, 1, 0.36, 1) forwards, floatA 11s ease-in-out 2.3s infinite alternate;
 }
 .ribbon-2 {
   stroke-dasharray: 2200;
   stroke-dashoffset: 2200;
-  animation: drawRibbon 2.6s cubic-bezier(0.22, 1, 0.36, 1) 0.16s forwards, floatB 13s ease-in-out 2.7s infinite alternate;
+  animation: drawRibbon 2.5s cubic-bezier(0.22, 1, 0.36, 1) 0.14s forwards, floatB 13s ease-in-out 2.6s infinite alternate;
 }
 .ribbon-3 {
   stroke-dasharray: 2200;
   stroke-dashoffset: 2200;
-  animation: drawRibbon 2.8s cubic-bezier(0.22, 1, 0.36, 1) 0.32s forwards, floatA 15s ease-in-out 3.1s infinite alternate-reverse;
+  animation: drawRibbon 2.7s cubic-bezier(0.22, 1, 0.36, 1) 0.28s forwards, floatA 15s ease-in-out 3.0s infinite alternate-reverse;
 }
 .ribbon-4 {
   stroke-dasharray: 2200;
   stroke-dashoffset: 2200;
-  animation: drawRibbon 2.5s cubic-bezier(0.22, 1, 0.36, 1) 0.24s forwards, floatB 12s ease-in-out 2.8s infinite alternate;
+  animation: drawRibbon 2.4s cubic-bezier(0.22, 1, 0.36, 1) 0.20s forwards, floatB 12s ease-in-out 2.7s infinite alternate;
 }
-@keyframes drawRibbon {
-  to { stroke-dashoffset: 0; }
-}
+@keyframes drawRibbon { to { stroke-dashoffset: 0; } }
 @keyframes floatA {
   0%   { transform: translate3d(0, 0, 0); }
-  100% { transform: translate3d(18px, -14px, 0); }
+  100% { transform: translate3d(20px, -14px, 0); }
 }
 @keyframes floatB {
   0%   { transform: translate3d(0, 0, 0); }
-  100% { transform: translate3d(-16px, 12px, 0); }
+  100% { transform: translate3d(-18px, 14px, 0); }
 }
 
-/* Soft center white radial veil so typography stays razor-crisp over ribbons */
 .center-veil {
   position: absolute;
   inset: 0;
-  background: radial-gradient(52% 48% at 50% 47%, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0.72) 55%, rgba(255,255,255,0.12) 100%);
+  background: radial-gradient(50% 48% at 50% 48%, var(--veil-1) 0%, var(--veil-2) 54%, var(--veil-3) 100%);
   pointer-events: none;
   z-index: 1;
 }
 
-/* Minimal 48px Translucent White Nav */
+/* Minimal 52px Top Bar */
 .top-nav {
   position: relative;
   z-index: 10;
@@ -121,7 +155,6 @@ a { color: inherit; }
   font-weight: 600;
   font-size: 16px;
   letter-spacing: -0.02em;
-  color: var(--ink);
 }
 .brand-dot {
   width: 16px;
@@ -154,15 +187,15 @@ a { color: inherit; }
 .nav-pill {
   padding: 6px 14px;
   border-radius: 999px;
-  background: var(--ink);
-  color: #ffffff !important;
+  background: var(--pill-bg);
+  color: var(--pill-ink) !important;
   font-weight: 500;
   font-size: 12.5px;
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transition: opacity 0.16s ease;
 }
-.nav-pill:hover { opacity: 0.88; transform: translateY(-0.5px); }
+.nav-pill:hover { opacity: 0.86; }
 
-/* Center Hero Stage — Everything in ONE serene screen */
+/* Single-Screen Centerpiece — Pure Visuals, Zero Fluff */
 .hero-stage {
   flex: 1;
   position: relative;
@@ -172,23 +205,22 @@ a { color: inherit; }
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 14px 24px 28px;
-  max-width: 860px;
+  padding: 16px 24px 32px;
+  max-width: 780px;
   margin: 0 auto;
   width: 100%;
 }
 
-/* Iconic Apple Cursive "hello" Ribbon Draw */
 .hello-wrap {
-  height: 76px;
+  height: 84px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 10px;
+  margin-bottom: 18px;
 }
 .hello-svg {
-  width: 248px;
-  height: 76px;
+  width: 272px;
+  height: 84px;
   overflow: visible;
 }
 .hello-stroke {
@@ -201,49 +233,44 @@ a { color: inherit; }
   stroke-dashoffset: 1200;
   animation: writeHello 2.1s cubic-bezier(0.32, 0.02, 0.2, 1) 0.15s forwards;
 }
-@keyframes writeHello {
-  to { stroke-dashoffset: 0; }
-}
+@keyframes writeHello { to { stroke-dashoffset: 0; } }
 
-/* Morphing Icon Centerpiece (Apple Event style icon-to-icon sequence) */
+/* Morphing Icon Sequence */
 .morph-stage {
   position: relative;
-  width: 124px;
-  height: 124px;
-  margin: 4px auto 22px;
+  width: 136px;
+  height: 136px;
+  margin: 0 auto 28px;
   display: grid;
   place-items: center;
 }
 .morph-halo {
   position: absolute;
-  inset: -26px;
+  inset: -28px;
   border-radius: 50%;
   background: radial-gradient(circle, var(--halo) 0%, transparent 68%);
-  filter: blur(18px);
+  filter: blur(22px);
   transition: background 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .morph-tile {
   position: relative;
-  width: 104px;
-  height: 104px;
-  border-radius: 28px;
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  box-shadow:
-    0 20px 44px rgba(0, 0, 0, 0.08),
-    0 3px 10px rgba(0, 0, 0, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 1);
+  width: 112px;
+  height: 112px;
+  border-radius: 30px;
+  background: var(--tile-bg);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--tile-border);
+  box-shadow: var(--tile-shadow);
   display: grid;
   place-items: center;
 }
 .morph-icon {
   position: absolute;
-  width: 50px;
-  height: 50px;
+  width: 54px;
+  height: 54px;
   opacity: 0;
-  transform: scale(0.68) rotate(-8deg);
+  transform: scale(0.66) rotate(-8deg);
   filter: blur(8px);
   transition:
     opacity 0.52s cubic-bezier(0.22, 1, 0.36, 1),
@@ -257,123 +284,59 @@ a { color: inherit; }
 }
 .morph-icon.leaving {
   opacity: 0;
-  transform: scale(1.18) rotate(6deg);
+  transform: scale(1.2) rotate(6deg);
   filter: blur(8px);
 }
 
-/* Poetic Apple Typography */
 .hero-stage h1 {
   font-family: var(--font-display);
-  font-size: clamp(36px, 5.4vw, 60px);
+  font-size: clamp(38px, 5.8vw, 64px);
   font-weight: 700;
-  line-height: 1.08;
-  letter-spacing: -0.036em;
-  margin: 0 0 14px;
+  line-height: 1.06;
+  letter-spacing: -0.038em;
+  margin: 0 0 12px;
   color: var(--ink);
 }
-.hero-copy {
-  font-size: clamp(16px, 1.8vw, 19px);
-  line-height: 1.55;
+.meta-line {
+  font-size: 15px;
   color: var(--ink-dim);
-  max-width: 580px;
-  margin: 0 0 26px;
+  margin: 0 0 30px;
+  letter-spacing: -0.01em;
 }
 
-/* Dynamic 1-line Story Caption synced to the Morphing Icon */
-.story-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 16px;
-  border-radius: 999px;
-  background: rgba(245, 245, 247, 0.88);
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  backdrop-filter: blur(14px);
-  font-size: 13.5px;
-  color: var(--ink);
-  margin-bottom: 24px;
-  min-height: 36px;
-  transition: opacity 0.25s ease;
-}
-.story-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #007aff;
-  transition: background 0.45s ease;
-}
-
-/* Clean Apple CTA Buttons */
 .cta-row {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 12px;
-  margin-bottom: 24px;
 }
 .btn {
   height: 46px;
   padding: 0 26px;
   border-radius: 999px;
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 500;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s ease;
 }
 .btn:hover { transform: translateY(-1px); }
 .btn.primary {
   background: var(--blue);
   color: #ffffff;
-  box-shadow: 0 8px 22px rgba(0, 113, 227, 0.24);
+  box-shadow: 0 8px 24px rgba(0, 113, 227, 0.28);
 }
 .btn.primary:hover { background: var(--blue-hover); }
 .btn.ghost {
-  background: rgba(245, 245, 247, 0.9);
+  background: var(--ghost-bg);
   color: var(--ink);
-  border: 1px solid rgba(0, 0, 0, 0.07);
+  border: 1px solid var(--ghost-border);
+  backdrop-filter: blur(16px);
 }
-.btn.ghost:hover { background: #ebebef; }
+.btn.ghost:hover { background: var(--ghost-hover); }
 
-/* Interactive 6-Icon Story Switcher Dock */
-.icon-dock {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  padding: 5px;
-  border-radius: 999px;
-  background: rgba(245, 245, 247, 0.85);
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  backdrop-filter: blur(18px);
-}
-.dock-btn {
-  border: 0;
-  background: transparent;
-  color: var(--ink-dim);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  padding: 7px 14px;
-  border-radius: 999px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
-}
-.dock-btn:hover { color: var(--ink); }
-.dock-btn.active {
-  background: #ffffff;
-  color: var(--ink);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
-}
-.dock-btn svg { width: 14px; height: 14px; }
-
-/* Whisper-quiet 1-line Apple Footer */
 .bottom-bar {
   position: relative;
   z-index: 10;
@@ -396,19 +359,6 @@ a { color: inherit; }
 }
 .bottom-bar a:hover { color: var(--ink); text-decoration: underline; }
 
-/* Accessible hidden SEO summary for crawlers without adding scroll height */
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .ribbon-1, .ribbon-2, .ribbon-3, .ribbon-4, .hello-stroke {
     animation: none !important;
@@ -418,10 +368,9 @@ a { color: inherit; }
 }
 
 @media (max-width: 640px) {
-  .hello-svg { width: 204px; height: 62px; }
-  .morph-stage { width: 106px; height: 106px; margin-bottom: 16px; }
-  .morph-tile { width: 92px; height: 92px; border-radius: 24px; }
-  .morph-icon { width: 44px; height: 44px; }
+  .hello-svg { width: 216px; height: 66px; }
+  .morph-stage { width: 112px; height: 112px; margin-bottom: 20px; }
+  .morph-tile { width: 96px; height: 96px; border-radius: 26px; }
+  .morph-icon { width: 46px; height: 46px; }
   .nav-links { gap: 12px; }
-  .icon-dock { border-radius: 20px; }
 }
