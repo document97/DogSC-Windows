@@ -20,17 +20,52 @@
   const reducedMotion = window.matchMedia &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // 8 Apple Keynote spectrum silk ribbons (saturated, luminous on pure white)
-  const PALETTE = [
-    { a: '#FF3B30', b: '#FF6B57', glow: 'rgba(255, 59, 48, 0.22)',  width: 7.4 },
-    { a: '#FF9500', b: '#FFCC00', glow: 'rgba(255, 149, 0, 0.22)',  width: 7.0 },
-    { a: '#FFCC00', b: '#34C759', glow: 'rgba(255, 204, 0, 0.22)',  width: 6.8 },
-    { a: '#34C759', b: '#00C7BE', glow: 'rgba(52, 199, 89, 0.22)',  width: 7.2 },
-    { a: '#32ADE6', b: '#007AFF', glow: 'rgba(50, 173, 230, 0.22)', width: 7.5 },
-    { a: '#007AFF', b: '#5856D6', glow: 'rgba(0, 122, 255, 0.22)',  width: 7.4 },
-    { a: '#5856D6', b: '#AF52DE', glow: 'rgba(88, 86, 214, 0.22)',  width: 7.0 },
-    { a: '#AF52DE', b: '#FF2D55', glow: 'rgba(175, 82, 222, 0.22)', width: 7.2 }
-  ];
+  // RGB helpers for smooth arc-length color gradients & cross-formation blending
+  function hexRgb(hex) {
+    const v = parseInt(hex.slice(1), 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+
+  function lerpRgb(c0, c1, t) {
+    return [
+      c0[0] + (c1[0] - c0[0]) * t,
+      c0[1] + (c1[1] - c0[1]) * t,
+      c0[2] + (c1[2] - c0[2]) * t
+    ];
+  }
+
+  function sampleStops(stops, u) {
+    const n = stops.length - 1;
+    const pos = clamp(u, 0, 1) * n;
+    const idx = Math.min(n - 1, Math.floor(pos));
+    return lerpRgb(stops[idx], stops[idx + 1], pos - idx);
+  }
+
+  function rgbStr(c, a) {
+    return `rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a.toFixed(3)})`;
+  }
+
+  function smoothstep(e0, e1, x) {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  const C = {
+    red:    hexRgb('#FF3B30'),
+    coral:  hexRgb('#FF6B57'),
+    orange: hexRgb('#FF9500'),
+    gold:   hexRgb('#FFCC00'),
+    green:  hexRgb('#34C759'),
+    mint:   hexRgb('#00C7BE'),
+    sky:    hexRgb('#32ADE6'),
+    blue:   hexRgb('#007AFF'),
+    indigo: hexRgb('#5856D6'),
+    violet: hexRgb('#AF52DE'),
+    pink:   hexRgb('#FF2D55')
+  };
+
+  // Base widths per ribbon
+  const RIBBON_WIDTHS = [7.4, 7.0, 6.8, 7.2, 7.5, 7.4, 7.0, 7.2];
 
   // ---------- Geometry & Uniform Arc-Length Resampling Helpers ----------
 
@@ -127,6 +162,25 @@
     return resamplePolyline(raw, count);
   }
 
+  function sliceLoopPath(fullPath, t0, t1, count) {
+    const n = fullPath.length - 1;
+    const raw = [];
+    const steps = Math.max(count, 48);
+    for (let i = 0; i <= steps; i++) {
+      let u = lerp(t0, t1, i / steps);
+      u = ((u % 1) + 1) % 1;
+      const idx = u * n;
+      const i0 = Math.floor(idx);
+      const i1 = Math.min(n, i0 + 1);
+      const f = idx - i0;
+      raw.push({
+        x: lerp(fullPath[i0].x, fullPath[i1].x, f),
+        y: lerp(fullPath[i0].y, fullPath[i1].y, f)
+      });
+    }
+    return resamplePolyline(raw, count);
+  }
+
   function sampleArc(cx, cy, rx, ry, a0, a1, count) {
     const raw = [];
     const steps = 48;
@@ -190,23 +244,35 @@
     const armX = 38;
     const armY = 30;
     const cr = 16;
+    const ov = 0.16;
     const ribbons = [
       // 4 crisp screen-region viewfinder corner brackets
       sampleCornerBracket(CX - hw, CY - hh + armY, CX - hw, CY - hh, CX - hw + armX, CY - hh, cr, SAMPLES),
       sampleCornerBracket(CX + hw - armX, CY - hh, CX + hw, CY - hh, CX + hw, CY - hh + armY, cr, SAMPLES),
       sampleCornerBracket(CX + hw, CY + hh - armY, CX + hw, CY + hh, CX + hw - armX, CY + hh, cr, SAMPLES),
       sampleCornerBracket(CX - hw + armX, CY + hh, CX - hw, CY + hh, CX - hw, CY + hh - armY, cr, SAMPLES),
-      // DogSC outer capture ring (two seamless 180-deg halves)
-      sampleArc(CX, CY, 46, 46, -Math.PI, 0, SAMPLES),
-      sampleArc(CX, CY, 46, 46, 0, Math.PI, SAMPLES),
-      // DogSC inner record core ring (perfectly round concentric circle)
-      sampleArc(CX, CY, 22, 22, -Math.PI, 0, SAMPLES),
-      sampleArc(CX, CY, 22, 22, 0, Math.PI, SAMPLES)
+      // DogSC outer capture ring (two overlapping halves with matched seam colors)
+      sampleArc(CX, CY, 46, 46, -Math.PI - ov, ov, SAMPLES),
+      sampleArc(CX, CY, 46, 46, -ov, Math.PI + ov, SAMPLES),
+      // DogSC inner record core ring (two overlapping halves with matched seam colors)
+      sampleArc(CX, CY, 22, 22, -Math.PI - ov, ov, SAMPLES),
+      sampleArc(CX, CY, 22, 22, -ov, Math.PI + ov, SAMPLES)
     ];
-    return { id: 'record', ribbons, widthScale: 1.02 };
+    const colors = [
+      [C.red, C.coral, C.orange],
+      [C.orange, C.gold, C.green],
+      [C.green, C.mint, C.sky],
+      [C.mint, C.sky, C.blue],
+      [C.mint, C.sky, C.blue],
+      [C.blue, C.indigo, C.mint],
+      [C.red, C.pink, C.violet],
+      [C.violet, C.coral, C.red]
+    ];
+    const joined = [false, false, false, false, true, true, true, true];
+    return { id: 'record', ribbons, colors, joined, widthScale: 1.02 };
   }
 
-  // 3. Auto-Zoom Viewport Frame + Crisp Pointer Arrow + Click Ripple
+  // 2. Auto-Zoom Viewport Frame + Crisp Pointer Arrow + Click Ripple
   function buildCursorZoomFormation() {
     const fw = 244;
     const fh = 148;
@@ -214,7 +280,6 @@
     const fy = CY - fh * 0.5;
     const perim = sampleRoundedRectPerimeter(fx, fy, fw, fh, 26);
 
-    // Classic crisp pointer arrow silhouette (two seamless halves, no awkward sticking tail)
     const tx = CX + 2;
     const ty = CY - 18;
     const arrowPoly = resamplePolyline([
@@ -228,21 +293,32 @@
       { x: tx, y: ty }
     ], 160);
 
+    const ov = 0.024;
     const ribbons = [
-      slicePath(perim, 0.00, 0.255, SAMPLES),
-      slicePath(perim, 0.25, 0.505, SAMPLES),
-      slicePath(perim, 0.50, 0.755, SAMPLES),
-      slicePath(perim, 0.75, 1.00, SAMPLES),
-      // Concentric click-zoom ripples around pointer tip
+      sliceLoopPath(perim, 0.00 - ov, 0.25 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.25 - ov, 0.50 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.50 - ov, 0.75 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.75 - ov, 1.00 + ov, SAMPLES),
       sampleArc(tx, ty, 19, 19, -Math.PI * 1.15, Math.PI * 0.05, SAMPLES),
       sampleArc(tx, ty, 34, 34, -Math.PI * 1.08, -Math.PI * 0.08, SAMPLES),
-      slicePath(arrowPoly, 0.00, 0.51, SAMPLES),
-      slicePath(arrowPoly, 0.50, 1.00, SAMPLES)
+      sliceLoopPath(arrowPoly, 0.00 - ov, 0.50 + ov, SAMPLES),
+      sliceLoopPath(arrowPoly, 0.50 - ov, 1.00 + ov, SAMPLES)
     ];
-    return { id: 'cursor', ribbons, widthScale: 0.94 };
+    const colors = [
+      [C.red, C.coral, C.orange],
+      [C.orange, C.gold, C.green],
+      [C.green, C.mint, C.sky],
+      [C.sky, C.indigo, C.red],
+      [C.sky, C.blue, C.indigo],
+      [C.mint, C.sky, C.blue],
+      [C.indigo, C.violet, C.pink],
+      [C.pink, C.violet, C.indigo]
+    ];
+    const joined = [true, true, true, true, false, false, true, true];
+    return { id: 'cursor', ribbons, colors, joined, widthScale: 0.94 };
   }
 
-  // 4. Camera Lens & Dancing Live Soundwave
+  // 3. Camera Lens & Dancing Live Soundwave
   function buildCameraWaveFormation() {
     const cx = CX;
     const cy = CY;
@@ -260,21 +336,29 @@
       return resamplePolyline(raw, SAMPLES);
     };
 
+    const ov = 0.03;
     const ribbons = [
-      // Left soundwave ribbons (upper & lower)
       makeWave(116, 256, 34, 3.0, 0.0),
       makeWave(136, 258, 20, 2.2, Math.PI * 0.65),
-      // Camera rounded body split into 2 seamless halves
-      slicePath(bodyPerim, 0.00, 0.51, SAMPLES),
-      slicePath(bodyPerim, 0.50, 1.00, SAMPLES),
-      // Outer & inner camera aperture lens rings (closed symmetric circles)
-      sampleArc(cx, cy, 28, 28, -Math.PI, Math.PI, SAMPLES),
-      sampleArc(cx, cy, 13, 13, -Math.PI, Math.PI, SAMPLES),
-      // Right soundwave ribbons
+      sliceLoopPath(bodyPerim, 0.00 - ov, 0.50 + ov, SAMPLES),
+      sliceLoopPath(bodyPerim, 0.50 - ov, 1.00 + ov, SAMPLES),
+      sampleArc(cx, cy, 28, 28, -Math.PI, Math.PI + 0.12, SAMPLES),
+      sampleArc(cx, cy, 13, 13, -Math.PI, Math.PI + 0.12, SAMPLES),
       makeWave(422, 544, 20, 2.2, Math.PI * 0.35),
       makeWave(424, 564, 34, 3.0, Math.PI)
     ];
-    return { id: 'camera', ribbons, widthScale: 0.95 };
+    const colors = [
+      [C.red, C.coral, C.orange],
+      [C.orange, C.gold, C.coral],
+      [C.gold, C.green, C.mint],
+      [C.mint, C.sky, C.gold],
+      [C.sky, C.blue, C.sky],
+      [C.blue, C.indigo, C.blue],
+      [C.indigo, C.violet, C.pink],
+      [C.violet, C.pink, C.coral]
+    ];
+    const joined = [false, false, true, true, true, true, false, false];
+    return { id: 'camera', ribbons, colors, joined, widthScale: 0.95 };
   }
 
   // 4. Multi-Track Studio Timeline & Gliding Playhead
@@ -285,7 +369,6 @@
     const y = CY - h * 0.5;
     const perim = sampleRoundedRectPerimeter(x, y, w, h, 24);
 
-    // Staggered multi-track studio clips + gliding playhead needle
     const trackPrimary = resamplePolyline([
       { x: x + 26, y: y + 46 },
       { x: x + w - 26, y: y + 46 }
@@ -307,17 +390,29 @@
       { x: CX, y: y + h - 22 }
     ], SAMPLES);
 
+    const ov = 0.025;
     const ribbons = [
-      slicePath(perim, 0.00, 0.34, SAMPLES),
-      slicePath(perim, 0.33, 0.67, SAMPLES),
-      slicePath(perim, 0.66, 1.00, SAMPLES),
+      sliceLoopPath(perim, 0.00 - ov, 0.333 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.333 - ov, 0.667 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.667 - ov, 1.00 + ov, SAMPLES),
       trackPrimary,
       trackZoomA,
       trackZoomB,
       trackAudio,
       playhead
     ];
-    return { id: 'timeline', ribbons, widthScale: 0.96 };
+    const colors = [
+      [C.red, C.orange, C.gold],
+      [C.gold, C.green, C.mint],
+      [C.mint, C.blue, C.red],
+      [C.green, C.mint, C.sky],
+      [C.sky, C.blue, C.indigo],
+      [C.blue, C.indigo, C.violet],
+      [C.indigo, C.violet, C.pink],
+      [C.red, C.pink, C.coral]
+    ];
+    const joined = [true, true, true, false, false, false, false, false];
+    return { id: 'timeline', ribbons, colors, joined, widthScale: 0.96 };
   }
 
   // 5. AI Rough-Cut Sparkle & Finished Video Play Emblem
@@ -328,7 +423,6 @@
     const frameH = 144;
     const perim = sampleRoundedRectPerimeter(frameX, frameY, frameW, frameH, 26);
 
-    // Rounded play triangle centered inside the video card
     const pcx = frameX + frameW * 0.5 + 4;
     const pcy = CY;
     const playTri = sampleCubicChain([pcx - 18, pcy - 24], [
@@ -338,21 +432,17 @@
       [pcx - 18, pcy + 10, pcx - 18, pcy - 10, pcx - 18, pcy - 24]
     ], SAMPLES);
 
-    // Crisp 4-point AI sparkle star floating top-right
     const sx = CX + 114;
     const sy = CY - 34;
     const R = 36;
     const r = 9;
-    const starTopRight = sampleCubicChain([sx, sy - R], [
+    const starFull = sampleCubicChain([sx, sy - R], [
       [sx + 2, sy - r, sx + r, sy - 2, sx + R, sy],
-      [sx + r, sy + 2, sx + 2, sy + r, sx, sy + R]
-    ], SAMPLES);
-    const starBottomLeft = sampleCubicChain([sx, sy + R], [
+      [sx + r, sy + 2, sx + 2, sy + r, sx, sy + R],
       [sx - 2, sy + r, sx - r, sy + 2, sx - R, sy],
       [sx - r, sy - 2, sx - 2, sy - r, sx, sy - R]
-    ], SAMPLES);
+    ], 160);
 
-    // Secondary mini companion sparkle bottom-right
     const mx = CX + 132;
     const my = CY + 32;
     const mR = 16;
@@ -364,18 +454,29 @@
       [mx - mr, my - 1, mx - 1, my - mr, mx, my - mR]
     ], SAMPLES);
 
+    const ov = 0.025;
     const ribbons = [
-      slicePath(perim, 0.00, 0.34, SAMPLES),
-      slicePath(perim, 0.33, 0.67, SAMPLES),
-      slicePath(perim, 0.66, 1.00, SAMPLES),
+      sliceLoopPath(perim, 0.00 - ov, 0.333 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.333 - ov, 0.667 + ov, SAMPLES),
+      sliceLoopPath(perim, 0.667 - ov, 1.00 + ov, SAMPLES),
       playTri,
-      starTopRight,
-      starBottomLeft,
+      sliceLoopPath(starFull, 0.00 - ov, 0.50 + ov, SAMPLES),
+      sliceLoopPath(starFull, 0.50 - ov, 1.00 + ov, SAMPLES),
       miniStar,
-      // Clean circular halo ring framing the play triangle
-      sampleArc(pcx - 2, CY, 40, 40, -Math.PI, Math.PI, SAMPLES)
+      sampleArc(pcx - 2, CY, 40, 40, -Math.PI, Math.PI + 0.12, SAMPLES)
     ];
-    return { id: 'ai', ribbons, widthScale: 0.95 };
+    const colors = [
+      [C.red, C.orange, C.gold],
+      [C.gold, C.green, C.mint],
+      [C.mint, C.sky, C.red],
+      [C.mint, C.sky, C.mint],
+      [C.sky, C.blue, C.indigo],
+      [C.indigo, C.violet, C.sky],
+      [C.indigo, C.violet, C.indigo],
+      [C.violet, C.pink, C.violet]
+    ];
+    const joined = [true, true, true, true, true, true, true, true];
+    return { id: 'ai', ribbons, colors, joined, widthScale: 0.95 };
   }
 
   const FORMATIONS = [
@@ -471,38 +572,43 @@
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas, { passive: true });
 
-  // ---------- Silky Variable-Width Ribbon Renderer ----------
+  // ---------- Silky Arc-Length Gradient & Feathered-Junction Ribbon Renderer ----------
 
-  function drawSilkRibbon(pts, palette, baseWidth, time, ribbonIdx, drawCount) {
+  function drawSilkRibbon(pts, colorStops, isJoined, baseWidth, time, ribbonIdx, drawCount) {
     const n = Math.min(pts.length, drawCount);
     if (n < 2) return;
 
-    const first = pts[0];
-    const last = pts[n - 1];
-    const grad = ctx.createLinearGradient(first.x, first.y, last.x, last.y);
-    grad.addColorStop(0, palette.a);
-    grad.addColorStop(1, palette.b);
+    const sheenPos = (time * 0.52 + ribbonIdx * 0.13) % 1;
+    // Joined ribbon seams feather alpha smoothly over 11% so overlapping junctions melt seamlessly
+    const fadeLen = isJoined ? 0.115 : 0.045;
+    const STRIDE = 2;
 
-    // 1. Soft luminous outer halo (fast translucent stroke pass, 60fps safe)
+    const endFade = (u) => smoothstep(0, fadeLen, u) * smoothstep(1, 1 - fadeLen, u);
+
+    // 1. Soft luminous outer halo with true arc-length gradient & feathered junctions
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < n; i++) {
-      ctx.lineTo(pts[i].x, pts[i].y);
-    }
-    ctx.strokeStyle = palette.glow;
-    ctx.lineWidth = baseWidth * 2.15;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.stroke();
+    for (let i = 0; i < n - 1; i += STRIDE) {
+      const iEnd = Math.min(n - 1, i + STRIDE);
+      const uMid = ((i + iEnd) * 0.5) / (n - 1);
+      const alpha = 0.20 * endFade(uMid);
+      if (alpha <= 0.004) continue;
+      const col = sampleStops(colorStops, uMid);
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x, pts[i].y);
+      for (let k = i + 1; k <= iEnd; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.strokeStyle = rgbStr(col, alpha);
+      ctx.lineWidth = baseWidth * 2.15 * (pts[i].s || 1);
+      ctx.stroke();
+    }
     ctx.restore();
 
-    // 2. Variable-width calligraphic silk ribbon body (tapered ends + traveling sheen)
+    // 2. Variable-width calligraphic silk ribbon body — arc-length gradient quads with feathered ends
     const leftX = new Float32Array(n);
     const leftY = new Float32Array(n);
     const rightX = new Float32Array(n);
     const rightY = new Float32Array(n);
-    const sheenPos = (time * 0.52 + ribbonIdx * 0.13) % 1;
 
     for (let i = 0; i < n; i++) {
       const pPrev = pts[i > 0 ? i - 1 : i];
@@ -516,10 +622,13 @@
       const ny = tx;
 
       const u = i / (n - 1);
-      // Taper ends gracefully, keep mid-belly plush
-      const taper = 0.38 + 0.62 * Math.pow(Math.sin(Math.PI * u), 0.42);
+      // Joined seams keep full consistent stroke width across junctions (melting via alpha);
+      // open ends gently taper like calligraphy strokes.
+      const taper = isJoined
+        ? (0.86 + 0.14 * Math.sin(Math.PI * u))
+        : (0.42 + 0.58 * Math.pow(Math.sin(Math.PI * u), 0.38));
       const distSheen = Math.abs(u - sheenPos);
-      const sheenBoost = 1 + 0.22 * Math.exp(-(distSheen * distSheen) / 0.018);
+      const sheenBoost = 1 + 0.18 * Math.exp(-(distSheen * distSheen) / 0.02);
       const perspectiveScale = pts[i].s || 1;
       const halfW = baseWidth * 0.5 * taper * sheenBoost * perspectiveScale;
 
@@ -529,37 +638,60 @@
       rightY[i] = pts[i].y - ny * halfW;
     }
 
-    ctx.beginPath();
-    ctx.moveTo(leftX[0], leftY[0]);
-    for (let i = 1; i < n; i++) {
-      ctx.lineTo(leftX[i], leftY[i]);
-    }
-    for (let i = n - 1; i >= 0; i--) {
-      ctx.lineTo(rightX[i], rightY[i]);
-    }
-    ctx.closePath();
-    ctx.fillStyle = grad;
-    ctx.fill();
+    for (let i = 0; i < n - 1; i += STRIDE) {
+      const iEnd = Math.min(n - 1, i + STRIDE);
+      const u0 = i / (n - 1);
+      const u1 = iEnd / (n - 1);
+      const a0 = endFade(u0);
+      const a1 = endFade(u1);
+      if (a0 <= 0.005 && a1 <= 0.005) continue;
 
-    // Round end-caps for silky calligraphy terminals
-    const capR0 = baseWidth * 0.22 * (pts[0].s || 1);
-    const capR1 = baseWidth * 0.22 * (pts[n - 1].s || 1);
-    ctx.beginPath();
-    ctx.arc(pts[0].x, pts[0].y, capR0, 0, Math.PI * 2);
-    ctx.arc(pts[n - 1].x, pts[n - 1].y, capR1, 0, Math.PI * 2);
-    ctx.fill();
+      const c0 = sampleStops(colorStops, u0);
+      const c1 = sampleStops(colorStops, u1);
+      const grad = ctx.createLinearGradient(pts[i].x, pts[i].y, pts[iEnd].x, pts[iEnd].y);
+      grad.addColorStop(0, rgbStr(c0, a0));
+      grad.addColorStop(1, rgbStr(c1, a1));
 
-    // 3. Crisp inner specular silk spine highlight
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < n; i++) {
-      ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.beginPath();
+      ctx.moveTo(leftX[i], leftY[i]);
+      for (let k = i + 1; k <= iEnd; k++) ctx.lineTo(leftX[k], leftY[k]);
+      for (let k = iEnd; k >= i; k--) ctx.lineTo(rightX[k], rightY[k]);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
     }
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
-    ctx.lineWidth = Math.max(1.1, baseWidth * 0.20);
+
+    // Soft round end-caps only for non-joined open strokes
+    if (!isJoined) {
+      const capR0 = baseWidth * 0.21 * (pts[0].s || 1);
+      const capR1 = baseWidth * 0.21 * (pts[n - 1].s || 1);
+      ctx.fillStyle = rgbStr(colorStops[0], 0.55);
+      ctx.beginPath();
+      ctx.arc(pts[0].x, pts[0].y, capR0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rgbStr(colorStops[colorStops.length - 1], 0.55);
+      ctx.beginPath();
+      ctx.arc(pts[n - 1].x, pts[n - 1].y, capR1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Crisp inner specular silk spine highlight (also fades softly at junctions)
+    ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.stroke();
+    for (let i = 0; i < n - 1; i += STRIDE) {
+      const iEnd = Math.min(n - 1, i + STRIDE);
+      const uMid = ((i + iEnd) * 0.5) / (n - 1);
+      const alpha = 0.34 * endFade(uMid);
+      if (alpha <= 0.01) continue;
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x, pts[i].y);
+      for (let k = i + 1; k <= iEnd; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.strokeStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.1, baseWidth * 0.19);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // ---------- Frame Evaluation & 3D Swirling Morph ----------
@@ -695,6 +827,10 @@
 
     const introProgress = state === 'intro' ? easeOutCubic(clamp(stateTime / INTRO_DURATION, 0, 1)) : 1;
 
+    const formA = FORMATIONS[fromIndex];
+    const formB = FORMATIONS[toIndex];
+    const colorBlend = state === 'morph' ? easeInOutQuint(clamp(stateTime / MORPH_DURATION, 0, 1)) : 1;
+
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i];
       const r = layer.ribbonIdx;
@@ -709,8 +845,17 @@
         drawCount = Math.max(2, Math.round(local * SAMPLES));
       }
 
-      const pal = PALETTE[r];
-      drawSilkRibbon(layer.pts, pal, pal.width * layer.widthScale, time, r, drawCount);
+      const stopsA = formA.colors[r];
+      const stopsB = formB.colors[r];
+      const colorStops = state === 'morph'
+        ? [
+            lerpRgb(stopsA[0], stopsB[0], colorBlend),
+            lerpRgb(stopsA[1], stopsB[1], colorBlend),
+            lerpRgb(stopsA[2], stopsB[2], colorBlend)
+          ]
+        : stopsB;
+      const isJoined = state === 'morph' ? false : Boolean(formB.joined[r]);
+      drawSilkRibbon(layer.pts, colorStops, isJoined, RIBBON_WIDTHS[r] * layer.widthScale, time, r, drawCount);
     }
   }
 
