@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DogSC for Windows</title>
-  <meta name="description" content="DogSC for Windows — 免费开源的 Windows 屏幕录制与视频编辑器，同步上游 DogSC v0.4.3。">
-  <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, Screen Studio Windows 替代">
+  <title>DogSC for Windows — 录屏、自动跟焦与剪辑，自然一气呵成</title>
+  <meta name="description" content="DogSC for Windows — 免费开源的 Windows 屏幕录制与视频编辑器，录屏、自动跟焦与剪辑自然一气呵成，同步上游 DogSC v0.4.3。">
+  <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, 自动跟焦录屏, Screen Studio Windows 替代">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
   <link rel="canonical" href="https://document97.github.io/DogSC-Windows/">
   <link rel="alternate" hreflang="zh-CN" href="https://document97.github.io/DogSC-Windows/">
@@ -18,11 +18,11 @@
   <meta property="og:locale" content="zh_CN">
   <meta property="og:locale:alternate" content="en_US">
   <meta property="og:title" content="DogSC for Windows">
-  <meta property="og:description" content="免费开源的 Windows 屏幕录制与视频编辑器，同步上游 DogSC v0.4.3。">
+  <meta property="og:description" content="录屏、自动跟焦与剪辑，自然一气呵成。免费开源的 Windows 屏幕录制与视频编辑器。">
   <meta property="og:url" content="https://document97.github.io/DogSC-Windows/">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DogSC for Windows">
-  <meta name="twitter:description" content="Free, open-source native screen recorder and video editor for Windows.">
+  <meta name="twitter:description" content="Screen recording, auto-zoom, and editing. Effortlessly one.">
 
   <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
@@ -40,136 +40,115 @@
     "isAccessibleForFree": true,
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "codeRepository": "https://github.com/document97/DogSC-Windows",
-    "description": "DogSC for Windows — 原生 Windows 开源屏幕录制与视频编辑器（同步上游 laogou717/dogsc v0.4.3）。"
+    "description": "DogSC for Windows — 免费开源的 Windows 屏幕录制与视频编辑器（同步上游 laogou717/dogsc v0.4.3）。"
   }
   </script>
 </head>
 <body>
-  <div class="canvas">
-    <div class="ribbons-stage" aria-hidden="true">
-      <svg class="ribbons-svg" viewBox="0 0 1600 900" fill="none">
-        <defs>
-          <linearGradient id="rib1" x1="0%" y1="30%" x2="100%" y2="70%">
-            <stop offset="0%" stop-color="#ff3b30" stop-opacity="0.72"/>
-            <stop offset="38%" stop-color="#ff9500" stop-opacity="0.72"/>
-            <stop offset="72%" stop-color="#ff2d55" stop-opacity="0.65"/>
-            <stop offset="100%" stop-color="#af52de" stop-opacity="0.68"/>
-          </linearGradient>
-          <linearGradient id="rib2" x1="0%" y1="70%" x2="100%" y2="20%">
-            <stop offset="0%" stop-color="#007aff" stop-opacity="0.68"/>
-            <stop offset="45%" stop-color="#32ade6" stop-opacity="0.70"/>
-            <stop offset="78%" stop-color="#34c759" stop-opacity="0.64"/>
-            <stop offset="100%" stop-color="#ffcc00" stop-opacity="0.65"/>
-          </linearGradient>
-          <linearGradient id="rib3" x1="10%" y1="10%" x2="90%" y2="90%">
-            <stop offset="0%" stop-color="#5856d6" stop-opacity="0.58"/>
-            <stop offset="50%" stop-color="#af52de" stop-opacity="0.60"/>
-            <stop offset="100%" stop-color="#00c7be" stop-opacity="0.60"/>
-          </linearGradient>
-          <linearGradient id="rib4" x1="100%" y1="20%" x2="0%" y2="80%">
-            <stop offset="0%" stop-color="#ff6b6b" stop-opacity="0.45"/>
-            <stop offset="50%" stop-color="#ffd166" stop-opacity="0.52"/>
-            <stop offset="100%" stop-color="#48bfe3" stop-opacity="0.48"/>
-          </linearGradient>
-        </defs>
-        <path class="ribbon ribbon-1" stroke="url(#rib1)" stroke-width="58"
-              d="M -120 260 C 160 80, 390 480, 740 310 C 1030 170, 1240 420, 1720 190"/>
-        <path class="ribbon ribbon-2" stroke="url(#rib2)" stroke-width="52"
-              d="M -100 660 C 220 790, 480 420, 820 560 C 1140 690, 1340 410, 1720 590"/>
-        <path class="ribbon ribbon-3" stroke="url(#rib3)" stroke-width="34"
-              d="M -80 440 C 260 220, 520 690, 860 440 C 1180 210, 1390 560, 1700 350"/>
-        <path class="ribbon ribbon-4" stroke="url(#rib4)" stroke-width="26"
-              d="M -120 140 C 280 340, 560 90, 920 260 C 1220 400, 1420 150, 1720 280"/>
-      </svg>
-    </div>
-    <div class="center-veil" aria-hidden="true"></div>
-
-    <header class="top-nav">
+  <header class="top-nav-wrap">
+    <div class="top-nav">
       <a class="brand" href="./">
-        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-mark" aria-hidden="true"></span>
         <span>DogSC</span>
       </a>
       <nav class="nav-links" aria-label="主导航">
+        <a class="nav-hide-sm" href="#highlights">亮点</a>
         <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
-        <a href="https://github.com/document97/DogSC-Windows/releases">Releases</a>
-        <a href="./en/" hreflang="en">EN</a>
+        <a href="./en/" hreflang="en">English</a>
         <a class="nav-pill" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载</a>
       </nav>
-    </header>
+    </div>
+  </header>
 
-    <main class="hero-stage">
-      <div class="hello-wrap" aria-hidden="true">
-        <svg class="hello-svg" viewBox="0 0 320 96">
-          <defs>
-            <linearGradient id="helloGrad" x1="0%" y1="50%" x2="100%" y2="50%">
-              <stop offset="0%" stop-color="#ff3b30"/>
-              <stop offset="22%" stop-color="#ff9500"/>
-              <stop offset="45%" stop-color="#34c759"/>
-              <stop offset="72%" stop-color="#007aff"/>
-              <stop offset="100%" stop-color="#af52de"/>
-            </linearGradient>
-          </defs>
-          <path class="hello-stroke"
-                d="M 22 66 C 36 48, 52 14, 46 12 C 39 10, 29 52, 26 70 C 33 50, 50 40, 57 46 C 63 51, 56 69, 66 69 C 77 69, 95 57, 100 47 C 103 40, 94 37, 88 45 C 80 56, 86 71, 102 69 C 117 67, 134 26, 132 14 C 130 6, 118 28, 117 55 C 116 70, 129 73, 144 63 C 159 53, 174 24, 172 14 C 170 6, 158 28, 157 55 C 156 70, 170 73, 186 64 C 198 57, 206 44, 222 44 C 235 44, 239 58, 228 67 C 216 76, 198 67, 204 53 C 210 40, 234 44, 248 52 C 260 59, 275 55, 294 44"/>
-        </svg>
-      </div>
-
-      <div class="morph-stage" aria-hidden="true">
-        <div id="morphHalo" class="morph-halo"></div>
-        <div class="morph-tile">
-          <svg class="morph-icon active" viewBox="0 0 48 48" fill="none" data-halo="rgba(255,59,48,0.32)">
-            <rect x="6" y="10" width="36" height="24" rx="5" stroke="#ff3b30" stroke-width="2.6"/>
-            <path d="M17 40h14M24 34v6" stroke="#ff3b30" stroke-width="2.6" stroke-linecap="round"/>
-            <circle cx="24" cy="22" r="5" fill="#ff3b30"/>
-          </svg>
-          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-halo="rgba(0,122,255,0.32)">
-            <circle cx="22" cy="22" r="13" stroke="#007aff" stroke-width="2.6"/>
-            <path d="M32 32l9 9" stroke="#007aff" stroke-width="2.8" stroke-linecap="round"/>
-            <path d="M18 16l10 6.5-4.6 1-2.2 4.5L18 16z" fill="#007aff"/>
-          </svg>
-          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-halo="rgba(255,45,85,0.30)">
-            <rect x="7" y="13" width="24" height="22" rx="6" stroke="#ff2d55" stroke-width="2.6"/>
-            <path d="M31 20l10-5v18l-10-5v-8z" stroke="#ff2d55" stroke-width="2.6" stroke-linejoin="round"/>
-            <circle cx="19" cy="24" r="4.5" stroke="#ff2d55" stroke-width="2.4"/>
-          </svg>
-          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-halo="rgba(52,199,89,0.30)">
-            <rect x="6" y="11" width="36" height="8" rx="3" stroke="#34c759" stroke-width="2.4"/>
-            <rect x="14" y="23" width="22" height="7" rx="3" fill="rgba(52,199,89,0.22)" stroke="#34c759" stroke-width="2.4"/>
-            <rect x="8" y="34" width="18" height="6" rx="3" stroke="#34c759" stroke-width="2.4"/>
-            <path d="M24 7v36" stroke="#ff3b30" stroke-width="2.4" stroke-linecap="round"/>
-          </svg>
-          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-halo="rgba(175,82,222,0.32)">
-            <path d="M24 7l3.6 10.4L38 21l-10.4 3.6L24 35l-3.6-10.4L10 21l10.4-3.6L24 7z" stroke="#af52de" stroke-width="2.5" stroke-linejoin="round" fill="rgba(175,82,222,0.16)"/>
-            <path d="M37 9l1.4 3.6L42 14l-3.6 1.4L37 19l-1.4-3.6L32 14l3.6-1.4L37 9z" fill="#af52de"/>
-          </svg>
-          <svg class="morph-icon" viewBox="0 0 48 48" fill="none" data-halo="rgba(0,199,190,0.32)">
-            <rect x="9" y="10" width="30" height="21" rx="4" stroke="#00c7be" stroke-width="2.6"/>
-            <path d="M5 35h38a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2z" stroke="#00c7be" stroke-width="2.4" stroke-linejoin="round"/>
-            <path d="M20 20.5l3 3 6-6" stroke="#00c7be" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
+  <main class="page-main">
+    <section class="hero">
+      <div class="ribbon-stage-shell">
+        <canvas id="ribbonStage" class="ribbon-canvas" width="680" height="260" role="img" aria-label="DogSC 流动彩色丝带与创作工作流演化动画"></canvas>
+        <div class="stage-dots" role="group" aria-label="切换动画形态">
+          <button type="button" class="stage-dot active" aria-label="屏幕录制取景" aria-pressed="true"></button>
+          <button type="button" class="stage-dot" aria-label="自动跟焦与光标" aria-pressed="false"></button>
+          <button type="button" class="stage-dot" aria-label="自然出镜与人声声波" aria-pressed="false"></button>
+          <button type="button" class="stage-dot" aria-label="多轨时间线剪辑" aria-pressed="false"></button>
+          <button type="button" class="stage-dot" aria-label="AI 精剪与一键成片" aria-pressed="false"></button>
         </div>
       </div>
 
-      <h1>DogSC for Windows</h1>
-      <p class="meta-line">v0.4.3 · Windows 10 / 11 · MIT 开源</p>
+      <h1 class="hero-title">DogSC for Windows</h1>
+      <p class="hero-tagline">录屏、自动跟焦与剪辑，自然一气呵成。</p>
+      <p class="hero-desc">免费开源的 Windows 屏幕录制与视频创作工具，无需繁琐设置，让每一次产品演示、教程讲解与日常录屏都像精心剪辑的成品。</p>
 
       <div class="cta-row">
-        <a class="btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载 v0.4.3</a>
-        <a class="btn ghost" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">便携版</a>
-        <a class="btn ghost" href="https://github.com/document97/DogSC-Windows">GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">免费下载 Windows 版</a>
+        <a class="btn btn-secondary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">免安装便携版</a>
+        <a class="btn btn-secondary" href="https://github.com/document97/DogSC-Windows">GitHub</a>
       </div>
-    </main>
+    </section>
 
-    <footer class="bottom-bar">
-      <span>DogSC for Windows · MIT License · <a href="https://github.com/laogou717/dogsc">laogou717/dogsc</a></span>
-      <span>
-        <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
-        <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">Releases</a> ·
-        <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/SHA256SUMS.txt">SHA256</a> ·
-        <a href="./en/" hreflang="en">English</a>
-      </span>
-    </footer>
-  </div>
+    <section id="highlights" class="bento-section" aria-label="核心亮点">
+      <div class="bento-grid">
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#0071e3" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"/>
+              <path d="M20 20l-3.8-3.8"/>
+              <path d="M9.5 8.5l5 3.2-2.4.6-1.1 2.2-1.5-6z" fill="#0071e3" stroke="none"/>
+            </svg>
+          </div>
+          <h2>自动跟焦，重点自现</h2>
+          <p>画面随鼠标点击与移动自然推近、平滑回落，无需繁琐关键帧，演示重点一目了然。</p>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#ff3b30" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="6.5" width="12" height="11" rx="3"/>
+              <path d="M15.5 10.2l5-2.7v9l-5-2.7"/>
+              <circle cx="9.5" cy="12" r="2.2"/>
+            </svg>
+          </div>
+          <h2>自然出镜，人声清澈</h2>
+          <p>保留真实肤质的自然人像美颜，开口说话自动压低背景音，并支持按应用单独拾音。</p>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#34c759" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="5" width="18" height="4" rx="1.6"/>
+              <rect x="7" y="11" width="11" height="3.5" rx="1.5"/>
+              <rect x="4" y="16.5" width="9" height="3.5" rx="1.5"/>
+              <path d="M12 3v18" stroke="#ff9500"/>
+            </svg>
+          </div>
+          <h2>多轨时间线，随手出片</h2>
+          <p>区间标记、镜头光效、动态壁纸、打字点击音效与透明动效一应俱全，统一简洁的右键菜单让剪辑顺手直觉。</p>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#af52de" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3.5l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2 2-5.5z"/>
+              <path d="M18.5 4.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" fill="#af52de" stroke="none"/>
+            </svg>
+          </div>
+          <h2>口播精剪与 AI 协同</h2>
+          <p>自动识别停顿气口与重复口误，勾选即可一键剪除；支持字幕导入转写与本地 AI 助手协同编辑。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span>MIT 开源免费 · 同步上游 <a href="https://github.com/laogou717/dogsc">laogou717/dogsc</a> v0.4.3 · Windows 10 / 11</span>
+    <span class="footer-links">
+      <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">更新日志</a>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/SHA256SUMS.txt">SHA256 校验</a>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <a href="./en/" hreflang="en">English</a>
+    </span>
+  </footer>
 
   <script src="./app.js" defer></script>
 </body>
