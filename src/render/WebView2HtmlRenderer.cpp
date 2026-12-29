@@ -346,6 +346,8 @@ struct WebView2HtmlRenderer::Impl {
     quint64 cacheHits = 0;
     quint64 cacheMisses = 0;
     quint64 cacheEvictions = 0;
+    QString diskCacheRoot;
+    QString diskProjectTag;
 
     std::mutex lifecycleMutex;
     std::mutex queueMutex;
@@ -836,16 +838,32 @@ QString WebView2HtmlRenderer::injectMotionRuntime(const QString &html) {
 }
 
 QString WebView2HtmlRenderer::makeCacheKey(const QString &html, int width, int height,
-                                           double localTime, double fpsBucket) {
+                                           double localTime, double fpsBucket,
+                                           double playbackRate) {
     const double fps = std::clamp(fpsBucket, 1.0, 240.0);
     const qint64 bucket = qRound64(std::max(0.0, localTime) * fps);
+    const double safeRate =
+        (std::isfinite(playbackRate) && playbackRate > 0.0) ? playbackRate : 1.0;
     const QByteArray digest =
         QCryptographicHash::hash(html.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return QStringLiteral("%1|%2x%3|%4")
+    return QStringLiteral("%1|%2x%3|%4|%5")
         .arg(QString::fromLatin1(digest.left(24)))
         .arg(width)
         .arg(height)
-        .arg(bucket);
+        .arg(bucket)
+        .arg(QString::number(safeRate, 'f', 3));
+}
+
+void WebView2HtmlRenderer::setDiskCacheDirectory(const QString &cacheRootDir,
+                                                 const QString &projectTag) {
+    std::lock_guard lock(m_impl->cacheMutex);
+    m_impl->diskCacheRoot = cacheRootDir.trimmed();
+    m_impl->diskProjectTag = projectTag.trimmed();
+}
+
+QString WebView2HtmlRenderer::diskCacheDirectory() const {
+    std::lock_guard lock(m_impl->cacheMutex);
+    return m_impl->diskCacheRoot;
 }
 
 QImage WebView2HtmlRenderer::getCachedFrame(const QString &key) {
@@ -913,12 +931,34 @@ WebView2HtmlRenderer::CacheStats WebView2HtmlRenderer::cacheStats() const {
 }
 
 QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, double localTime,
-                                    double progress, double duration, int timeoutMs) {
+                                    double progress, double duration, int timeoutMs,
+                                    double playbackRate) {
     if (html.trimmed().isEmpty())
         return {};
-    const QString cacheKey = makeCacheKey(html, width, height, localTime);
+    const QString cacheKey = makeCacheKey(html, width, height, localTime, 60.0, playbackRate);
     if (QImage cached = getCachedFrame(cacheKey); !cached.isNull())
         return cached;
+    QString diskPath;
+    QString projectTag;
+    {
+        std::lock_guard lock(m_impl->cacheMutex);
+        if (!m_impl->diskCacheRoot.isEmpty()) {
+            const QByteArray fp =
+                QCryptographicHash::hash(cacheKey.toUtf8(), QCryptographicHash::Sha256).toHex();
+            diskPath = QDir(m_impl->diskCacheRoot)
+                           .filePath(QStringLiteral("motion/") + QString::fromLatin1(fp) +
+                                     QStringLiteral(".dmotion"));
+            projectTag = m_impl->diskProjectTag;
+        }
+    }
+    if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
+        QImage diskImg(diskPath, "PNG");
+        if (!diskImg.isNull()) {
+            diskImg = diskImg.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            putCachedFrame(cacheKey, diskImg);
+            return diskImg;
+        }
+    }
     if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST") || !isRuntimeAvailable())
         return {};
     if (!m_impl->ensureStarted())
@@ -945,24 +985,61 @@ QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, 
                           [&] { return req->done; })) {
         return {};
     }
-    if (!req->result.isNull())
+    if (!req->result.isNull()) {
         putCachedFrame(cacheKey, req->result);
+        if (!diskPath.isEmpty()) {
+            QDir().mkpath(QFileInfo(diskPath).absolutePath());
+            const QString tmp = diskPath + QStringLiteral(".tmp");
+            if (req->result.save(tmp, "PNG")) {
+                QFile::remove(diskPath);
+                QFile::rename(tmp, diskPath);
+                if (!projectTag.isEmpty()) {
+                    QFile meta(diskPath + QStringLiteral(".meta"));
+                    if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        meta.write(projectTag.toUtf8());
+                        meta.close();
+                    }
+                }
+            }
+        }
+    }
     return req->result;
 }
 
 QImage WebView2HtmlRenderer::tryGetCached(const QString &html, int width, int height,
-                                          double localTime) {
+                                          double localTime, double playbackRate) {
     if (html.trimmed().isEmpty())
         return {};
-    const QString cacheKey = makeCacheKey(html, width, height, localTime);
-    return getCachedFrame(cacheKey);
+    const QString cacheKey = makeCacheKey(html, width, height, localTime, 60.0, playbackRate);
+    if (QImage cached = getCachedFrame(cacheKey); !cached.isNull())
+        return cached;
+    QString diskPath;
+    {
+        std::lock_guard lock(m_impl->cacheMutex);
+        if (!m_impl->diskCacheRoot.isEmpty()) {
+            const QByteArray fp =
+                QCryptographicHash::hash(cacheKey.toUtf8(), QCryptographicHash::Sha256).toHex();
+            diskPath = QDir(m_impl->diskCacheRoot)
+                           .filePath(QStringLiteral("motion/") + QString::fromLatin1(fp) +
+                                     QStringLiteral(".dmotion"));
+        }
+    }
+    if (!diskPath.isEmpty() && QFileInfo::exists(diskPath)) {
+        QImage diskImg(diskPath, "PNG");
+        if (!diskImg.isNull()) {
+            diskImg = diskImg.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            putCachedFrame(cacheKey, diskImg);
+            return diskImg;
+        }
+    }
+    return {};
 }
 
 void WebView2HtmlRenderer::warmAsync(const QString &html, int width, int height, double localTime,
-                                     double progress, double duration) {
+                                     double progress, double duration, double playbackRate) {
     if (html.trimmed().isEmpty())
         return;
-    const QString cacheKey = makeCacheKey(html, width, height, localTime);
+    const QString cacheKey = makeCacheKey(html, width, height, localTime, 60.0, playbackRate);
     if (!getCachedFrame(cacheKey).isNull())
         return;
     if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST") || !isRuntimeAvailable())

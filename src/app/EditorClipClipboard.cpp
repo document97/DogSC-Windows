@@ -442,6 +442,217 @@ bool EditorClipClipboard::pasteAttributes(EditorStore *store,
     return true;
 }
 
+QVariantList EditorClipClipboard::availableAttributes() const {
+    const auto copied = readCopied();
+    if (!copied)
+        return {};
+    auto makeAttr = [](const QString &key, const QString &label) {
+        return QVariantMap{{QStringLiteral("key"), key},
+                           {QStringLiteral("label"), label},
+                           {QStringLiteral("checked"), true}};
+    };
+    QVariantList out;
+    std::visit(
+        [&](const auto &c) {
+            using T = std::decay_t<decltype(c)>;
+            if constexpr (std::is_same_v<T, ZoomClip>) {
+                out.push_back(makeAttr(QStringLiteral("scale"), QStringLiteral("放大倍率")));
+                out.push_back(makeAttr(QStringLiteral("focus"), QStringLiteral("焦点位置")));
+                out.push_back(makeAttr(QStringLiteral("optics"), QStringLiteral("景深与镜头质感")));
+                out.push_back(makeAttr(QStringLiteral("easing"), QStringLiteral("缓动与过渡时长")));
+            } else if constexpr (std::is_same_v<T, ScreenMotionClip>) {
+                out.push_back(makeAttr(QStringLiteral("pose"), QStringLiteral("3D 姿态与位移")));
+                out.push_back(makeAttr(QStringLiteral("optics"), QStringLiteral("景深与镜头质感")));
+                out.push_back(makeAttr(QStringLiteral("easing"), QStringLiteral("缓动与过渡时长")));
+            } else if constexpr (std::is_same_v<T, CameraMotionClip>) {
+                out.push_back(makeAttr(QStringLiteral("layout"), QStringLiteral("位置与尺寸")));
+                out.push_back(makeAttr(QStringLiteral("easing"), QStringLiteral("缓动与过渡时长")));
+            } else if constexpr (std::is_same_v<T, MosaicClip>) {
+                out.push_back(makeAttr(QStringLiteral("style"), QStringLiteral("效果样式与强度")));
+                out.push_back(makeAttr(QStringLiteral("shape"), QStringLiteral("区域与圆角")));
+                out.push_back(makeAttr(QStringLiteral("transition"), QStringLiteral("出入场动画")));
+            } else if constexpr (std::is_same_v<T, StickerClip>) {
+                out.push_back(makeAttr(QStringLiteral("position"), QStringLiteral("位置与缩放旋转")));
+                out.push_back(makeAttr(QStringLiteral("appearance"), QStringLiteral("透明度、圆角与阴影")));
+                out.push_back(makeAttr(QStringLiteral("animation"), QStringLiteral("出入场动效")));
+            }
+        },
+        copied->clip);
+    return out;
+}
+
+int EditorClipClipboard::pasteSelectedAttributes(EditorStore *store,
+                                                 const QVector<EditorSelection> &targets,
+                                                 const QStringList &attributeKeys) {
+    if (!store || targets.isEmpty() || attributeKeys.isEmpty())
+        return 0;
+    const auto copied = readCopied();
+    if (!copied)
+        return 0;
+    QSet<QString> keys(attributeKeys.cbegin(), attributeKeys.cend());
+    const auto hasKey = [&](const char *k) { return keys.contains(QString::fromLatin1(k)); };
+
+    store->commitInteraction();
+    ProjectTimeline tl = store->project().timeline;
+    int updatedCount = 0;
+    QVector<EditorSelection> appliedTargets;
+
+    for (const auto &target : targets) {
+        if (!copied->supportsAttributes(target))
+            continue;
+        std::visit(
+            [&](const auto &src) {
+                using T = std::decay_t<decltype(src)>;
+                if constexpr (std::is_same_v<T, ZoomClip>) {
+                    for (auto &dst : tl.zoomClips) {
+                        if (dst.id != target.id)
+                            continue;
+                        if (hasKey("scale")) {
+                            dst.scale = src.scale;
+                            dst.paceMode = src.paceMode;
+                        }
+                        if (hasKey("focus")) {
+                            dst.focus = src.focus;
+                            dst.origin = src.origin;
+                        }
+                        if (hasKey("optics")) {
+                            dst.focusEffect = src.focusEffect;
+                            dst.lens = src.lens;
+                            dst.lensComponents = src.lensComponents;
+                        }
+                        if (hasKey("easing")) {
+                            dst.easing = src.easing;
+                            dst.customCurve = src.customCurve;
+                            dst.enterDuration = src.preferredEnterDuration.value_or(src.enterDuration);
+                            dst.exitDuration = src.preferredExitDuration.value_or(src.exitDuration);
+                            dst.preferredEnterDuration = dst.enterDuration;
+                            dst.preferredExitDuration = dst.exitDuration;
+                            dst.enterProgressOffset = 0.0;
+                            dst.exitProgressOffset = 0.0;
+                        }
+                        ++updatedCount;
+                        appliedTargets.push_back(target);
+                        break;
+                    }
+                } else if constexpr (std::is_same_v<T, ScreenMotionClip>) {
+                    for (auto &dst : tl.screenMotionClips) {
+                        if (dst.id != target.id)
+                            continue;
+                        if (hasKey("pose")) {
+                            dst.target = src.target;
+                            dst.origin = src.origin;
+                        }
+                        if (hasKey("optics")) {
+                            dst.focusEffect = src.focusEffect;
+                            dst.lens = src.lens;
+                            dst.lensComponents = src.lensComponents;
+                        }
+                        if (hasKey("easing")) {
+                            dst.timing.easing = src.timing.easing;
+                            dst.timing.customCurve = src.timing.customCurve;
+                            dst.timing.leadInDuration =
+                                src.timing.preferredLeadInDuration.value_or(src.timing.leadInDuration);
+                            dst.timing.returnDuration =
+                                src.timing.preferredReturnDuration.value_or(src.timing.returnDuration);
+                            dst.timing.preferredLeadInDuration = dst.timing.leadInDuration;
+                            dst.timing.preferredReturnDuration = dst.timing.returnDuration;
+                        }
+                        ++updatedCount;
+                        appliedTargets.push_back(target);
+                        break;
+                    }
+                } else if constexpr (std::is_same_v<T, CameraMotionClip>) {
+                    for (auto &dst : tl.cameraMotionClips) {
+                        if (dst.id != target.id)
+                            continue;
+                        if (hasKey("layout")) {
+                            dst.target = src.target;
+                        }
+                        if (hasKey("easing")) {
+                            dst.timing.easing = src.timing.easing;
+                            dst.timing.customCurve = src.timing.customCurve;
+                            dst.timing.leadInDuration =
+                                src.timing.preferredLeadInDuration.value_or(src.timing.leadInDuration);
+                            dst.timing.returnDuration =
+                                src.timing.preferredReturnDuration.value_or(src.timing.returnDuration);
+                        }
+                        ++updatedCount;
+                        appliedTargets.push_back(target);
+                        break;
+                    }
+                } else if constexpr (std::is_same_v<T, MosaicClip>) {
+                    for (auto &dst : tl.mosaicClips) {
+                        if (dst.id != target.id)
+                            continue;
+                        if (hasKey("style")) {
+                            dst.style = src.style;
+                            dst.intensity = src.intensity;
+                            dst.spotlightDimming = src.spotlightDimming;
+                        }
+                        if (hasKey("shape")) {
+                            dst.sourceRect = src.sourceRect;
+                            dst.cornerRadius = src.cornerRadius;
+                        }
+                        if (hasKey("transition")) {
+                            dst.transitionStyle = src.transitionStyle;
+                            dst.transitionInDuration = src.transitionInDuration;
+                            dst.transitionOutDuration = src.transitionOutDuration;
+                        }
+                        ++updatedCount;
+                        appliedTargets.push_back(target);
+                        break;
+                    }
+                } else if constexpr (std::is_same_v<T, StickerClip>) {
+                    for (auto &dst : tl.stickerClips) {
+                        if (dst.id != target.id)
+                            continue;
+                        if (hasKey("position")) {
+                            dst.position = src.position;
+                            dst.width = src.width;
+                            dst.rotationDegrees = src.rotationDegrees;
+                            dst.aboveCamera = src.aboveCamera;
+                        }
+                        if (hasKey("appearance")) {
+                            dst.opacity = src.opacity;
+                            dst.cornerRadius = src.cornerRadius;
+                            dst.borderWidth = src.borderWidth;
+                            dst.borderColor = src.borderColor;
+                            dst.shadowOpacity = src.shadowOpacity;
+                            dst.shadowRadius = src.shadowRadius;
+                            dst.shadowOffsetX = src.shadowOffsetX;
+                            dst.shadowOffsetY = src.shadowOffsetY;
+                            dst.backdropBlur = src.backdropBlur;
+                            dst.backdropBlurIncludesCamera = src.backdropBlurIncludesCamera;
+                            dst.hidesScreen = src.hidesScreen;
+                            dst.hidesCamera = src.hidesCamera;
+                        }
+                        if (hasKey("animation")) {
+                            dst.animation = src.animation;
+                            dst.animationCurve = src.animationCurve;
+                            dst.exitAnimation = src.exitAnimation;
+                            dst.enterDuration = src.enterDuration;
+                            dst.exitDuration = src.exitDuration;
+                        }
+                        ++updatedCount;
+                        appliedTargets.push_back(target);
+                        break;
+                    }
+                }
+            },
+            copied->clip);
+    }
+
+    if (updatedCount == 0)
+        return 0;
+    for (const auto &applied : appliedTargets) {
+        fitReturnBesideSuccessor(tl, applied, false,
+                                 store->project().motion.defaultZoomTransitionDuration);
+    }
+    if (const auto cmd = ProjectCommand::replacing(store->project().timeline, tl))
+        store->perform(*cmd, QStringLiteral("选择性粘贴属性"));
+    return updatedCount;
+}
+
 std::optional<EditorPastedClipResult>
 EditorClipClipboard::pasteClip(EditorStore *store, const EditorSessionContext &context,
                                double proposedTime, double outputDuration, double frameDuration,

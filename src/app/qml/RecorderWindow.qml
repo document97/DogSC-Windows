@@ -16,7 +16,10 @@ Window {
                                   : progressBar
     readonly property int islandWidth: Math.ceil(island.implicitWidth)
     readonly property int islandHeight: island.implicitHeight
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
+    readonly property bool yieldTopmostToSettings: phase === "setup" && typeof settings !== "undefined" && settings && settings.settingsWindowOpen
+    flags: yieldTopmostToSettings
+           ? (Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+           : (Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint)
     color: "transparent"
     title: "DogSC"
     visible: false
@@ -50,9 +53,11 @@ Window {
         resizeAroundCentre()
         if (!selectionActive) {
             show()
-            raise()
-            Qt.callLater(function() { if (root.visible) root.raise() })
-            if (phase === "setup" && !fromCompletion) requestActivate()
+            if (!yieldTopmostToSettings) {
+                raise()
+                Qt.callLater(function() { if (root.visible && !root.yieldTopmostToSettings) root.raise() })
+                if (phase === "setup" && !fromCompletion) requestActivate()
+            }
         }
     }
     function resizeAroundCentre() {
@@ -181,4 +186,5 @@ Window {
     CameraStudioWindow {}
     RecordingCompletionWindow { island: root }
     PermissionOnboardingWindow {}
+    UpdateOfferDialog {}
 }

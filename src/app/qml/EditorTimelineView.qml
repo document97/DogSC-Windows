@@ -818,10 +818,19 @@ Item {
                         width: docCanvas.width
                         spacing: 0
 
-                        // 2a. Time Ruler (28 pt).
+                        // 2a. Time Ruler (28 pt) with Phase 13 range markers, Alt-drag creation,
+                        // double-click rename and right-click clear-all menu.
                         Item {
+                            id: rulerBand
                             width: parent.width
                             height: root.rulerH
+                            property bool altCreatingRange: false
+                            property real altRangeStartTime: 0
+                            property real altRangeCurrentTime: 0
+                            property string contextMarkerId: ""
+                            property string renameMarkerId: ""
+                            property string renameInitialText: ""
+
                             TimelineRulerItem {
                                 anchors.fill: parent
                                 duration: tl.duration
@@ -831,27 +840,212 @@ Item {
                                 textColor: theme.tertiaryText
                                 markers: tl.recordingMarkers
                             }
+
+                            // Live Alt-drag range marker creation preview bar.
+                            Rectangle {
+                                visible: rulerBand.altCreatingRange
+                                x: root.docXForTime(Math.min(rulerBand.altRangeStartTime, rulerBand.altRangeCurrentTime))
+                                y: 3
+                                width: Math.max(4, Math.abs(root.docXForTime(rulerBand.altRangeCurrentTime) - root.docXForTime(rulerBand.altRangeStartTime)))
+                                height: parent.height - 6
+                                radius: 4
+                                color: Qt.alpha(theme.amberInk, 0.28)
+                                border.width: 1
+                                border.color: theme.amberInk
+                            }
+
                             MouseArea {
                                 anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 hoverEnabled: true
                                 preventStealing: true
                                 cursorShape: Qt.PointingHandCursor
                                 onPressed: mouse => {
+                                    if (mouse.button === Qt.RightButton) {
+                                        rulerBand.contextMarkerId = ""
+                                        rulerContextMenu.openAt(rulerBand, mouse.x, mouse.y)
+                                        return
+                                    }
                                     editor.endHoverPreview()
+                                    if (mouse.modifiers & Qt.AltModifier) {
+                                        rulerBand.altCreatingRange = true
+                                        rulerBand.altRangeStartTime = root.timeForDocX(mouse.x)
+                                        rulerBand.altRangeCurrentTime = rulerBand.altRangeStartTime
+                                        return
+                                    }
                                     editor.beginScrubbing()
                                     editor.updateScrubbing(root.timeForDocX(mouse.x))
                                 }
                                 onPositionChanged: mouse => {
-                                    if (pressed) editor.updateScrubbing(root.timeForDocX(mouse.x))
+                                    if (rulerBand.altCreatingRange && pressed) {
+                                        rulerBand.altRangeCurrentTime = root.timeForDocX(mouse.x)
+                                        return
+                                    }
+                                    if (pressed && (mouse.buttons & Qt.LeftButton))
+                                        editor.updateScrubbing(root.timeForDocX(mouse.x))
                                     else if (tl.hoverPreviewEnabled && tl.duration > 0 && !editor.isPlaying)
                                         editor.updateHoverPreview(root.timeForDocX(mouse.x))
                                 }
                                 onReleased: mouse => {
-                                    editor.updateScrubbing(root.timeForDocX(mouse.x))
-                                    editor.endScrubbing()
+                                    if (rulerBand.altCreatingRange) {
+                                        rulerBand.altCreatingRange = false
+                                        var s = Math.min(rulerBand.altRangeStartTime, rulerBand.altRangeCurrentTime)
+                                        var e = Math.max(rulerBand.altRangeStartTime, rulerBand.altRangeCurrentTime)
+                                        tl.addMarkerAt(s, (e - s) > 0.08 ? (e - s) : 0.0, "")
+                                        return
+                                    }
+                                    if (mouse.button === Qt.LeftButton) {
+                                        editor.updateScrubbing(root.timeForDocX(mouse.x))
+                                        editor.endScrubbing()
+                                    }
+                                }
+                                onDoubleClicked: mouse => {
+                                    if (mouse.button === Qt.LeftButton) {
+                                        tl.addMarkerAt(root.timeForDocX(mouse.x), 0.0, "")
+                                    }
                                 }
                                 onExited: if (!pressed) editor.endHoverPreview()
                             }
+
+                            // Interactive marker pills / range bars on ruler.
+                            Repeater {
+                                model: tl.recordingMarkers
+                                delegate: Rectangle {
+                                    id: markerPill
+                                    required property var modelData
+                                    readonly property bool isRangeMarker: !!modelData.isRange
+                                    readonly property real startPx: root.docXForTime(modelData.outputTime)
+                                    readonly property real spanPx: isRangeMarker
+                                        ? Math.max(22, root.docXForTime(modelData.endTime) - startPx)
+                                        : Math.max(18, markerLabelText.implicitWidth + 10)
+                                    x: isRangeMarker ? startPx : Math.max(0, startPx - 4)
+                                    y: 4
+                                    width: spanPx
+                                    height: rulerBand.height - 8
+                                    radius: 4
+                                    color: modelData.kind === "done"
+                                           ? Qt.alpha(theme.emeraldInk, 0.24)
+                                           : Qt.alpha(theme.amberInk, isRangeMarker ? 0.26 : 0.18)
+                                    border.width: 1
+                                    border.color: modelData.kind === "done" ? theme.emeraldInk : theme.amberInk
+
+                                    Text {
+                                        id: markerLabelText
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 5
+                                        anchors.rightMargin: 5
+                                        text: markerPill.modelData.label
+                                        elide: Text.ElideRight
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                        color: theme.primaryText
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: mouse => {
+                                            if (mouse.button === Qt.RightButton) {
+                                                rulerBand.contextMarkerId = markerPill.modelData.id
+                                                rulerContextMenu.openAt(markerPill, mouse.x, mouse.y)
+                                            } else {
+                                                tl.seekRecordingMarker(markerPill.modelData.id)
+                                            }
+                                        }
+                                        onDoubleClicked: mouse => {
+                                            if (mouse.button === Qt.LeftButton) {
+                                                rulerBand.renameMarkerId = markerPill.modelData.id
+                                                rulerBand.renameInitialText = markerPill.modelData.rawLabel || markerPill.modelData.label
+                                                markerRenameInput.text = rulerBand.renameInitialText
+                                                markerRenamePopup.x = Math.max(4, Math.min(rulerBand.width - markerRenamePopup.width - 4, markerPill.x))
+                                                markerRenamePopup.open()
+                                                markerRenameInput.forceActiveFocus()
+                                                markerRenameInput.selectAll()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Selective timeline pre-render cache indicator strip directly under the ruler.
+                            Repeater {
+                                model: tl.preRenderRanges
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property real startX: root.timeToX(modelData.startTime)
+                                    readonly property real endX: root.timeToX(modelData.endTime)
+                                    x: startX
+                                    y: rulerBand.height - 3
+                                    width: Math.max(4, endX - startX)
+                                    height: 3
+                                    radius: 1
+                                    z: 7
+                                    color: modelData.ready ? "#22C55E" : "#F59E0B"
+                                    opacity: modelData.ready ? 0.92 : 0.85
+                                }
+                            }
+
+                            QtObject {
+                                id: rulerContextMenu
+                                function openAt(anchor, mx, my) {
+                                    const hasMarker = rulerBand.contextMarkerId.length > 0
+                                    const markerId = rulerBand.contextMarkerId
+                                    timelineContextMenu.popupAt(anchor, mx, my, [
+                                        { text: qsTr("在此处添加标记"), action: function() { tl.addMarkerAt(editor.outputTime, 0.0, "") } },
+                                        { text: qsTr("标记为已完成"), visible: hasMarker, action: function() { tl.setMarkerStatus(markerId, "done") } },
+                                        { text: qsTr("预渲染标记范围"), visible: hasMarker, action: function() { tl.preRenderMarkerRange(markerId) } },
+                                        { text: qsTr("删除此标记"), visible: hasMarker, danger: true, action: function() { tl.deleteMarker(markerId) } },
+                                        { separator: true },
+                                        { text: qsTr("预渲染选中范围"), action: function() { tl.preRenderSelectedClips() } },
+                                        { text: qsTr("清除预渲染缓存"), visible: tl.preRenderRanges.length > 0, action: function() { tl.clearPreRenderCache() } },
+                                        { separator: true, visible: tl.recordingMarkers.length > 0 },
+                                        { text: qsTr("清除所有标记"), visible: tl.recordingMarkers.length > 0, danger: true, action: function() { tl.clearAllMarkers() } }
+                                    ])
+                                }
+                            }
+
+                            Popup {
+                                id: markerRenamePopup
+                                y: rulerBand.height + 2
+                                width: 220
+                                padding: 8
+                                modal: false
+                                focus: true
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                background: Rectangle {
+                                    radius: 8
+                                    color: theme.panelRaised
+                                    border.width: 1
+                                    border.color: theme.controlBorder
+                                }
+                                Row {
+                                    spacing: 6
+                                    TextField {
+                                        id: markerRenameInput
+                                        width: 146
+                                        placeholderText: qsTr("输入标记名称…")
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: 11
+                                        onAccepted: {
+                                            tl.renameMarker(rulerBand.renameMarkerId, text)
+                                            markerRenamePopup.close()
+                                        }
+                                    }
+                                    Button {
+                                        text: qsTr("确定")
+                                        font.pixelSize: 11
+                                        onClicked: {
+                                            tl.renameMarker(rulerBand.renameMarkerId, markerRenameInput.text)
+                                            markerRenamePopup.close()
+                                        }
+                                    }
+                                }
+                            }
+
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 

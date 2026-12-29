@@ -2,6 +2,7 @@
 #include "editor/AppPreferences.h"
 #include <QNetworkAccessManager>
 #include <QPointer>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <functional>
@@ -69,14 +70,20 @@ class AppSettingsController : public QObject {
     Q_PROPERTY(qint64 updateAssetSizeBytes READ updateAssetSizeBytes NOTIFY updateChanged)
     Q_PROPERTY(bool downloadingUpdate READ downloadingUpdate NOTIFY updateChanged)
     Q_PROPERTY(double updateDownloadProgress READ updateDownloadProgress NOTIFY updateChanged)
+    Q_PROPERTY(QString updateDownloadPercentText READ updateDownloadPercentText NOTIFY updateChanged)
     Q_PROPERTY(QString downloadedUpdatePath READ downloadedUpdatePath NOTIFY updateChanged)
     Q_PROPERTY(QString updateDownloadError READ updateDownloadError NOTIFY updateChanged)
     Q_PROPERTY(QString updateStatusText READ updateStatusText NOTIFY updateChanged)
+    Q_PROPERTY(bool updatePresentationDeferred READ updatePresentationDeferred WRITE setUpdatePresentationDeferred NOTIFY updateChanged)
+    Q_PROPERTY(bool updateOfferVisible READ updateOfferVisible NOTIFY updateChanged)
     Q_PROPERTY(bool exportCacheEnabled READ exportCacheEnabled WRITE setExportCacheEnabled NOTIFY changed)
     Q_PROPERTY(int exportCacheLimitMB READ exportCacheLimitMB WRITE setExportCacheLimitMB NOTIFY changed)
     Q_PROPERTY(qint64 exportCacheUsageBytes READ exportCacheUsageBytes NOTIFY exportCacheChanged)
     Q_PROPERTY(QString exportCacheUsageText READ exportCacheUsageText NOTIFY exportCacheChanged)
-    Q_PROPERTY(QVariantList shortcutGroups READ shortcutGroups CONSTANT)
+    Q_PROPERTY(QString activeProjectPackagePath READ activeProjectPackagePath WRITE setActiveProjectPackagePath NOTIFY exportCacheChanged)
+    Q_PROPERTY(QVariantList shortcutGroups READ shortcutGroups NOTIFY changed)
+    Q_PROPERTY(bool hasCustomShortcuts READ hasCustomShortcuts NOTIFY changed)
+    Q_PROPERTY(bool settingsWindowOpen READ settingsWindowOpen WRITE setSettingsWindowOpen NOTIFY changed)
     Q_PROPERTY(bool guideAvailable READ guideAvailable NOTIFY changed)
   public:
     using ConsentReader = std::function<CapabilityConsent(const QString &)>;
@@ -248,6 +255,7 @@ class AppSettingsController : public QObject {
     double updateDownloadProgress() const {
         return m_updateDownloadProgress;
     }
+    QString updateDownloadPercentText() const;
     QString downloadedUpdatePath() const {
         return m_downloadedUpdatePath;
     }
@@ -256,6 +264,13 @@ class AppSettingsController : public QObject {
     }
     QString updateStatusText() const {
         return m_updateStatusText;
+    }
+    bool updatePresentationDeferred() const {
+        return m_updatePresentationDeferred;
+    }
+    void setUpdatePresentationDeferred(bool deferred);
+    bool updateOfferVisible() const {
+        return m_updateOfferVisible;
     }
     bool exportCacheEnabled() const {
         return m_preferences->exportCacheEnabled();
@@ -271,7 +286,14 @@ class AppSettingsController : public QObject {
     QString exportCacheUsageText() const {
         return m_exportCacheUsageText;
     }
+    QString activeProjectPackagePath() const {
+        return m_activeProjectPackagePath;
+    }
+    void setActiveProjectPackagePath(const QString &packagePath);
     QVariantList shortcutGroups() const;
+    bool hasCustomShortcuts() const;
+    bool settingsWindowOpen() const { return m_settingsWindowOpen; }
+    void setSettingsWindowOpen(bool open);
     bool guideAvailable() const {
         return m_guideAvailable;
     }
@@ -288,15 +310,24 @@ class AppSettingsController : public QObject {
     Q_INVOKABLE void refreshPermissions();
     Q_INVOKABLE void refreshDesktopPicture();
     Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void scheduleAutomaticUpdateChecks(int startupDelayMs = 8000,
+                                                   int dailyIntervalMs = 24 * 60 * 60 * 1000);
+    Q_INVOKABLE void dismissUpdateOffer();
+    Q_INVOKABLE void acceptUpdateOffer();
     Q_INVOKABLE void openUpdateDownload();
     Q_INVOKABLE void downloadUpdate();
     Q_INVOKABLE void cancelUpdateDownload();
     Q_INVOKABLE bool installDownloadedUpdate();
     Q_INVOKABLE void refreshExportCacheUsage();
     Q_INVOKABLE void clearExportCache();
+    Q_INVOKABLE qint64 clearOtherProjectsExportCache(const QString &currentPackagePath = QString());
     Q_INVOKABLE double sectionScrollY(const QString &section) const;
     Q_INVOKABLE void setSectionScrollY(const QString &section, double y);
     Q_INVOKABLE void clearSectionScrollMemory();
+    Q_INVOKABLE void setCustomShortcut(const QString &actionId, const QString &keySequence);
+    Q_INVOKABLE void resetCustomShortcut(const QString &actionId);
+    Q_INVOKABLE void resetAllCustomShortcuts();
+    Q_INVOKABLE QString shortcutForAction(const QString &actionId, const QString &fallback = QString()) const;
     Q_INVOKABLE void requestFirstLaunchGuide() {
         emit firstLaunchGuideRequested();
     }
@@ -308,6 +339,7 @@ class AppSettingsController : public QObject {
     void permissionsChanged();
     void desktopPictureChanged();
     void updateChanged();
+    void updateOfferReady();
     void exportCacheChanged();
     void firstLaunchGuideRequested();
 
@@ -322,15 +354,22 @@ class AppSettingsController : public QObject {
     QString m_section = QStringLiteral("general");
     QHash<QString, double> m_sectionScrollY;
     QString m_fileLocationError;
-    bool m_didResetWindowState = false, m_guideAvailable = false;
+    bool m_didResetWindowState = false, m_guideAvailable = false, m_settingsWindowOpen = false;
     bool m_checkingUpdates = false, m_updateAvailable = false;
     bool m_downloadingUpdate = false;
+    bool m_updatePresentationDeferred = false;
+    bool m_updateOfferVisible = false;
+    bool m_pendingUpdateOffer = false;
     double m_updateDownloadProgress = 0.0;
     qint64 m_updateAssetSizeBytes = 0;
     QString m_latestVersion, m_updateReleaseNotes, m_updateDownloadUrl, m_updateStatusText;
     QString m_updateInstallerUrl, m_updateAssetName, m_downloadedUpdatePath, m_updateDownloadError;
+    QString m_dismissedUpdateVersion;
+    QTimer m_startupUpdateTimer;
+    QTimer m_dailyUpdateTimer;
     QString m_updateDownloadDir;
     QString m_exportCacheRoot;
+    QString m_activeProjectPackagePath;
     qint64 m_exportCacheUsageBytes = 0;
     QString m_exportCacheUsageText;
     QVariantList m_permissions;

@@ -520,6 +520,118 @@ Rectangle {
                                     wrapMode: Text.WordWrap
                                 }
                             }
+
+                            Flow {
+                                id: fileLinkFlow
+                                readonly property var links: msgRow.isUser ? [] : ai.extractLocalFileLinks(msgRow.modelData.text || "")
+                                visible: links.length > 0
+                                width: Math.min(msgRow.width - 38, Math.max(implicitWidth, 160))
+                                spacing: 4
+                                Repeater {
+                                    model: fileLinkFlow.links
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        height: 22
+                                        width: Math.min(msgRow.width - 42, linkRow.implicitWidth + 12)
+                                        radius: 6
+                                        color: Qt.alpha(theme.platinumAccent, linkMa.containsMouse ? 0.20 : 0.10)
+                                        border.width: 1
+                                        border.color: Qt.alpha(theme.platinumAccent, 0.35)
+                                        Row {
+                                            id: linkRow
+                                            anchors.centerIn: parent
+                                            spacing: 4
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: modelData.label || ""
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: 11
+                                                font.underline: true
+                                                color: theme.platinumAccent
+                                                elide: Text.ElideMiddle
+                                                width: Math.min(implicitWidth, msgRow.width - 96)
+                                            }
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: "⋯"
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: 11
+                                                color: theme.secondaryText
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: linkMa
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: (ev) => {
+                                                if (ev.button === Qt.RightButton) {
+                                                    fileLinkMenu.targetPath = modelData.path
+                                                    fileLinkMenu.open()
+                                                } else if (ev.x >= parent.width - 22) {
+                                                    fileLinkMenu.targetPath = modelData.path
+                                                    fileLinkMenu.open()
+                                                } else {
+                                                    ai.openLocalFile(modelData.path)
+                                                }
+                                            }
+                                        }
+                                        Popup {
+                                            id: fileLinkMenu
+                                            property string targetPath: ""
+                                            x: 0; y: parent.height + 4
+                                            width: 176
+                                            padding: 4
+                                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                                            background: Rectangle {
+                                                radius: 8
+                                                color: theme.panelRaised
+                                                border.width: 1
+                                                border.color: Qt.alpha(theme.chrome, 0.16)
+                                            }
+                                            contentItem: Column {
+                                                spacing: 2
+                                                Repeater {
+                                                    model: [
+                                                        { id: "open", label: qsTr("打开文件") },
+                                                        { id: "reveal", label: qsTr("在资源管理器中显示") },
+                                                        { id: "copy", label: qsTr("复制路径") }
+                                                    ]
+                                                    delegate: Rectangle {
+                                                        required property var modelData
+                                                        width: 168; height: 26; radius: 5
+                                                        color: itemMa.containsMouse ? Qt.alpha(theme.chrome, 0.12) : "transparent"
+                                                        Text {
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            anchors.left: parent.left; anchors.leftMargin: 8
+                                                            text: modelData.label
+                                                            font.family: theme.fontFamily
+                                                            font.pixelSize: 11
+                                                            color: theme.primaryText
+                                                        }
+                                                        MouseArea {
+                                                            id: itemMa
+                                                            anchors.fill: parent
+                                                            hoverEnabled: true
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: {
+                                                                fileLinkMenu.close()
+                                                                if (modelData.id === "open")
+                                                                    ai.openLocalFile(fileLinkMenu.targetPath)
+                                                                else if (modelData.id === "reveal")
+                                                                    ai.revealLocalFile(fileLinkMenu.targetPath)
+                                                                else if (modelData.id === "copy")
+                                                                    ai.copyLocalFilePath(fileLinkMenu.targetPath)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

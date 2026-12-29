@@ -73,6 +73,7 @@ class EditorExportController : public QObject {
     Q_PROPERTY(QString statusTitle READ statusTitle NOTIFY stateChanged)
     Q_PROPERTY(QString elapsedLabel READ elapsedLabel NOTIFY stateChanged)
     Q_PROPERTY(QString remainingLabel READ remainingLabel NOTIFY stateChanged)
+    Q_PROPERTY(QString cacheReuseText READ cacheReuseText NOTIFY stateChanged)
     Q_PROPERTY(QString completedExportPath READ completedExportPath NOTIFY stateChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY stateChanged)
 
@@ -135,6 +136,7 @@ class EditorExportController : public QObject {
     QString statusTitle() const;
     QString elapsedLabel() const;
     QString remainingLabel() const;
+    QString cacheReuseText() const;
     QString completedExportPath() const;
     QString errorMessage() const;
 

@@ -354,6 +354,10 @@ void EditorInspectorController::bind(EditorStore *store, EditorMediaSession *med
                 [this](const EditorPlaybackTimelineSnapshot &) { emit stateChanged(); });
     }
     if (m_timeline) {
+        connect(m_timeline, &EditorTimelineController::selectionOrTimeChanged, this,
+                &EditorInspectorController::stateChanged);
+    }
+    if (m_timeline) {
         connect(m_timeline, &EditorTimelineController::visibilityChanged, this,
                 &EditorInspectorController::stateChanged);
         connect(m_timeline, &EditorTimelineController::timelineChanged, this,
@@ -2186,6 +2190,10 @@ void EditorInspectorController::setScreenLensNumber(const QString &field, double
                 c.lens.scanlineStrength = std::clamp(value, 0.0, 1.0);
         },
         live, actionName);
+    if (!live && m_preferences && field == QLatin1String("vignette")) {
+        const double v = std::clamp(value, 0.0, 1.0);
+        m_preferences->rememberShotVignette(v > 1e-4 ? std::optional<double>(v) : std::nullopt);
+    }
 }
 
 void EditorInspectorController::resetScreenLens() {
@@ -3429,6 +3437,24 @@ void EditorInspectorController::setFocusEffectNumber(const QString &field, doubl
             }
         },
         live, QStringLiteral("调整聚焦"));
+    if (!live && m_preferences && m_store) {
+        const auto &tl = m_store->project().timeline;
+        if (kind == EditorSelection::Kind::zoom) {
+            for (const auto &z : tl.zoomClips) {
+                if (z.id == id) {
+                    m_preferences->rememberShotFocusEffect(z.focusEffect);
+                    break;
+                }
+            }
+        } else if (kind == EditorSelection::Kind::screenMotion) {
+            for (const auto &c : tl.screenMotionClips) {
+                if (c.id == id) {
+                    m_preferences->rememberShotFocusEffect(c.focusEffect);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 void EditorInspectorController::addScreenMotionAtPlayhead() {
@@ -4696,5 +4722,203 @@ bool EditorInspectorController::updateMotionColorSwatch(const QString &swatchId,
         },
         false, QStringLiteral("编辑动效配色"));
     return true;
+}
+
+QString EditorInspectorController::batchSelectionKind() const {
+    if (!m_timeline)
+        return {};
+    const auto &sel = m_timeline->multiSelection();
+    if (sel.size() < 2)
+        return {};
+    const auto firstKind = sel.first().kind;
+    for (int i = 1; i < sel.size(); ++i) {
+        if (sel[i].kind != firstKind)
+            return {};
+    }
+    using K = EditorSelection::Kind;
+    switch (firstKind) {
+    case K::zoom: return QStringLiteral("zoom");
+    case K::screenMotion: return QStringLiteral("screenMotion");
+    case K::cameraMotion: return QStringLiteral("cameraMotion");
+    case K::sticker: return QStringLiteral("sticker");
+    case K::audio:
+    case K::audioClip: return QStringLiteral("audio");
+    case K::subtitle: return QStringLiteral("subtitle");
+    case K::videoClip: return QStringLiteral("video");
+    default: return {};
+    }
+}
+
+int EditorInspectorController::batchSelectionCount() const {
+    if (batchSelectionKind().isEmpty() || !m_timeline)
+        return 0;
+    return m_timeline->multiSelection().size();
+}
+
+int EditorInspectorController::applyBatchProperty(const QString &propertyKey,
+                                                  const QVariant &value) {
+    if (!m_store || !m_timeline)
+        return 0;
+    const QString kind = batchSelectionKind();
+    if (kind.isEmpty())
+        return 0;
+    QSet<QString> ids;
+    for (const auto &s : m_timeline->multiSelection())
+        ids.insert(s.id);
+    if (ids.size() < 2)
+        return 0;
+
+    ProjectTimeline tl = m_store->project().timeline;
+    int updated = 0;
+    const double numVal = value.toDouble();
+    const bool boolVal = value.toBool();
+    const QString strVal = value.toString();
+
+    if (kind == QLatin1String("zoom")) {
+        for (auto &z : tl.zoomClips) {
+            if (!ids.contains(z.id))
+                continue;
+            if (propertyKey == QLatin1String("scale") && std::isfinite(numVal)) {
+                z.scale = std::clamp(numVal, 1.0, 6.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("enterDuration") && std::isfinite(numVal)) {
+                z.enterDuration = std::clamp(numVal, 0.0, 4.0);
+                z.preferredEnterDuration = z.enterDuration;
+                ++updated;
+            } else if (propertyKey == QLatin1String("exitDuration") && std::isfinite(numVal)) {
+                z.exitDuration = std::clamp(numVal, 0.0, 4.0);
+                z.preferredExitDuration = z.exitDuration;
+                ++updated;
+            } else if (propertyKey == QLatin1String("easing")) {
+                if (strVal == QLatin1String("linear"))
+                    z.easing = ZoomEasingPreset::linear;
+                else if (strVal == QLatin1String("quadratic") || strVal == QLatin1String("easeInOut"))
+                    z.easing = ZoomEasingPreset::quadratic;
+                else if (strVal == QLatin1String("cubic") || strVal == QLatin1String("easeOut"))
+                    z.easing = ZoomEasingPreset::cubic;
+                else if (strVal == QLatin1String("quintic"))
+                    z.easing = ZoomEasingPreset::quintic;
+                else if (strVal == QLatin1String("spring"))
+                    z.easing = ZoomEasingPreset::spring;
+                ++updated;
+            } else if (propertyKey == QLatin1String("focusBlur") && std::isfinite(numVal)) {
+                FocusEffect fe = z.focusEffect.value_or(FocusEffect{});
+                fe.blur = std::clamp(numVal, 0.0, 1.0);
+                z.focusEffect = fe;
+                ++updated;
+            }
+        }
+    } else if (kind == QLatin1String("screenMotion")) {
+        for (auto &c : tl.screenMotionClips) {
+            if (!ids.contains(c.id))
+                continue;
+            if (propertyKey == QLatin1String("scale") && std::isfinite(numVal)) {
+                c.target.scale = std::clamp(numVal, 0.5, 4.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("tiltX") && std::isfinite(numVal)) {
+                c.target.rotationX = std::clamp(numVal, -45.0, 45.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("tiltY") && std::isfinite(numVal)) {
+                c.target.rotationY = std::clamp(numVal, -45.0, 45.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("focusBlur") && std::isfinite(numVal)) {
+                FocusEffect fe = c.focusEffect.value_or(FocusEffect::linear());
+                fe.blur = std::clamp(numVal, 0.0, 1.0);
+                c.focusEffect = fe;
+                ++updated;
+            }
+        }
+    } else if (kind == QLatin1String("cameraMotion")) {
+        for (auto &c : tl.cameraMotionClips) {
+            if (!ids.contains(c.id))
+                continue;
+            if (propertyKey == QLatin1String("size") && std::isfinite(numVal)) {
+                c.target.size = std::clamp(numVal, 0.1, 1.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("cornerRadius") && std::isfinite(numVal)) {
+                c.target.roundness = std::clamp(numVal, 0.0, 1.0);
+                ++updated;
+            }
+        }
+    } else if (kind == QLatin1String("sticker")) {
+        for (auto &c : tl.stickerClips) {
+            if (!ids.contains(c.id))
+                continue;
+            if (propertyKey == QLatin1String("opacity") && std::isfinite(numVal)) {
+                c.opacity = std::clamp(numVal, 0.0, 1.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("width") && std::isfinite(numVal)) {
+                c.width = std::clamp(numVal, 0.04, 1.5);
+                ++updated;
+            } else if (propertyKey == QLatin1String("cornerRadius") && std::isfinite(numVal)) {
+                c.cornerRadius = std::clamp(numVal, 0.0, 64.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("aboveCamera")) {
+                c.aboveCamera = boolVal;
+                ++updated;
+            }
+        }
+    } else if (kind == QLatin1String("audio")) {
+        for (auto &c : tl.audioClips) {
+            if (!ids.contains(c.id))
+                continue;
+            if (propertyKey == QLatin1String("volume") && std::isfinite(numVal)) {
+                c.volume = std::clamp(numVal, 0.0, 2.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("fadeIn") && std::isfinite(numVal)) {
+                c.fadeIn = std::clamp(numVal, 0.0, 5.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("fadeOut") && std::isfinite(numVal)) {
+                c.fadeOut = std::clamp(numVal, 0.0, 5.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("muted")) {
+                c.isMuted = boolVal;
+                ++updated;
+            }
+        }
+    } else if (kind == QLatin1String("video")) {
+        for (auto &c : tl.videoClips) {
+            if (!ids.contains(c.id))
+                continue;
+            if (propertyKey == QLatin1String("opacity") && std::isfinite(numVal)) {
+                c.opacity = std::clamp(numVal, 0.0, 1.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("width") && std::isfinite(numVal)) {
+                c.width = std::clamp(numVal, 0.1, 1.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("cornerRadius") && std::isfinite(numVal)) {
+                c.cornerRadius = std::clamp(numVal, 0.0, 64.0);
+                ++updated;
+            } else if (propertyKey == QLatin1String("playbackRate") && std::isfinite(numVal)) {
+                c.playbackRate = std::clamp(numVal, 0.25, 4.0);
+                ++updated;
+            }
+        }
+    } else if (kind == QLatin1String("subtitle")) {
+        // Subtitles share global style; allow batch update of fontScale or bottomMargin.
+        SubtitleStyle st = tl.subtitleStyle.value_or(SubtitleStyle{});
+        if (propertyKey == QLatin1String("fontSize") && std::isfinite(numVal)) {
+            st.fontScale = std::clamp(numVal > 1.0 ? numVal / 1080.0 : numVal, 0.015, 0.12);
+            tl.subtitleStyle = st;
+            updated = ids.size();
+        } else if (propertyKey == QLatin1String("yPosition") && std::isfinite(numVal)) {
+            st.bottomMargin = std::clamp(numVal, 0.01, 0.45);
+            tl.subtitleStyle = st;
+            updated = ids.size();
+        }
+    }
+
+    if (updated == 0)
+        return 0;
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project().timeline, tl)) {
+            performCommand(*cmd, QStringLiteral("批量调整 %1 个片段").arg(updated));
+        }
+        emit stateChanged();
+        return updated;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return 0;
+    }
 }
 } // namespace dogsc

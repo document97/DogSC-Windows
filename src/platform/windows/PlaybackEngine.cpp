@@ -163,6 +163,9 @@ void MediaFoundationAudioSource::seek(double fileTime) {
     d->pending.clear();
     d->offset = 0;
     d->alignTo = std::llround(safe * d->rate);
+    // Flush decoder state (including EOF / AAC overlap left by WSOLA lookahead)
+    // before repositioning so post-speedup 1.0x playback starts clean.
+    d->reader->Flush(firstAudioStream);
     // Media Foundation rejects positions past the end; that is simply the end.
     d->ended = FAILED(d->reader->SetCurrentPosition(GUID_NULL, position));
 }

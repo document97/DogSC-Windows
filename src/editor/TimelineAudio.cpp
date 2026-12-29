@@ -162,6 +162,7 @@ TimelineAudioTrackRenderer::sourceFor(const TimelineCompositionSegment &segment)
 void TimelineAudioTrackRenderer::seek(double outputTime) {
     m_cursor = frameAt(std::isfinite(outputTime) ? std::max(outputTime, 0.0) : 0, m_rate);
     m_segment = -1;
+    m_stretcher.reset();
 }
 
 double TimelineAudioTrackRenderer::position() const {
@@ -169,23 +170,27 @@ double TimelineAudioTrackRenderer::position() const {
 }
 
 void TimelineAudioTrackRenderer::enter(const TimelineCompositionSegment &segment, qint64 frame) {
+    const double offsetInSegment = std::max(0.0, double(frame) / m_rate - segment.outputStart);
     const double target =
-        segment.sourceStart + (double(frame) / m_rate - segment.outputStart) * segment.sourceTimeScale;
+        std::max(0.0, segment.sourceStart + offsetInSegment * segment.sourceTimeScale);
     const int index = int(&segment - m_track.segments().constData());
     AudioSampleSource *nextSource = sourceFor(segment);
     // A cut that continues exactly where the previous 1x insert ended keeps
     // reading: re-seeking a compressed stream could click at the join.
+    // Whenever the previous segment was retimed (sourceTimeScale != 1.0), WSOLA
+    // lookahead advanced the underlying decoder ahead of m_sourcePosition, so we
+    // must re-seek cleanly and flush the stretcher before entering 1.0x playback.
     const bool sameSource = nextSource && nextSource == m_activeSource;
     const bool continuous = sameSource && m_segment >= 0 && index == m_segment + 1 &&
                             isUnitScale(m_track.segments()[m_segment].sourceTimeScale) &&
                             isUnitScale(segment.sourceTimeScale) &&
                             std::abs(target - m_sourcePosition) < 1.5 / m_rate;
     m_activeSource = nextSource;
+    m_stretcher.reset();
     if (!continuous && m_activeSource) {
         m_activeSource->seek(target);
         m_sourcePosition = target;
     }
-    m_stretcher.reset();
     m_segment = index;
 }
 
@@ -205,7 +210,12 @@ void TimelineAudioTrackRenderer::render(float *out, int frames) {
                                                  segments[index].outputDuration,
                                              m_rate);
         if (!inside) {
-            // A gap is silence up to the next inserted range.
+            // A gap is silence up to the next inserted range; reset segment & stretcher
+            // so re-entering any subsequent segment always seeks cleanly.
+            if (m_segment >= 0) {
+                m_segment = -1;
+                m_stretcher.reset();
+            }
             const qint64 next = after == segments.cend() ? std::numeric_limits<qint64>::max()
                                                          : frameAt(after->outputStart, m_rate);
             const int n = int(std::clamp<qint64>(next - m_cursor, 1, frames - done));

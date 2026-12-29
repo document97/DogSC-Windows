@@ -496,12 +496,31 @@ QJsonObject EditorAgentBridge::projectSummaryJson() const {
         return {{QStringLiteral("open"), false}};
     const auto &p = m_store->project();
     const auto &tl = p.timeline;
+    const double dur = m_timeline ? m_timeline->duration() : 0.0;
+    double fullSrc = std::max(dur, 0.001);
+    if (tl.sourceSequence.segments && !tl.sourceSequence.segments->isEmpty()) {
+        for (const auto &seg : *tl.sourceSequence.segments)
+            fullSrc = std::max(fullSrc, seg.sourceStart + seg.sourceDuration);
+    }
+    const TimelineMap map(fullSrc, tl.sourceSequence.segments);
+    QJsonArray markersArr;
+    for (const auto &m : p.recordingMarkers) {
+        const double outStart = map.outputTime(m.sourceTime).value_or(m.sourceTime);
+        markersArr.append(QJsonObject{
+            {QStringLiteral("id"), m.id},
+            {QStringLiteral("time"), outStart},
+            {QStringLiteral("sourceTime"), m.sourceTime},
+            {QStringLiteral("duration"), m.duration},
+            {QStringLiteral("label"), m.label},
+            {QStringLiteral("kind"), m.kind.isEmpty() ? QStringLiteral("point") : m.kind},
+        });
+    }
     return {
         {QStringLiteral("open"), true},
         {QStringLiteral("revision"), qint64(m_store->revision())},
         {QStringLiteral("title"), p.title},
         {QStringLiteral("packagePath"), m_packagePath},
-        {QStringLiteral("duration"), m_timeline ? m_timeline->duration() : 0.0},
+        {QStringLiteral("duration"), dur},
         {QStringLiteral("playhead"), m_playback ? m_playback->outputTime() : 0.0},
         {QStringLiteral("canvas"),
          QJsonObject{
@@ -519,7 +538,9 @@ QJsonObject EditorAgentBridge::projectSummaryJson() const {
              {QStringLiteral("audioClips"), int(tl.audioClips.size())},
              {QStringLiteral("videoClips"), int(tl.videoClips.size())},
              {QStringLiteral("stickerClips"), int(tl.stickerClips.size())},
+             {QStringLiteral("recordingMarkers"), int(p.recordingMarkers.size())},
          }},
+        {QStringLiteral("recordingMarkers"), markersArr},
     };
 }
 
@@ -1567,6 +1588,133 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
         }
         notes.push_back(QStringLiteral("截取画布快照（%1s）").arg(snapTime, 0, 'f', 2));
         return res;
+    }
+    if (type == QLatin1String("markers_list")) {
+        QJsonArray out;
+        const TimelineMap map(std::max(dur, 0.001), working.timeline.sourceSequence.segments);
+        for (const auto &m : working.recordingMarkers) {
+            const double outStart = map.outputTime(m.sourceTime).value_or(m.sourceTime);
+            QJsonObject item{
+                {QStringLiteral("id"), m.id},
+                {QStringLiteral("number"), m.number},
+                {QStringLiteral("sourceTime"), m.sourceTime},
+                {QStringLiteral("outputTime"), outStart},
+                {QStringLiteral("duration"), m.duration},
+                {QStringLiteral("isRange"), m.isRange()},
+                {QStringLiteral("endTime"), outStart + (m.isRange() ? m.duration : 0.0)},
+                {QStringLiteral("kind"), m.resolvedKind()},
+                {QStringLiteral("label"), m.label},
+            };
+            out.append(item);
+        }
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("count"), out.size()},
+                {QStringLiteral("markers"), out}};
+    }
+    if (type == QLatin1String("markers_add")) {
+        const double outStart =
+            std::clamp(action.value(QStringLiteral("startTime")).toDouble(
+                           action.value(QStringLiteral("time")).toDouble(playhead)),
+                       0.0, dur);
+        const double spanDur = std::max(0.0, action.value(QStringLiteral("duration")).toDouble(0.0));
+        const QString label = action.value(QStringLiteral("label"))
+                                  .toString(action.value(QStringLiteral("name")).toString())
+                                  .trimmed();
+        const QString kind = action.value(QStringLiteral("kind"))
+                                 .toString(action.value(QStringLiteral("status")).toString())
+                                 .trimmed();
+        const TimelineMap map(std::max(dur, 0.001), working.timeline.sourceSequence.segments);
+        const auto seg = map.segmentAt(outStart);
+        qint64 maxNum = 0;
+        for (const auto &m : working.recordingMarkers)
+            maxNum = std::max(maxNum, m.number);
+        RecordingMarker marker;
+        marker.sourceTime = seg ? std::max(seg->sourceStart +
+                                               (outStart - seg->outputStart) * seg->playbackRate,
+                                           0.0)
+                                : outStart;
+        marker.sourceId = seg ? seg->resolvedSourceId() : QString{};
+        marker.number = maxNum + 1;
+        marker.label = label;
+        if (spanDur > 1e-4)
+            marker.duration = std::min(spanDur, std::max(0.0, dur - outStart));
+        if (kind == QLatin1String("note") || kind == QLatin1String("done"))
+            marker.kind = kind;
+        working.recordingMarkers.push_back(marker);
+        notes.push_back(QStringLiteral("添加时间线标记 #%1").arg(marker.number));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("id"), marker.id},
+                {QStringLiteral("number"), marker.number},
+                {QStringLiteral("outputTime"), outStart},
+                {QStringLiteral("duration"), marker.duration},
+                {QStringLiteral("kind"), marker.resolvedKind()},
+                {QStringLiteral("label"), marker.label}};
+    }
+    if (type == QLatin1String("markers_update")) {
+        const QString id = action.value(QStringLiteral("id")).toString();
+        bool found = false;
+        for (auto &m : working.recordingMarkers) {
+            if (m.id != id)
+                continue;
+            if (action.contains(QStringLiteral("label")) || action.contains(QStringLiteral("name"))) {
+                m.label = action.value(QStringLiteral("label"))
+                              .toString(action.value(QStringLiteral("name")).toString())
+                              .trimmed();
+            }
+            if (action.contains(QStringLiteral("duration"))) {
+                const double d = action.value(QStringLiteral("duration")).toDouble(0.0);
+                m.duration = (std::isfinite(d) && d > 1e-4) ? d : 0.0;
+            }
+            if (action.contains(QStringLiteral("startTime"))) {
+                const double outStart =
+                    std::clamp(action.value(QStringLiteral("startTime")).toDouble(0.0), 0.0, dur);
+                const TimelineMap map(std::max(dur, 0.001), working.timeline.sourceSequence.segments);
+                if (const auto seg = map.segmentAt(outStart)) {
+                    m.sourceTime = std::max(
+                        seg->sourceStart + (outStart - seg->outputStart) * seg->playbackRate, 0.0);
+                    m.sourceId = seg->resolvedSourceId();
+                } else {
+                    m.sourceTime = outStart;
+                }
+            }
+            if (action.contains(QStringLiteral("kind")) || action.contains(QStringLiteral("status"))) {
+                const QString k = action.value(QStringLiteral("kind"))
+                                      .toString(action.value(QStringLiteral("status")).toString())
+                                      .trimmed();
+                m.kind = (k == QLatin1String("note") || k == QLatin1String("done")) ? k : QString{};
+            }
+            found = true;
+            break;
+        }
+        if (!found) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("未找到指定标记：%1").arg(id)}};
+        }
+        notes.push_back(QStringLiteral("更新标记"));
+        return {{QStringLiteral("type"), type}, {QStringLiteral("ok"), true}, {QStringLiteral("id"), id}};
+    }
+    if (type == QLatin1String("markers_delete")) {
+        const QString id = action.value(QStringLiteral("id")).toString();
+        const bool clearAll = action.value(QStringLiteral("clearAll")).toBool(false);
+        const int before = working.recordingMarkers.size();
+        if (clearAll) {
+            working.recordingMarkers.clear();
+        } else {
+            working.recordingMarkers.removeIf([&](const RecordingMarker &m) { return m.id == id; });
+        }
+        const int removed = before - working.recordingMarkers.size();
+        if (removed == 0 && !clearAll) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("未找到指定标记：%1").arg(id)}};
+        }
+        notes.push_back(clearAll ? QStringLiteral("清除所有标记") : QStringLiteral("删除标记"));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("removed"), removed}};
     }
     return {{QStringLiteral("type"), type},
             {QStringLiteral("ok"), false},

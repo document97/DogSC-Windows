@@ -36,6 +36,9 @@ class EditorClipClipboard {
               const EditorSessionContext &context);
 
     bool pasteAttributes(EditorStore *store, const std::optional<EditorSelection> &selection);
+    QVariantList availableAttributes() const;
+    int pasteSelectedAttributes(EditorStore *store, const QVector<EditorSelection> &targets,
+                                const QStringList &attributeKeys);
 
     std::optional<EditorPastedClipResult>
     pasteClip(EditorStore *store, const EditorSessionContext &context, double proposedTime,

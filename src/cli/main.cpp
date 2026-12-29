@@ -247,6 +247,27 @@ QJsonObject mcpToolsList() {
                           "Capture a PNG snapshot of the current canvas frame (optionally seeking to time first) for visual self-review.",
                           {{"time", QJsonObject{{"type", "number"}}},
                            {"includeBase64", QJsonObject{{"type", "boolean"}}}}));
+    tools.append(makeTool("markers_list",
+                          "List all timeline point and range markers with outputTime, duration, kind (point/note/done), and label.",
+                          {}));
+    tools.append(makeTool("markers_add",
+                          "Add a timeline point or range marker at startTime (with optional duration > 0, label, and kind: point/note/done).",
+                          {{"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"label", QJsonObject{{"type", "string"}}},
+                           {"kind", QJsonObject{{"type", "string"}}}}));
+    tools.append(makeTool("markers_update",
+                          "Update an existing timeline marker's label, startTime, duration, or status kind (point/note/done).",
+                          {{"id", QJsonObject{{"type", "string"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"label", QJsonObject{{"type", "string"}}},
+                           {"kind", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"id"}));
+    tools.append(makeTool("markers_delete",
+                          "Delete a timeline marker by id, or pass clearAll: true to clear all markers undoably.",
+                          {{"id", QJsonObject{{"type", "string"}}},
+                           {"clearAll", QJsonObject{{"type", "boolean"}}}}));
     return {{"tools", tools}};
 }
 
@@ -328,7 +349,9 @@ int runMcpServer() {
                 QStringLiteral("subtitles_update_text"), QStringLiteral("subtitles_set"),
                 QStringLiteral("speech_analyze"),       QStringLiteral("template_read"),
                 QStringLiteral("html_create"),          QStringLiteral("html_update"),
-                QStringLiteral("canvas_snapshot"),
+                QStringLiteral("canvas_snapshot"),      QStringLiteral("markers_list"),
+                QStringLiteral("markers_add"),          QStringLiteral("markers_update"),
+                QStringLiteral("markers_delete"),
             };
             if (toolName == QLatin1String("dogsc_get_project")) {
                 hr = requestBridge(ep, "GET", "/project");

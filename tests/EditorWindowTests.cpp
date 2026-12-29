@@ -15,6 +15,7 @@
 #include "core/ScreenMotion.h"
 #include "editor/EditorExport.h"
 #include "preview/PreviewSurfaceItem.h"
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -2725,6 +2726,295 @@ class EditorWindowTests : public QObject {
         }
         QVERIFY(keptManualCue);
         QVERIFY(importedNewCue);
+    }
+
+    void phase13MarkersBatchInspectorSelectivePasteAndShortcutsContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase13-demo"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("p13.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        prefs.rememberShotVignette(0.42);
+        FocusEffect rememberedFocus;
+        rememberedFocus.blur = 0.28;
+        prefs.rememberShotFocusEffect(rememberedFocus);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *insp = editor.inspector();
+        auto *ai = editor.aiAssistant();
+        auto *bridge = ai ? ai->bridge() : nullptr;
+        QVERIFY(tl && insp && ai && bridge);
+
+        // 1. Range markers: add, rename, range resize, status toggle, both-ends snap, clear + undo.
+        const QString markerId =
+            tl->addMarkerAt(2.0, 1.5, QStringLiteral("关键操作"), QStringLiteral("note"));
+        QVERIFY(!markerId.isEmpty());
+        QVERIFY(tl->renameMarker(markerId, QStringLiteral("核心步骤")));
+        QVERIFY(tl->updateMarkerRange(markerId, 2.5, 2.0));
+        QVERIFY(tl->setMarkerStatus(markerId, QStringLiteral("done")));
+
+        const QVariantList markers = tl->recordingMarkers();
+        QCOMPARE(markers.size(), 1);
+        const QVariantMap m0 = markers.first().toMap();
+        QCOMPARE(m0.value(QStringLiteral("id")).toString(), markerId);
+        QCOMPARE(m0.value(QStringLiteral("rawLabel")).toString(), QStringLiteral("核心步骤"));
+        QCOMPARE(m0.value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
+        QCOMPARE(m0.value(QStringLiteral("isRange")).toBool(), true);
+        QVERIFY(std::abs(m0.value(QStringLiteral("outputTime")).toDouble() - 2.5) < 1e-3);
+        QVERIFY(std::abs(m0.value(QStringLiteral("endTime")).toDouble() - 4.5) < 1e-3);
+
+        // Both start (2.5s) and end (4.5s) of range marker must appear in magnetic snap targets.
+        const QVector<double> snapTargets = tl->snapTargetTimes();
+        bool hasStartSnap = false;
+        bool hasEndSnap = false;
+        for (double t : snapTargets) {
+            if (std::abs(t - 2.5) < 1e-3)
+                hasStartSnap = true;
+            if (std::abs(t - 4.5) < 1e-3)
+                hasEndSnap = true;
+        }
+        QVERIFY(hasStartSnap);
+        QVERIFY(hasEndSnap);
+
+        QVERIFY(tl->clearAllMarkers());
+        QVERIFY(tl->recordingMarkers().isEmpty());
+        editor.undo();
+        QCOMPARE(tl->recordingMarkers().size(), 1);
+
+        // Agent Bridge markers_add / markers_list / markers_update / markers_delete.
+        const QJsonObject addRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("markers_add")},
+            {QStringLiteral("time"), 6.0},
+            {QStringLiteral("duration"), 1.0},
+            {QStringLiteral("label"), QStringLiteral("AI 区间标记")},
+            {QStringLiteral("kind"), QStringLiteral("note")},
+        }});
+        QVERIFY(addRes.value(QStringLiteral("ok")).toBool());
+        const QString aiMarkerId =
+            addRes.value(QStringLiteral("results")).toArray().first().toObject()
+                .value(QStringLiteral("id")).toString();
+        QVERIFY(!aiMarkerId.isEmpty());
+
+        const QJsonObject listRes = bridge->executeActions(
+            QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("markers_list")}}});
+        QVERIFY(listRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(listRes.value(QStringLiteral("results")).toArray().first().toObject()
+                     .value(QStringLiteral("markers")).toArray().size(),
+                 2);
+
+        const QJsonObject updRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("markers_update")},
+            {QStringLiteral("id"), aiMarkerId},
+            {QStringLiteral("label"), QStringLiteral("已完成核对")},
+            {QStringLiteral("kind"), QStringLiteral("done")},
+        }});
+        QVERIFY(updRes.value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject delRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("markers_delete")},
+            {QStringLiteral("id"), aiMarkerId},
+        }});
+        QVERIFY(delRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(tl->recordingMarkers().size(), 1);
+
+        // 2. Remembered shot optics apply to newly created zoom clips.
+        tl->createZoomRange(1.0, 3.0);
+        tl->createZoomRange(5.0, 7.0);
+        const auto &zooms = editor.editorStore()->project().timeline.zoomClips;
+        QCOMPARE(zooms.size(), 2);
+        const QString z1Id = zooms[0].id;
+        const QString z2Id = zooms[1].id;
+        QVERIFY(zooms[0].lens.has_value());
+        QVERIFY(std::abs(zooms[0].lens->vignette - 0.42) < 1e-4);
+        QVERIFY(zooms[0].focusEffect.has_value());
+        QVERIFY(std::abs(zooms[0].focusEffect->blur - 0.28) < 1e-4);
+
+        // 3. Multi-selection batch inspector & selective attribute paste.
+        {
+            auto tlMod = editor.editorStore()->project().timeline;
+            auto customLens = tlMod.zoomClips[0].lens.value_or(RecordingLens{});
+            customLens.vignette = 0.75;
+            tlMod.zoomClips[0].lens = customLens;
+            editor.editorStore()->replaceTimeline(tlMod, QStringLiteral("set z1 vignette"));
+        }
+        tl->selectZoom(z1Id);
+        tl->copySelectedClip();
+        const QVariantList pasteAttrs = tl->availablePasteAttributes();
+        QVERIFY(pasteAttrs.size() >= 2);
+
+        tl->toggleClipMultiSelection(QStringLiteral("zoom"), z2Id);
+        QCOMPARE(insp->batchSelectionKind(), QStringLiteral("zoom"));
+        QCOMPARE(insp->batchSelectionCount(), 2);
+        QCOMPARE(insp->applyBatchProperty(QStringLiteral("scale"), 2.15), 2);
+        QVERIFY(std::abs(editor.editorStore()->project().timeline.zoomClips[0].scale - 2.15) < 1e-4);
+        QVERIFY(std::abs(editor.editorStore()->project().timeline.zoomClips[1].scale - 2.15) < 1e-4);
+
+        // Selective paste of only "optics" updates z2's vignette to 0.75 while keeping scale 2.15.
+        const int pasted = tl->pasteSelectedAttributesToSelection({QStringLiteral("optics")});
+        QVERIFY(pasted >= 1);
+        const auto &zoomsAfterPaste = editor.editorStore()->project().timeline.zoomClips;
+        QVERIFY(zoomsAfterPaste[1].lens.has_value());
+        QVERIFY(std::abs(zoomsAfterPaste[1].lens->vignette - 0.75) < 1e-4);
+        QVERIFY(std::abs(zoomsAfterPaste[1].scale - 2.15) < 1e-4);
+
+        // 4. Bottom-left recorder bar toggle & Ctrl+/ shortcuts settings signals.
+        QSignalSpy recSpy(&editor, &EditorWindowController::toggleRecorderBarRequested);
+        QSignalSpy scSpy(&editor, &EditorWindowController::openShortcutsSettingsRequested);
+        editor.toggleRecorderBar();
+        editor.openShortcutsSettings();
+        QCOMPARE(recSpy.count(), 1);
+        QCOMPARE(scSpy.count(), 1);
+    }
+
+    void phase15AiAudioReuseCutRevisionsLinksAndMarkersContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase15-ai"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("p15.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *tl = editor.timeline();
+        auto *ai = editor.aiAssistant();
+        auto *bridge = ai ? ai->bridge() : nullptr;
+        QVERIFY(tl && ai && bridge);
+
+        // Seed two subtitle cues with a 2.5s gap so scanSpeechCuts finds a deterministic pause.
+        {
+            auto mod = editor.editorStore()->project().timeline;
+            SubtitleCue c1;
+            c1.id = QStringLiteral("s1");
+            c1.timing.startTime = 0.5;
+            c1.timing.duration = 1.5;
+            c1.text = QStringLiteral("第一句口播");
+            SubtitleCue c2;
+            c2.id = QStringLiteral("s2");
+            c2.timing.startTime = 4.5;
+            c2.timing.duration = 2.0;
+            c2.text = QStringLiteral("第二句口播");
+            mod.subtitleCues = {c1, c2};
+
+            AudioClip existingAudio;
+            existingAudio.id = QStringLiteral("bgm-1");
+            existingAudio.sourcePath = QStringLiteral("media/bgm.wav");
+            existingAudio.timing.startTime = 0.0;
+            existingAudio.timing.duration = 10.0;
+            mod.audioClips = {existingAudio};
+
+            AnimationClip htmlAnim;
+            htmlAnim.id = QStringLiteral("html-1");
+            htmlAnim.templateKind = AnimationTemplate::customHtml;
+            htmlAnim.title = QStringLiteral("初始动效");
+            htmlAnim.htmlSource = QStringLiteral("<div>v1</div>");
+            htmlAnim.timing.startTime = 1.0;
+            htmlAnim.timing.duration = 3.0;
+            mod.animationClips = {htmlAnim};
+
+            editor.editorStore()->replaceTimeline(mod, QStringLiteral("seed phase15"));
+        }
+
+        // 1. Audio analysis reuse across repeated/interrupted scanSpeechCuts calls.
+        ai->scanSpeechCuts(0.6);
+        QCOMPARE(ai->lastAudioAnalysisReused(), false);
+        QVERIFY(!ai->speechReviewItems().isEmpty());
+
+        ai->scanSpeechCuts(0.6);
+        QCOMPARE(ai->lastAudioAnalysisReused(), true);
+        QVERIFY(ai->speechReviewSummary().contains(QStringLiteral("已复用上次音频分析")));
+
+        // 2. Unrelated visual edit (canvas padding) does NOT invalidate speech cut revision.
+        const QJsonObject styleRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("setCanvasStyle")},
+            {QStringLiteral("padding"), 0.14},
+        }});
+        QVERIFY(styleRes.value(QStringLiteral("ok")).toBool());
+        ai->applySelectedSpeechCuts();
+        QVERIFY(ai->speechReviewSummary().contains(QStringLiteral("已剪除")));
+        QVERIFY(ai->speechReviewItems().isEmpty());
+
+        // 3. projectSummaryJson() includes structured recordingMarkers with point/note/done kinds.
+        const QString pId = tl->addMarkerAt(1.0, 0.0, QStringLiteral("锚点"), QStringLiteral("point"));
+        const QString nId = tl->addMarkerAt(3.0, 1.5, QStringLiteral("此处加高亮"), QStringLiteral("note"));
+        const QString dId = tl->addMarkerAt(6.0, 1.0, QStringLiteral("已完成项"), QStringLiteral("done"));
+        QVERIFY(!pId.isEmpty() && !nId.isEmpty() && !dId.isEmpty());
+
+        const QJsonObject summary = bridge->projectSummaryJson();
+        const QJsonArray markers = summary.value(QStringLiteral("recordingMarkers")).toArray();
+        QCOMPARE(markers.size(), 3);
+        QSet<QString> kinds;
+        for (const QJsonValue &mv : markers)
+            kinds.insert(mv.toObject().value(QStringLiteral("kind")).toString());
+        QVERIFY(kinds.contains(QStringLiteral("point")));
+        QVERIFY(kinds.contains(QStringLiteral("note")));
+        QVERIFY(kinds.contains(QStringLiteral("done")));
+
+        // 4. Local file link extraction & clipboard copy.
+        const QString dummyExport = dir.filePath(QStringLiteral("demo-output.mp4"));
+        {
+            QFile f(dummyExport);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("mp4");
+        }
+        const QString replyText =
+            QStringLiteral("已导出到 %1，同时项目快照位于 recovery/agent-snapshot.png。").arg(dummyExport);
+        const QVariantList links = ai->extractLocalFileLinks(replyText);
+        QVERIFY(links.size() >= 2);
+        QCOMPARE(links.first().toMap().value(QStringLiteral("label")).toString(),
+                 QStringLiteral("demo-output.mp4"));
+        QVERIFY(ai->copyLocalFilePath(dummyExport));
+        if (auto *cb = QGuiApplication::clipboard()) {
+            QCOMPARE(cb->text(), QDir::toNativeSeparators(QDir::cleanPath(dummyExport)));
+        }
+
+        // 5. html_update preserves existing audioClips untouched.
+        const QJsonObject htmlRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("html_update")},
+            {QStringLiteral("id"), QStringLiteral("html-1")},
+            {QStringLiteral("title"), QStringLiteral("更新动效")},
+            {QStringLiteral("htmlSource"), QStringLiteral("<div>v2</div>")},
+        }});
+        QVERIFY(htmlRes.value(QStringLiteral("ok")).toBool());
+        const auto &afterTl = editor.editorStore()->project().timeline;
+        QCOMPARE(afterTl.audioClips.size(), 1);
+        QCOMPARE(afterTl.audioClips.first().id, QStringLiteral("bgm-1"));
+        QCOMPARE(afterTl.animationClips.first().title, QStringLiteral("更新动效"));
     }
 
     void phase16ContextMenuAndTimelineSignalStormContract() {

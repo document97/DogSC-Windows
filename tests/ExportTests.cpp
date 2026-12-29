@@ -3,12 +3,14 @@
 // compositor and Media Foundation, inspected by decoding them again.
 #include "core/ExportPolicy.h"
 #include "export/PreparedVideoCache.h"
+#include "export/TimelinePreviewCache.h"
 #include "export/VideoExporter.h"
 #include "platform/windows/ExportMediaWriter.h"
 #include "platform/windows/MediaAnalyzer.h"
 #include "platform/windows/PlaybackEngine.h"
 #include "platform/windows/TimelinePreviewMedia.h"
 #include "render/D3D11ImagePipeline.h"
+#include "render/WebView2HtmlRenderer.h"
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -993,6 +995,95 @@ class ExportTests : public QObject {
         QVERIFY(cache.clear());
         QCOMPARE(cache.entryCount(), 0);
         QCOMPARE(cache.totalBytes(), 0);
+    }
+
+    void phase14PreRenderReuseRatioCancelRetentionAndProjectPruneContract() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PreparedVideoCache cache(dir.path());
+
+        // 1. Subtitle-independent HTML motion frame disk cache & playbackRate-aware cache key.
+        const QString html = QStringLiteral("<html><body><h1>Motion</h1></body></html>");
+        const QString key1x = WebView2HtmlRenderer::makeCacheKey(html, 640, 360, 1.25, 1.0);
+        const QString key2x = WebView2HtmlRenderer::makeCacheKey(html, 640, 360, 1.25, 2.0);
+        QVERIFY(key1x != key2x);
+
+        const QString motionFp =
+            PreparedVideoCache::computeMotionFrameFingerprint(html, 64, 36, 0.5, 1.0);
+        QCOMPARE(motionFp,
+                 PreparedVideoCache::computeMotionFrameFingerprint(html, 64, 36, 0.5, 1.0));
+        QVERIFY(motionFp !=
+                PreparedVideoCache::computeMotionFrameFingerprint(html, 64, 36, 0.5, 2.0));
+
+        QImage motionImg(64, 36, QImage::Format_ARGB32_Premultiplied);
+        motionImg.fill(QColor(0x22, 0xC5, 0x5E, 0xFF));
+        const QString tagA = PreparedVideoCache::projectTagForPackage(QStringLiteral("C:/proj/A.dogsc"));
+        const QString tagB = PreparedVideoCache::projectTagForPackage(QStringLiteral("C:/proj/B.dogsc"));
+        QVERIFY(tagA != tagB);
+
+        QVERIFY(cache.storeMotionFrame(motionFp, motionImg, 64 * 1024 * 1024, tagA));
+        QVERIFY(cache.hasMotionFrame(motionFp));
+        const auto loadedMotion = cache.loadMotionFrame(motionFp);
+        QVERIFY(loadedMotion.has_value());
+        QCOMPARE(loadedMotion->size(), QSize(64, 36));
+
+        // 2. Per-project tagging & "清理其他项目" selective pruning + cancel retention.
+        const int w = 64, h = 36;
+        const int nv12Size = w * h * 3 / 2;
+        QVector<QByteArray> spanFrames(15, QByteArray(nv12Size, char(0x55)));
+        QVERIFY(cache.storeSpanFrames(QStringLiteral("span_proj_a_0"), w, h, 30, spanFrames,
+                                      64 * 1024 * 1024, tagA));
+        QVERIFY(cache.storeSpanFrames(QStringLiteral("span_proj_b_0"), w, h, 30, spanFrames,
+                                      64 * 1024 * 1024, tagB));
+        QVERIFY(cache.hasSpan(QStringLiteral("span_proj_a_0")));
+        QVERIFY(cache.hasSpan(QStringLiteral("span_proj_b_0")));
+        QVERIFY(cache.otherProjectsBytes(tagA) > 0);
+
+        const qint64 freed = cache.clearOtherProjects(tagA);
+        QVERIFY(freed > 0);
+        QVERIFY(cache.hasSpan(QStringLiteral("span_proj_a_0")));
+        QVERIFY(cache.hasMotionFrame(motionFp));
+        QVERIFY(!cache.hasSpan(QStringLiteral("span_proj_b_0")));
+        QCOMPARE(cache.otherProjectsBytes(tagA), 0);
+        // Disk space guard works cleanly on temp dir (1 byte threshold always passes).
+        QVERIFY(cache.hasEnoughDiskSpace(1));
+
+        // 3. TimelinePreviewCache selective range pre-render & visual edit invalidation.
+        RecorderProject project;
+        project.timeline.sourceSequence.segments =
+            QVector<Segment>{{QStringLiteral("seg-1"), 0.0, 20.0, 1.0}};
+        ZoomClip z;
+        z.id = QStringLiteral("z1");
+        z.startTime = 2.0;
+        z.endTime = 6.0;
+        z.scale = 1.5;
+        project.timeline.zoomClips = {z};
+
+        TimelinePreviewCache previewCache(dir.path());
+        const QString fp0 = TimelinePreviewCache::computeRangeFingerprint(project, 2.0, 6.0);
+        previewCache.beginRange(2.0, 6.0, fp0, 0.25);
+        QVERIFY(previewCache.hasInProgressRange());
+        QVERIFY(!previewCache.hasReadyFrameAt(4.0));
+        previewCache.markRangeReady(2.0, 6.0, fp0, tagA);
+        QVERIFY(!previewCache.hasInProgressRange());
+        QVERIFY(previewCache.hasReadyFrameAt(4.0));
+        QCOMPARE(previewCache.rangesForProject().size(), 1);
+
+        // Unrelated edit outside [2..6s] does not invalidate [2..6s].
+        ZoomClip zLate;
+        zLate.id = QStringLiteral("z2");
+        zLate.startTime = 12.0;
+        zLate.endTime = 15.0;
+        zLate.scale = 1.8;
+        project.timeline.zoomClips.append(zLate);
+        QCOMPARE(previewCache.invalidateStaleRanges(project), 0);
+        QVERIFY(previewCache.hasReadyFrameAt(4.0));
+
+        // Visual edit inside [2..6s] invalidates the cached range.
+        project.timeline.zoomClips[0].scale = 2.2;
+        QCOMPARE(previewCache.invalidateStaleRanges(project), 1);
+        QVERIFY(!previewCache.hasReadyFrameAt(4.0));
+        QCOMPARE(previewCache.rangesForProject().size(), 0);
     }
 };
 int main(int argc, char **argv) {

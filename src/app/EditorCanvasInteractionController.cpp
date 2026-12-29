@@ -1989,6 +1989,11 @@ void EditorCanvasInteractionController::beginFocusPuckDrag() {
         return;
     const QString kind = m_focusPuckTarget.value(QStringLiteral("kind")).toString();
     const QString clipId = m_focusPuckTarget.value(QStringLiteral("clipId")).toString();
+    bool okX = false, okY = false;
+    const double rawX = m_focusPuckTarget.value(QStringLiteral("normX")).toDouble(&okX);
+    const double rawY = m_focusPuckTarget.value(QStringLiteral("normY")).toDouble(&okY);
+    const double targetNormX = okX ? rawX : -1.0;
+    const double targetNormY = okY ? rawY : -1.0;
     clearDragState();
     const auto &p = m_store->project();
     if (kind == QLatin1String("screenMotion")) {
@@ -1996,7 +2001,13 @@ void EditorCanvasInteractionController::beginFocusPuckDrag() {
             if (c.id == clipId) {
                 m_focusPuckKind = kind;
                 m_activeOverlayId = clipId;
-                m_posOrigin = c.target.position;
+                // Anchor drag to actual rendered focus for automatic clips so first drag never jumps.
+                if (c.origin == ZoomOrigin::automatic && targetNormX >= 0.0 && targetNormY >= 0.0) {
+                    m_posOrigin = CompositionPoint{std::clamp(targetNormX, 0.0, 1.0),
+                                                   std::clamp(targetNormY, 0.0, 1.0)};
+                } else {
+                    m_posOrigin = c.target.position;
+                }
                 m_activeDragKind = ActiveDragKind::focusPuckMove;
                 m_store->beginInteraction(
                     EditorTool::editScreenMotion,
@@ -2010,7 +2021,14 @@ void EditorCanvasInteractionController::beginFocusPuckDrag() {
             if (c.id == clipId) {
                 m_focusPuckKind = kind;
                 m_activeOverlayId = clipId;
-                m_posOrigin = c.focus;
+                if (c.origin == ZoomOrigin::automatic && targetNormX >= 0.0 && targetNormY >= 0.0) {
+                    m_posOrigin = CompositionPoint{std::clamp(targetNormX, 0.0, 1.0),
+                                                   std::clamp(targetNormY, 0.0, 1.0)};
+                } else if (c.origin == ZoomOrigin::automatic && m_scene) {
+                    m_posOrigin = m_scene->screen.opticsFocus;
+                } else {
+                    m_posOrigin = c.focus;
+                }
                 m_activeDragKind = ActiveDragKind::focusPuckMove;
                 m_store->beginInteraction(
                     EditorTool::select,
@@ -2025,7 +2043,13 @@ void EditorCanvasInteractionController::beginFocusPuckDrag() {
 void EditorCanvasInteractionController::updateFocusPuckDrag(double dx, double dy) {
     if (!m_store || !m_posOrigin || !m_scene || m_activeDragKind != ActiveDragKind::focusPuckMove)
         return;
-    const auto delta = CanvasDirectMath::mosaicSourceDelta(dx, dy, m_scene->screen);
+    // Use baseRect (invariant to live zoom focus shifts) to avoid feedback-loop jumping on drag.
+    const auto &refRect = m_scene->screen.baseRect.width > 1.0 ? m_scene->screen.baseRect
+                                                               : m_scene->screen.finalRect;
+    const auto crop = m_scene->screen.sourceCrop.clamped();
+    const double scaleX = std::max(refRect.width, 1.0);
+    const double scaleY = std::max(refRect.height, 1.0);
+    const CompositionPoint delta{(dx / scaleX) * crop.width, (dy / scaleY) * crop.height};
     const CompositionPoint next{
         std::clamp(m_posOrigin->x + delta.x, 0.0, 1.0),
         std::clamp(m_posOrigin->y + delta.y, 0.0, 1.0),

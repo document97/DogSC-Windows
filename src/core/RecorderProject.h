@@ -18,6 +18,18 @@ struct RecordingMarker {
     qint64 number = 1;
     QString sourceId;
     QString label;
+    double duration = 0.0;
+    QString kind; // empty or "point" | "note" | "done"
+
+    bool isRange() const {
+        return std::isfinite(duration) && duration > 1e-4;
+    }
+    double sourceEndTime() const {
+        return sourceTime + std::max(0.0, std::isfinite(duration) ? duration : 0.0);
+    }
+    QString resolvedKind() const {
+        return kind.isEmpty() ? QStringLiteral("point") : kind;
+    }
 };
 struct RecordingSource {
     bool operator==(const RecordingSource &) const = default;

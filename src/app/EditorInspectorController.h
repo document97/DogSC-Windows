@@ -95,6 +95,10 @@ class EditorInspectorController : public QObject {
     Q_PROPERTY(QString defaultStylePresetId READ defaultStylePresetId NOTIFY presetsChanged)
     Q_PROPERTY(bool scenePresetIsModified READ scenePresetIsModified NOTIFY presetsChanged)
 
+    // Phase 13: Multi-selection homogeneous batch inspector properties
+    Q_PROPERTY(QString batchSelectionKind READ batchSelectionKind NOTIFY stateChanged)
+    Q_PROPERTY(int batchSelectionCount READ batchSelectionCount NOTIFY stateChanged)
+
   public:
     explicit EditorInspectorController(EditorWindowController *owner, AppPreferences *preferences,
                                        EditorStylePresetStore presetStore = EditorStylePresetStore{},
@@ -388,6 +392,11 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE bool applyStylePreset(const QString &presetId);
     Q_INVOKABLE void deleteStylePreset(const QString &presetId);
     Q_INVOKABLE void setDefaultStylePreset(const QString &presetId);
+
+    // Phase 13: Multi-selection batch inspector editing
+    QString batchSelectionKind() const;
+    int batchSelectionCount() const;
+    Q_INVOKABLE int applyBatchProperty(const QString &propertyKey, const QVariant &value);
 
   signals:
     void stateChanged();

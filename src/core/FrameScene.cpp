@@ -1,4 +1,5 @@
 #include "FrameScene.h"
+#include "RecordingHandoff.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -169,6 +170,15 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
     const auto opening = openingSample(OpeningSequenceElement::screen, p.openingSequence, roster,
                                        time, width, height);
     auto screenGeometry = geometry.screen;
+    if (const auto handoff = evaluateCrossSourceZoomHandoff(
+            rawProject, time, screenGeometry, width, height, r.sourceAspectRatio, cameraAspect,
+            styleScale, zoom, *screenTrack, r.cameraMotionTrack, r.outputDuration.value_or(0.0));
+        handoff && handoff->applied) {
+        screenGeometry.finalRect = handoff->finalRect;
+        screenGeometry.viewport = handoff->viewport;
+        screenGeometry.finalCornerRadius = handoff->finalCornerRadius;
+        screenGeometry.finalBorderWidth = handoff->finalBorderWidth;
+    }
     screenGeometry.finalRect = openingRect(screenGeometry.finalRect, opening);
     screenGeometry.finalCornerRadius *= opening.scale;
     screenGeometry.finalBorderWidth *= opening.scale;

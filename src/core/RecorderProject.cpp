@@ -270,10 +270,28 @@ RecorderProject RecorderProject::decode(const QJsonObject &o) {
         if (!v.isObject())
             fail("recordingMarkers");
         const auto m = v.toObject();
+        QString label = string(m, "label");
+        if (label.isEmpty())
+            label = string(m, "name");
+        double dur = 0.0;
+        if (present(m, "duration") && m.value("duration").isDouble()) {
+            const double d = m.value("duration").toDouble();
+            if (std::isfinite(d) && d > 0.0)
+                dur = d;
+        }
+        QString kind = string(m, "kind");
+        if (kind.isEmpty())
+            kind = string(m, "noteState");
+        if (kind.isEmpty())
+            kind = string(m, "status");
+        if (kind != QStringLiteral("note") && kind != QStringLiteral("done") && kind != QStringLiteral("point"))
+            kind.clear();
+        if (kind == QStringLiteral("point"))
+            kind.clear();
         RecordingMarker marker{uuid(m, "id"), requiredNumber(m, "sourceTime"),
                                requiredInteger(m, "number"),
                                present(m, "sourceID") ? uuid(m, "sourceID") : QString{},
-                               string(m, "label")};
+                               label, dur, kind};
         // Swift's synthesized marker decoder bypasses its convenience initializer.
         if (std::isfinite(marker.sourceTime) && marker.sourceTime >= 0 && marker.number > 0 &&
             !markerIds.contains(marker.id)) {
@@ -294,6 +312,10 @@ QJsonObject RecorderProject::encode() const {
             obj["sourceID"] = m.sourceId;
         if (!m.label.isEmpty())
             obj["label"] = m.label;
+        if (m.isRange())
+            obj["duration"] = m.duration;
+        if (!m.kind.isEmpty() && m.kind != QStringLiteral("point"))
+            obj["kind"] = m.kind;
         markers.append(obj);
     }
     QJsonObject o{{"version", currentProjectVersion},

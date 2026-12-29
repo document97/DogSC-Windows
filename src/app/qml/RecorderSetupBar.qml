@@ -118,7 +118,15 @@ Item {
                 property real travel: 0
                 anchors.fill: parent
                 hoverEnabled: true
-                onClicked: { wheel.forceActiveFocus(); root.roll(1) }
+                cursorShape: Qt.PointingHandCursor
+                onClicked: mouse => {
+                    wheel.forceActiveFocus()
+                    // Phase 13: top/up arrow selects previous mode; bottom/down arrow, icon, or name selects next mode.
+                    if (mouse.x >= wheel.width - 26 && mouse.y < wheel.height / 2)
+                        root.roll(-1)
+                    else
+                        root.roll(1)
+                }
                 // A mouse wheel reports notches; a precision pad many small steps.
                 onWheel: wheel => {
                     travel += wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 120 * 14

@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <algorithm>
 #include <cmath>
 
@@ -55,6 +56,37 @@ QVector<PreparedVideoSpan> PreparedVideoSpan::split(double duration, int fps, in
 QString PreparedVideoCache::defaultCacheDirectory() {
     const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
     return QDir(base.isEmpty() ? QDir::tempPath() : base).filePath(QStringLiteral("DogSC/cache/export"));
+}
+
+QString PreparedVideoCache::projectTagForPackage(const QString &packagePath) {
+    const QString cleaned = QDir::cleanPath(packagePath.trimmed());
+    if (cleaned.isEmpty())
+        return {};
+    const QByteArray digest = QCryptographicHash::hash(cleaned.toLower().toUtf8(),
+                                                       QCryptographicHash::Sha256);
+    return QString::fromLatin1(digest.toHex().left(16));
+}
+
+QString PreparedVideoCache::computeMotionFrameFingerprint(const QString &htmlSource, int width,
+                                                          int height, double localTimeSeconds,
+                                                          double playbackRate) {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    auto addField = [&hash](const QString &s) {
+        const QByteArray utf8 = s.toUtf8();
+        hash.addData(utf8);
+        hash.addData(QByteArrayView("\0", 1));
+    };
+    const qint64 quantizedFrame = std::llround(
+        (std::isfinite(localTimeSeconds) ? std::max(0.0, localTimeSeconds) : 0.0) * 60.0);
+    const double safeRate =
+        (std::isfinite(playbackRate) && playbackRate > 0.0) ? playbackRate : 1.0;
+    addField(QStringLiteral("dogsc-motion-frame-v1"));
+    addField(htmlSource);
+    addField(QString::number(width));
+    addField(QString::number(height));
+    addField(QString::number(quantizedFrame));
+    addField(QString::number(safeRate, 'f', 3));
+    return QString::fromLatin1(hash.result().toHex());
 }
 
 QString PreparedVideoCache::computeFingerprint(const ExportFingerprintInput &input) {
@@ -184,8 +216,42 @@ QString PreparedVideoCache::spansDirectory() const {
     return QDir(m_rootDir).filePath(QStringLiteral("spans"));
 }
 
+QString PreparedVideoCache::motionDirectory() const {
+    return QDir(m_rootDir).filePath(QStringLiteral("motion"));
+}
+
 QString PreparedVideoCache::spanEntryPathFor(const QString &spanFingerprint) const {
     return QDir(spansDirectory()).filePath(spanFingerprint + QStringLiteral(".dspan"));
+}
+
+QString PreparedVideoCache::motionEntryPathFor(const QString &motionFingerprint) const {
+    return QDir(motionDirectory()).filePath(motionFingerprint + QStringLiteral(".dmotion"));
+}
+
+QString PreparedVideoCache::metaPathFor(const QString &entryPath) {
+    return entryPath + QStringLiteral(".meta");
+}
+
+void PreparedVideoCache::writeProjectMeta(const QString &entryPath, const QString &projectTag) {
+    if (entryPath.isEmpty() || projectTag.trimmed().isEmpty())
+        return;
+    QFile f(metaPathFor(entryPath));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(projectTag.trimmed().toUtf8());
+        f.close();
+    }
+}
+
+QString PreparedVideoCache::readProjectMeta(const QString &entryPath) {
+    QFile f(metaPathFor(entryPath));
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(f.readAll()).trimmed();
+}
+
+bool PreparedVideoCache::removeEntryWithMeta(const QString &entryPath) {
+    QFile::remove(metaPathFor(entryPath));
+    return QFile::remove(entryPath);
 }
 
 bool PreparedVideoCache::hasSpan(const QString &spanFingerprint) const {
@@ -207,7 +273,7 @@ std::optional<QString> PreparedVideoCache::lookup(const QString &fingerprint) co
 }
 
 QString PreparedVideoCache::store(const QString &fingerprint, const QString &sourceFilePath,
-                                  qint64 maxBytes) {
+                                  qint64 maxBytes, const QString &projectTag) {
     if (fingerprint.isEmpty() || sourceFilePath.isEmpty())
         return {};
     const QFileInfo srcInfo(sourceFilePath);
@@ -224,6 +290,7 @@ QString PreparedVideoCache::store(const QString &fingerprint, const QString &sou
         QFile::remove(tempPath);
         return {};
     }
+    writeProjectMeta(targetPath, projectTag);
     if (maxBytes > 0)
         pruneToLimit(maxBytes);
     return targetPath;
@@ -231,7 +298,7 @@ QString PreparedVideoCache::store(const QString &fingerprint, const QString &sou
 
 bool PreparedVideoCache::storeSpanFrames(const QString &spanFingerprint, int width, int height,
                                          int fps, const QVector<QByteArray> &nv12Frames,
-                                         qint64 maxBytes) {
+                                         qint64 maxBytes, const QString &projectTag) {
     if (spanFingerprint.isEmpty() || width <= 0 || height <= 0 || fps <= 0 || nv12Frames.isEmpty())
         return false;
     QDir().mkpath(spansDirectory());
@@ -263,9 +330,49 @@ bool PreparedVideoCache::storeSpanFrames(const QString &spanFingerprint, int wid
         QFile::remove(tempPath);
         return false;
     }
+    writeProjectMeta(targetPath, projectTag);
     if (maxBytes > 0)
         pruneToLimit(maxBytes);
     return true;
+}
+
+bool PreparedVideoCache::hasMotionFrame(const QString &motionFingerprint) const {
+    if (motionFingerprint.isEmpty())
+        return false;
+    const QFileInfo fi(motionEntryPathFor(motionFingerprint));
+    return fi.exists() && fi.isFile() && fi.size() > 0;
+}
+
+bool PreparedVideoCache::storeMotionFrame(const QString &motionFingerprint, const QImage &argbFrame,
+                                          qint64 maxBytes, const QString &projectTag) {
+    if (motionFingerprint.isEmpty() || argbFrame.isNull())
+        return false;
+    QDir().mkpath(motionDirectory());
+    const QString targetPath = motionEntryPathFor(motionFingerprint);
+    const QString tempPath = targetPath + QStringLiteral(".tmp");
+    QFile::remove(tempPath);
+    if (!argbFrame.save(tempPath, "PNG"))
+        return false;
+    QFile::remove(targetPath);
+    if (!QFile::rename(tempPath, targetPath)) {
+        QFile::remove(tempPath);
+        return false;
+    }
+    writeProjectMeta(targetPath, projectTag);
+    if (maxBytes > 0)
+        pruneToLimit(maxBytes);
+    return true;
+}
+
+std::optional<QImage> PreparedVideoCache::loadMotionFrame(const QString &motionFingerprint) const {
+    if (motionFingerprint.isEmpty())
+        return std::nullopt;
+    const QString path = motionEntryPathFor(motionFingerprint);
+    QImage img(path, "PNG");
+    if (img.isNull())
+        return std::nullopt;
+    touchFileMtime(path);
+    return img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 
 std::optional<QVector<QByteArray>> PreparedVideoCache::loadSpanFrames(const QString &spanFingerprint,
@@ -319,7 +426,47 @@ QVector<QString> PreparedVideoCache::allCacheFilePaths() const {
              spans.entryInfoList(QStringList{QStringLiteral("*.dspan")}, QDir::Files))
             out.push_back(fi.absoluteFilePath());
     }
+    const QDir motion(motionDirectory());
+    if (motion.exists()) {
+        for (const QFileInfo &fi :
+             motion.entryInfoList(QStringList{QStringLiteral("*.dmotion")}, QDir::Files))
+            out.push_back(fi.absoluteFilePath());
+    }
     return out;
+}
+
+qint64 PreparedVideoCache::otherProjectsBytes(const QString &keepProjectTag) const {
+    const QString keep = keepProjectTag.trimmed();
+    qint64 total = 0;
+    for (const QString &p : allCacheFilePaths()) {
+        const QString owner = readProjectMeta(p);
+        if (keep.isEmpty() || owner != keep)
+            total += QFileInfo(p).size();
+    }
+    return total;
+}
+
+qint64 PreparedVideoCache::clearOtherProjects(const QString &keepProjectTag) {
+    const QString keep = keepProjectTag.trimmed();
+    qint64 freed = 0;
+    for (const QString &p : allCacheFilePaths()) {
+        const QString owner = readProjectMeta(p);
+        if (keep.isEmpty() || owner != keep) {
+            const qint64 sz = QFileInfo(p).size();
+            if (removeEntryWithMeta(p))
+                freed += sz;
+        }
+    }
+    return freed;
+}
+
+bool PreparedVideoCache::hasEnoughDiskSpace(qint64 minFreeBytes) const {
+    QDir().mkpath(m_rootDir);
+    const QStorageInfo storage(m_rootDir);
+    if (!storage.isValid() || !storage.isReady())
+        return true;
+    const qint64 avail = storage.bytesAvailable();
+    return avail < 0 || avail >= minFreeBytes;
 }
 
 int PreparedVideoCache::pruneToLimit(qint64 maxBytes) {
@@ -343,7 +490,7 @@ int PreparedVideoCache::pruneToLimit(qint64 maxBytes) {
     for (const QFileInfo &fi : entries) {
         if (total <= maxBytes)
             break;
-        if (QFile::remove(fi.absoluteFilePath())) {
+        if (removeEntryWithMeta(fi.absoluteFilePath())) {
             total -= fi.size();
             ++removed;
         }
@@ -365,7 +512,7 @@ int PreparedVideoCache::entryCount() const {
 bool PreparedVideoCache::clear() {
     bool ok = true;
     for (const QString &p : allCacheFilePaths()) {
-        if (!QFile::remove(p))
+        if (!removeEntryWithMeta(p))
             ok = false;
     }
     return ok;

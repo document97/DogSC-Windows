@@ -82,6 +82,7 @@ struct PointerEventRecorder::State {
     std::atomic<DWORD> threadId = 0;
     std::atomic<bool> stopping = false;
     bool recordKeyboardHints = false;
+    HWND targetWindowHwnd = nullptr;
     QMutex mutex;
     QString error;
     static thread_local State *current;
@@ -113,9 +114,22 @@ struct PointerEventRecorder::State {
         }
         return CallNextHookEx(nullptr, code, type, raw);
     }
+    static bool foregroundBelongsToTarget(HWND target) {
+        if (!target || !IsWindow(target))
+            return true;
+        HWND fg = GetForegroundWindow();
+        if (!fg)
+            return false;
+        if (fg == target)
+            return true;
+        if (GetAncestor(fg, GA_ROOTOWNER) == target || GetAncestor(fg, GA_ROOT) == target)
+            return true;
+        return GetWindow(fg, GW_OWNER) == target;
+    }
     static LRESULT CALLBACK keyboardHook(int code, WPARAM type, LPARAM raw) {
         if (code >= 0 && current && current->recordKeyboardHints &&
-            (type == WM_KEYDOWN || type == WM_SYSKEYDOWN)) {
+            (type == WM_KEYDOWN || type == WM_SYSKEYDOWN) &&
+            foregroundBelongsToTarget(current->targetWindowHwnd)) {
             const auto &kb = *reinterpret_cast<const KBDLLHOOKSTRUCT *>(raw);
             const DWORD vk = kb.vkCode;
             if (!isModifierVirtualKey(vk)) {
@@ -229,9 +243,11 @@ PointerEventRecorder::~PointerEventRecorder() {
     (void)stop();
 }
 std::optional<PointerRecordingStart> PointerEventRecorder::start(FrameProvider provider,
-                                                                 bool recordKeyboardHints) {
+                                                                 bool recordKeyboardHints,
+                                                                 quintptr targetWindowHandle) {
     (void)stop();
     d->recordKeyboardHints = recordKeyboardHints;
+    d->targetWindowHwnd = reinterpret_cast<HWND>(targetWindowHandle);
     {
         QMutexLocker lock(&d->mutex);
         d->error.clear();

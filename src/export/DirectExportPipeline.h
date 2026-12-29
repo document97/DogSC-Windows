@@ -95,6 +95,7 @@ struct ExportCallbacks {
     std::function<void(double)> progress;
     std::function<void(ExportStage)> stage;
     std::function<bool()> cancelled;
+    std::function<void(int cachedSpanHits, int totalSpans)> cacheReuse;
 };
 
 namespace DirectExportPipeline {

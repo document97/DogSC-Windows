@@ -475,6 +475,15 @@ Item {
                                         font.weight: Font.Medium
                                         color: theme.primaryText
                                     }
+                                    Text {
+                                        visible: exp.cacheReuseText.length > 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: exp.cacheReuseText
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        color: "#22C55E"
+                                    }
                                 }
                                 Text {
                                     anchors.right: parent.right

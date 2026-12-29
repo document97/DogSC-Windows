@@ -1553,6 +1553,14 @@ void EditorWindowController::requestShortcutCheatsheet() {
     emit shortcutCheatsheetRequested();
 }
 
+void EditorWindowController::toggleRecorderBar() {
+    emit toggleRecorderBarRequested();
+}
+
+void EditorWindowController::openShortcutsSettings() {
+    emit openShortcutsSettingsRequested();
+}
+
 void EditorWindowController::attachPreviewSurface(QObject *surfaceObj) {
     auto *item = qobject_cast<PreviewSurfaceItem *>(surfaceObj);
     if (m_previewSurface == item)

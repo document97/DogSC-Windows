@@ -390,6 +390,90 @@ void AppPreferences::rememberScreenMotionCreationStyle(const QJsonObject &style)
     if (screenStyleValid(style))
         setValue(screenKey, QJsonDocument(style).toJson(QJsonDocument::Compact));
 }
+std::optional<FocusEffect> AppPreferences::rememberedShotFocusEffect() const {
+    const auto raw = value(QStringLiteral("editor.shot-optics.focus-effect.v1")).toByteArray();
+    if (raw.isEmpty())
+        return std::nullopt;
+    const auto doc = QJsonDocument::fromJson(raw);
+    if (!doc.isObject())
+        return std::nullopt;
+    try {
+        auto eff = FocusEffect::decode(doc.object());
+        if (eff.isValid())
+            return eff;
+    } catch (const std::exception &) {
+    }
+    return std::nullopt;
+}
+void AppPreferences::rememberShotFocusEffect(const std::optional<FocusEffect> &effect) {
+    const QString key = QStringLiteral("editor.shot-optics.focus-effect.v1");
+    if (!effect || !effect->isValid()) {
+        if (m_settings) {
+            m_settings->remove(key);
+            emit changed(key);
+        }
+        return;
+    }
+    setValue(key, QJsonDocument(effect->encode()).toJson(QJsonDocument::Compact));
+}
+std::optional<double> AppPreferences::rememberedShotVignette() const {
+    const QVariant v = value(QStringLiteral("editor.shot-optics.vignette.v1"));
+    if (!v.isValid())
+        return std::nullopt;
+    const double d = v.toDouble();
+    if (!std::isfinite(d) || d <= 0.0)
+        return std::nullopt;
+    return std::clamp(d, 0.0, 1.0);
+}
+void AppPreferences::rememberShotVignette(std::optional<double> vignette) {
+    const QString key = QStringLiteral("editor.shot-optics.vignette.v1");
+    if (!vignette || !std::isfinite(*vignette) || *vignette <= 0.0) {
+        if (m_settings) {
+            m_settings->remove(key);
+            emit changed(key);
+        }
+        return;
+    }
+    setValue(key, std::clamp(*vignette, 0.0, 1.0));
+}
+QVariantMap AppPreferences::customShortcuts() const {
+    const auto raw = value(QStringLiteral("shortcuts.custom.v1")).toByteArray();
+    if (raw.isEmpty())
+        return {};
+    const auto doc = QJsonDocument::fromJson(raw);
+    if (!doc.isObject())
+        return {};
+    return doc.object().toVariantMap();
+}
+QString AppPreferences::customShortcut(const QString &actionId, const QString &fallback) const {
+    const auto map = customShortcuts();
+    const QString custom = map.value(actionId).toString().trimmed();
+    return custom.isEmpty() ? fallback : custom;
+}
+void AppPreferences::setCustomShortcut(const QString &actionId, const QString &keySequence) {
+    const QString id = actionId.trimmed();
+    if (id.isEmpty())
+        return;
+    QVariantMap map = customShortcuts();
+    const QString seq = keySequence.trimmed();
+    if (seq.isEmpty()) {
+        map.remove(id);
+    } else {
+        map.insert(id, seq);
+    }
+    setValue(QStringLiteral("shortcuts.custom.v1"),
+             QJsonDocument(QJsonObject::fromVariantMap(map)).toJson(QJsonDocument::Compact));
+}
+void AppPreferences::resetCustomShortcut(const QString &actionId) {
+    setCustomShortcut(actionId, {});
+}
+void AppPreferences::resetAllCustomShortcuts() {
+    const QString key = QStringLiteral("shortcuts.custom.v1");
+    if (m_settings) {
+        m_settings->remove(key);
+        emit changed(key);
+    }
+}
 StickerClip AppPreferences::stickerCreationDefaults() const {
     try {
         const auto document = QJsonDocument::fromJson(value(stickerKey).toByteArray());

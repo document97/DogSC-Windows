@@ -31,6 +31,15 @@ class VideoExporter : public QObject {
     const ExportStatus &status() const {
         return m_status;
     }
+    int cachedSpanHits() const {
+        return m_cachedSpanHits;
+    }
+    int totalSpans() const {
+        return m_totalSpans;
+    }
+    double cacheReuseRatio() const {
+        return m_totalSpans > 0 ? double(m_cachedSpanHits) / double(m_totalSpans) : 0.0;
+    }
     // The original plays a system sound when the preference allows it; the
     // shell supplies that policy here.
     void setCompletionSound(std::function<void()> sound) {
@@ -64,6 +73,8 @@ class VideoExporter : public QObject {
 
     bool m_isExporting = false;
     double m_progress = 0;
+    int m_cachedSpanHits = 0;
+    int m_totalSpans = 0;
     QString m_lastExportPath, m_errorMessage;
     ExportStatus m_status;
     ExportTimeEstimator m_estimator;
