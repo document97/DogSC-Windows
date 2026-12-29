@@ -2,6 +2,8 @@
 
 [DogSC](https://github.com/laogou717/dogsc) 的 **Windows x64 / C++20 / Qt 6 Quick / Direct3D 11** 移植版本。我有空或 issues、pull requests 中有合适内容时我会及时更新、同步上游作者仓库。如果文档有过时内容或疏漏请提醒我改正谢谢。图标未复用目前希望与原作者取得联系。
 
+> **项目主页（GitHub Pages）**：[https://document97.github.io/DogSC-Windows/](https://document97.github.io/DogSC-Windows/)（[English](https://document97.github.io/DogSC-Windows/en/)）
+>
 > **当前同步基线**：已跟进上游 [laogou717/dogsc](https://github.com/laogou717/dogsc) 至 **[v0.4.3](https://github.com/laogou717/dogsc/releases/tag/v0.4.3)**（Commit [`f57b469`](https://github.com/laogou717/dogsc/commit/f57b46968b81fbf4bed287fe6e5ee68eb65639bc)）。
 >
 > **版权与许可声明**：上游 macOS 原版作者为 **神烦老狗**，版权声明为 **Copyright (c) 2026 神烦老狗**，采用 MIT 许可。本仓库完整保留原版权与许可文本（见 [LICENSE](LICENSE)），第三方字体许可见 [resources/Fonts/LICENSE.txt](resources/Fonts/LICENSE.txt)；Qt 6 与系统组件分别适用各自许可协议。

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://document97.github.io/DogSC-Windows/sitemap.xml

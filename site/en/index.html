@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DogSC for Windows — Open-Source Windows Screen Recorder &amp; D3D11 Video Editor (Up to 165fps)</title>
+  <meta name="description" content="DogSC for Windows is a free, open-source native C++20, Qt 6, and Direct3D 11 screen recorder and studio video editor (synced to upstream DogSC v0.4.3). Features 24–165fps hardware encoding, auto cursor zoom, GPU camera beauty, zero-copy DXGI preview, and AI/MCP editing.">
+  <meta name="keywords" content="DogSC, DogSC Windows, Windows screen recorder, Screen Studio alternative for Windows, open source screen recorder, 165fps screen recording, D3D11 video editor, auto zoom screen recorder, MCP">
+  <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
+  <link rel="canonical" href="https://document97.github.io/DogSC-Windows/en/">
+  <link rel="alternate" hreflang="zh-CN" href="https://document97.github.io/DogSC-Windows/">
+  <link rel="alternate" hreflang="en" href="https://document97.github.io/DogSC-Windows/en/">
+  <link rel="alternate" hreflang="x-default" href="https://document97.github.io/DogSC-Windows/">
+  <!-- GOOGLE_SITE_VERIFICATION -->
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DogSC for Windows">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:title" content="DogSC for Windows — Open-Source Screen Recorder &amp; D3D11 Video Editor">
+  <meta property="og:description" content="Native C++20 / Qt 6 / Direct3D 11 Windows screen recorder and editor up to 165fps with auto-zoom, natural GPU beauty, zero-copy preview, and AI/MCP automation.">
+  <meta property="og:url" content="https://document97.github.io/DogSC-Windows/en/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="DogSC for Windows v0.4.3 — Open-Source Screen Recorder &amp; Video Editor">
+  <meta name="twitter:description" content="Native Windows x64 C++20 / Qt 6 / D3D11 screen recorder up to 165fps with auto-zoom, GPU beauty, zero-copy DXGI preview, and AI/MCP.">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "DogSC for Windows",
+    "alternateName": ["DogSC", "DogSC Windows"],
+    "url": "https://document97.github.io/DogSC-Windows/en/",
+    "downloadUrl": "https://github.com/document97/DogSC-Windows/releases/latest",
+    "softwareVersion": "0.4.3",
+    "operatingSystem": "Windows 10 (2004+), Windows 11 (x64)",
+    "applicationCategory": "MultimediaApplication",
+    "license": "https://github.com/document97/DogSC-Windows/blob/main/LICENSE",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "codeRepository": "https://github.com/document97/DogSC-Windows",
+    "description": "Native Windows x64 C++20, Qt 6, and Direct3D 11 port of DogSC with up to 165fps hardware recording, automatic cursor zoom, natural GPU camera beauty, zero-copy DXGI preview, multi-track timeline editing, and AI/MCP automation."
+  }
+  </script>
+
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b0c10;
+      --surface: #13151c;
+      --surface-raised: #1a1d27;
+      --border: rgba(255, 255, 255, 0.10);
+      --text: #f4f6fb;
+      --muted: #9aa3b2;
+      --accent: #f4f6fb;
+      --accent-ink: #0b0c10;
+      --red: #ff453a;
+      --blue: #3b82f6;
+      --radius: 14px;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f7fb;
+        --surface: #ffffff;
+        --surface-raised: #eef1f7;
+        --border: rgba(15, 23, 42, 0.10);
+        --text: #111827;
+        --muted: #4b5563;
+        --accent: #111827;
+        --accent-ink: #ffffff;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    a { color: inherit; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 60px; gap: 16px;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 10px;
+      font-weight: 700; font-size: 16px; text-decoration: none;
+    }
+    .dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 25%, transparent);
+    }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; color: var(--muted); }
+    .nav-links a { text-decoration: none; }
+    .nav-links a:hover { color: var(--text); }
+    .hero { padding: 72px 0 48px; text-align: center; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge strong { color: var(--text); }
+    h1 {
+      margin: 20px auto 16px; max-width: 820px;
+      font-size: clamp(30px, 5vw, 48px); line-height: 1.15; letter-spacing: -0.02em;
+    }
+    .subtitle { margin: 0 auto 28px; max-width: 720px; font-size: 16px; color: var(--muted); }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 16px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 12px 20px; border-radius: 10px; font-weight: 600; font-size: 14px;
+      text-decoration: none; border: 1px solid var(--border); background: var(--surface);
+      transition: transform 0.12s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+    .meta-note { font-size: 13px; color: var(--muted); }
+    .stats {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin: 36px 0 12px;
+    }
+    .stat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px; text-align: left;
+    }
+    .stat b { display: block; font-size: 22px; margin-bottom: 4px; }
+    .stat span { font-size: 13px; color: var(--muted); }
+    section { padding: 40px 0; }
+    h2 { font-size: 24px; margin: 0 0 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .download-box {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 24px;
+    }
+    .dl-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 16px; }
+    .dl-item {
+      background: var(--surface-raised); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px;
+    }
+    .dl-item a { font-weight: 600; text-decoration: none; color: var(--blue); }
+    .dl-item a:hover { text-decoration: underline; }
+    .dl-item p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+    footer {
+      border-top: 1px solid var(--border); padding: 28px 0 42px;
+      font-size: 13px; color: var(--muted);
+    }
+    footer .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    code {
+      font-family: Consolas, "Cascadia Code", monospace; font-size: 0.92em;
+      background: var(--surface-raised); padding: 2px 6px; border-radius: 5px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="./"><span class="dot" aria-hidden="true"></span>DogSC for Windows</a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#features">Features</a>
+        <a href="#download">Download v0.4.3</a>
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
+        <a href="../" hreflang="zh-CN">简体中文</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="badge">
+        <strong>v0.4.3</strong>
+        <span>Synced with laogou717/dogsc · MIT Open Source · Windows x64</span>
+      </div>
+      <h1>Native C++20 &amp; Direct3D 11 Screen Recorder and Studio Video Editor for Windows</h1>
+      <p class="subtitle">
+        DogSC for Windows brings the <a href="https://github.com/laogou717/dogsc">DogSC</a> workflow natively to Windows x64 — combining up to 165fps GPU-accelerated capture, automatic cursor zoom, natural GPU camera beauty, zero-copy DXGI preview, multi-track editing, and AI/MCP automation.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">Download Installer v0.4.3 (.exe)</a>
+        <a class="btn" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">Portable ZIP (.zip)</a>
+        <a class="btn" href="https://github.com/document97/DogSC-Windows">View Source on GitHub</a>
+      </div>
+      <p class="meta-note">Windows 10 (2004+) &amp; Windows 11 x64 · Per-user installer (no admin required) · Full English &amp; Chinese UI</p>
+
+      <div class="stats">
+        <div class="stat"><b>Up to 165 fps</b><span>7 frame-rate tiers with multi-GPU D3D11 / MF encoding</span></div>
+        <div class="stat"><b>0.0021 ms/frame</b><span>Zero-copy DXGI shared texture preview handoff</span></div>
+        <div class="stat"><b>10s GOP Cache</b><span>Fingerprinted export span reuse &amp; green pre-render cache</span></div>
+        <div class="stat"><b>MIT Licensed</b><span>Free &amp; open source, no watermarks, no subscriptions</span></div>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Key Capabilities</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>High-Refresh Hardware Capture</h3>
+          <p>Capture full display, single window, or custom area via WGC + D3D11 directly into Media Foundation H.264 / HEVC with <code>24/30/45/60/90/120/165 fps</code> and per-app WASAPI process-tree audio isolation.</p>
+        </article>
+        <article class="card">
+          <h3>Zero-Copy Preview &amp; Video Wallpapers</h3>
+          <p><code>ID3D11VideoProcessor</code> hardware preview downscaling, 3-slot DXGI shared textures, downsampled video-wallpaper blur, async PiP video decoding, and GPU UV camera cropping keep playback silky smooth.</p>
+        </article>
+        <article class="card">
+          <h3>Natural GPU Camera Beauty</h3>
+          <p>Single-pass D3D11 HLSL natural skin refinement backed by an asynchronous WinRT <code>FaceDetector</code> mask — clean, subtle results without slowing down capture.</p>
+        </article>
+        <article class="card">
+          <h3>Optics, Lens Textures &amp; Interaction Sounds</h3>
+          <p>Depth of field, vignette, motion blur, 6 lens textures (CRT, VHS, fisheye, film, macro, prism), 6 per-clip color grades, interaction click/typing sounds, and built-in Mono music tracks.</p>
+        </article>
+        <article class="card">
+          <h3>Studio Multi-Track Timeline</h3>
+          <p>Point and range markers (<code>point</code> / <code>note</code> / <code>done</code>), track locks, multi-selection batch inspector, selective attribute paste, in-editor voiceover recording, custom shortcuts, and unified Mono context menus.</p>
+        </article>
+        <article class="card">
+          <h3>AI Assistant, Speech Rough-Cut &amp; MCP</h3>
+          <p>Built-in SSE AI assistant with managed <code>Claude Code</code> / <code>Codex</code> / <code>Antigravity</code> CLI support, local acoustic pause/retake rough-cut, Whisper API / <code>whisper-cli</code> / SRT import, and <code>dogsc-cli.exe mcp</code>.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="download">
+      <h2>Download v0.4.3</h2>
+      <div class="download-box">
+        <div class="dl-list">
+          <div class="dl-item">
+            <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">DogSC-v0.4.3-win64-setup.exe</a>
+            <p>Recommended installer (24.3 MB): per-user install, <code>.dogsc</code> file association, and optional <code>dogsc-cli.exe</code> PATH integration.</p>
+          </div>
+          <div class="dl-item">
+            <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">DogSC-v0.4.3-win64-portable.zip</a>
+            <p>Portable bundle (34.0 MB): extract and run, bundled with Qt 6 and MSVC 2022 runtimes plus <code>dogsc-cli.exe</code>.</p>
+          </div>
+          <div class="dl-item">
+            <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">Release Notes &amp; SHA256SUMS.txt</a>
+            <p>Verify checksums, read the full changelog, or open issues on GitHub.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot">
+      <span>DogSC for Windows · MIT License · Upstream Copyright (c) 2026 神烦老狗</span>
+      <span>
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
+        <a href="https://github.com/document97/DogSC-Windows/releases">Releases</a> ·
+        <a href="https://github.com/laogou717/dogsc">Upstream macOS Repo</a> ·
+        <a href="../">简体中文</a>
+      </span>
+    </div>
+  </footer>
+</body>
+</html>
