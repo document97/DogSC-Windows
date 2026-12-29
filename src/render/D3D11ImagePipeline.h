@@ -1,5 +1,6 @@
 // Windows lowering infrastructure for DogSC's shared renderer. MIT; see LICENSE.
 #pragma once
+#include "SharedGpuFrame.h"
 #include "core/CameraBeauty.h"
 #include "core/Geometry.h"
 #include "core/ScreenOptics.h"
@@ -104,6 +105,7 @@ class D3D11ImagePipeline {
     void readbackNv12(const GpuImage &, QSize encodedSize, uchar *destination);
     ID3D11Device *device() const;
     ID3D11DeviceContext *context() const;
+    quint64 adapterLuid() const;
     static std::optional<QTransform> inverseProjection(const ProjectedScreenQuad &,
                                                        CompositionRect plane);
 
@@ -114,6 +116,9 @@ class D3D11ImagePipeline {
     GpuImage frameSurface(QSize pixels, CompositionRect extent = {});
     // A video frame uploaded into the pool (sRGB decode + premultiply).
     GpuImage uploadFrame(const QImage &);
+    // Zero-copy GPU-to-GPU import of a DXGI shared video frame (sRGB decode + premultiply).
+    // Returns an invalid GpuImage if the handle is invalid or on a different adapter LUID.
+    GpuImage importSharedFrame(const SharedGpuFrame &frame);
     // A cleared frame-scoped surface.
     GpuImage transparentFrame(QSize pixels, CompositionRect extent = {});
     // Keeps a frame-scoped result beyond the next beginFrame().

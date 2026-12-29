@@ -240,6 +240,7 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
     std::optional<PreparedBackground> m_prepared;
     QVector<PreviewEffectPrewarmSignature> m_preparedEffects;
     std::unique_ptr<WindowsFaceRegionTracker> m_faceTracker;
+    double m_lastBeautyReadbackTime = -1e9;
 
     void releaseGpu() {
         m_stickers.clear();
@@ -249,6 +250,7 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
         m_preparedEffects.clear();
         if (m_faceTracker)
             m_faceTracker->reset();
+        m_lastBeautyReadbackTime = -1e9;
         m_renderer.reset();
         m_gpu.reset();
     }
@@ -268,29 +270,63 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
         const auto &in = job.resources;
         const auto &sceneForBeauty = job.plan.scene;
         SharedFrameRenderResources resources;
-        resources.screen = in.screenIsClear ? m_gpu->transparentFrame(in.screen.size())
-                                            : m_gpu->uploadFrame(in.screen);
-        if (in.camera) {
-            QImage camera = *in.camera;
-            if (in.cameraContentCrop)
-                camera = camera.copy(
-                    CameraLetterboxAnalysis::pixelCropRect(camera.size(), *in.cameraContentCrop)
-                        .toAlignedRect());
-            if (sceneForBeauty.camera && sceneForBeauty.camera->beauty.isEnabled()) {
-                if (!m_faceTracker)
-                    m_faceTracker = std::make_unique<WindowsFaceRegionTracker>();
-                m_faceTracker->submitFrame(camera, sceneForBeauty.time);
-                resources.cameraFaceRegions = m_faceTracker->regionsAt(sceneForBeauty.time);
-            }
-            resources.camera = m_gpu->uploadFrame(camera);
-        } else if (sceneForBeauty.screen.beauty.isEnabled() && !in.screenIsClear &&
-                   !in.screen.isNull()) {
+        resources.allowBlockingHtmlRender = job.isPausedFrame;
+        if (in.screenIsClear) {
+            const QSize clearSize = (in.screenGpu && in.screenGpu->isValid()) ? in.screenGpu->size
+                                                                              : in.screen.size();
+            resources.screen = m_gpu->transparentFrame(clearSize);
+        } else if (in.screenGpu && in.screenGpu->isValid()) {
+            resources.screen = m_gpu->importSharedFrame(*in.screenGpu);
+            if (!resources.screen.isValid() && !in.screen.isNull())
+                resources.screen = m_gpu->uploadFrame(in.screen);
+        } else {
+            resources.screen = m_gpu->uploadFrame(in.screen);
+        }
+        const auto feedBeautyTracker = [&](const std::optional<QImage> &cpuImg,
+                                           const GpuImage &gpuImg) {
             if (!m_faceTracker)
                 m_faceTracker = std::make_unique<WindowsFaceRegionTracker>();
-            m_faceTracker->submitFrame(in.screen, sceneForBeauty.time);
+            if (cpuImg && !cpuImg->isNull()) {
+                m_faceTracker->submitFrame(*cpuImg, sceneForBeauty.time);
+            } else if (gpuImg.isValid() &&
+                       std::abs(sceneForBeauty.time - m_lastBeautyReadbackTime) >= 1.0 / 12.0) {
+                m_lastBeautyReadbackTime = sceneForBeauty.time;
+                const QSize sz = gpuImg.size;
+                const double scale =
+                    std::min(1.0, 320.0 / double(std::max({sz.width(), sz.height(), 1})));
+                const QSize thumbSize(std::max(16, int(std::lround(sz.width() * scale))),
+                                      std::max(16, int(std::lround(sz.height() * scale))));
+                const GpuImage thumb = m_gpu->resample(gpuImg, thumbSize, gpuImg.area());
+                m_faceTracker->submitFrame(m_gpu->readback(thumb), sceneForBeauty.time);
+            }
             resources.cameraFaceRegions = m_faceTracker->regionsAt(sceneForBeauty.time);
+        };
+        GpuImage cameraGpuImg;
+        if (in.cameraGpu && in.cameraGpu->isValid())
+            cameraGpuImg = m_gpu->importSharedFrame(*in.cameraGpu);
+        if (!cameraGpuImg.isValid() && in.camera && !in.camera->isNull())
+            cameraGpuImg = m_gpu->uploadFrame(*in.camera);
+        if (cameraGpuImg.isValid()) {
+            resources.camera = cameraGpuImg;
+            resources.cameraContentCrop = in.cameraContentCrop;
+            if (sceneForBeauty.camera && sceneForBeauty.camera->beauty.isEnabled())
+                feedBeautyTracker(in.camera, cameraGpuImg);
+        } else if (sceneForBeauty.screen.beauty.isEnabled() && !in.screenIsClear &&
+                   resources.screen.isValid()) {
+            const std::optional<QImage> screenCpu =
+                in.screen.isNull() ? std::nullopt : std::optional<QImage>(in.screen);
+            feedBeautyTracker(screenCpu, resources.screen);
         }
-        if (in.wallpaper) {
+        if (!in.usesPreparedBackground) {
+            m_wallpaper.reset();
+            if (in.wallpaperGpu && in.wallpaperGpu->isValid()) {
+                const GpuImage wp = m_gpu->importSharedFrame(*in.wallpaperGpu);
+                if (wp.isValid())
+                    resources.wallpaper = wp;
+            }
+            if (!resources.wallpaper && in.wallpaper && !in.wallpaper->isNull())
+                resources.wallpaper = m_gpu->uploadFrame(*in.wallpaper);
+        } else if (in.wallpaper && !in.wallpaper->isNull()) {
             if (!m_wallpaper || m_wallpaper->key != qint64(in.wallpaperRevision))
                 m_wallpaper = Cached{qint64(in.wallpaperRevision), m_gpu->upload(*in.wallpaper)};
             resources.wallpaper = m_wallpaper->image;

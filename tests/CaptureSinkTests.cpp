@@ -840,6 +840,54 @@ class CaptureSinkTests : public QObject {
             QVERIFY2(c2.blue() > 180 && c2.red() < 80, qPrintable(c2.name()));
         }
     }
+
+    void phase16VideoReaderHardwareScaleAndSharedGpuHandoffContract() {
+        if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST"))
+            QSKIP("No hardware GPU on headless CI; local hardware verification required");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString outPath = dir.filePath(QStringLiteral("phase16-1280x720.mp4"));
+        QImage greenImg(1280, 720, QImage::Format_RGBA8888);
+        greenImg.fill(QColor(35, 220, 60));
+        std::vector<uchar> greenNv12(1280 * 720 * 3 / 2);
+        convertToNv12(greenImg, {1280, 720}, greenNv12.data());
+        {
+            ExportMediaWriter writer(
+                outPath,
+                ExportVideoFormat{{1280, 720}, 60, 12000000, ExportVideoCodec::h264},
+                std::nullopt);
+            QVERIFY(writer.usesHardwareD3D());
+            const qint64 step = 10000000 / 60;
+            for (int i = 0; i < 30; ++i)
+                writer.appendNv12(greenNv12.data(), i * step, step);
+            writer.finish();
+        }
+
+        VideoReader reader(outPath);
+        reader.setMaxOutputSize(QSize(640, 360));
+        reader.setSharedGpuOutputEnabled(true);
+        const auto shared = reader.frameAt(0.1);
+        QVERIFY(shared.has_value());
+        if (reader.usesHardwareDecode()) {
+            QVERIFY(shared->gpuFrame && shared->gpuFrame->isValid());
+            QVERIFY(shared->image.isNull());
+            QCOMPARE(shared->gpuFrame->size, QSize(640, 360));
+            QVERIFY(shared->gpuFrame->adapterLuid != 0);
+        } else {
+            QVERIFY(!shared->image.isNull());
+            QVERIFY(shared->image.width() <= 640 && shared->image.height() <= 360);
+        }
+
+        // Switching back to CPU output mode still honors hardware downscale target size.
+        reader.setSharedGpuOutputEnabled(false);
+        const auto cpuFrame = reader.frameAt(0.2);
+        QVERIFY(cpuFrame.has_value());
+        QVERIFY(!cpuFrame->image.isNull());
+        QCOMPARE(cpuFrame->image.size(), QSize(640, 360));
+        const QColor c = cpuFrame->image.pixelColor(320, 180);
+        QVERIFY2(c.green() > 170 && c.red() < 90 && c.blue() < 110, qPrintable(c.name()));
+    }
 };
 QTEST_GUILESS_MAIN(CaptureSinkTests)
 #include "CaptureSinkTests.moc"

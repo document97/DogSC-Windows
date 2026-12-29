@@ -1,6 +1,11 @@
 #include "render/D3D11ImagePipeline.h"
 #include "render/SharedFrameBackground.h"
+#include "render/SharedFrameRenderer.h"
+#include <QElapsedTimer>
 #include <QtTest>
+#include <dxgi.h>
+#include <vector>
+#include <wrl/client.h>
 using namespace dogsc;
 class RenderTests : public QObject {
     Q_OBJECT
@@ -282,6 +287,140 @@ class RenderTests : public QObject {
         // Stripe boundary pixel should blend orange & blue instead of staying pure orange.
         const QColor edgePx = shutterOut.pixelColor(8, 48);
         QVERIFY(edgePx.red() > 60 && edgePx.blue() > 60);
+    }
+
+    void phase16ZeroCopyGpuHandoffDynamicUploadAndDownsampledBlurPerfContract() {
+        D3D11ImagePipeline gpu;
+        QVERIFY(gpu.adapterLuid() != 0);
+
+        // 1. DYNAMIC uploadFrame pixel parity + 60x 1080p timing.
+        QImage solid1080(1920, 1080, QImage::Format_RGBA8888);
+        solid1080.fill(QColor(42, 168, 224, 255));
+        gpu.beginFrame();
+        const auto uploaded = gpu.uploadFrame(solid1080);
+        QVERIFY(uploaded.isValid());
+        const QColor upPx = gpu.readback(uploaded).pixelColor(960, 540);
+        QVERIFY(std::abs(upPx.red() - 42) <= 2);
+        QVERIFY(std::abs(upPx.green() - 168) <= 2);
+        QVERIFY(std::abs(upPx.blue() - 224) <= 2);
+        QCOMPARE(upPx.alpha(), 255);
+
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 60; ++i) {
+            gpu.beginFrame();
+            QVERIFY(gpu.uploadFrame(solid1080).isValid());
+        }
+        const double uploadAvgMs = double(timer.nsecsElapsed()) / (60.0 * 1e6);
+        qInfo() << "[Phase16 Perf] DYNAMIC uploadFrame 1080p avg ms:" << uploadAvgMs;
+
+        // 2. Cross-device DXGI shared texture zero-copy import parity + LUID guard + 60x 1080p timing.
+        D3D11ImagePipeline producer;
+        QCOMPARE(producer.adapterLuid(), gpu.adapterLuid());
+        std::vector<uint32_t> bgra(1920u * 1080u, 0xFF2AA8E0u); // B=224, G=168, R=42, A=255
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 1920;
+        desc.Height = 1080;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+        D3D11_SUBRESOURCE_DATA initData{};
+        initData.pSysMem = bgra.data();
+        initData.SysMemPitch = 1920 * 4;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> sharedTex;
+        QCOMPARE(producer.device()->CreateTexture2D(&desc, &initData, &sharedTex), S_OK);
+        producer.context()->Flush();
+        Microsoft::WRL::ComPtr<IDXGIResource> dxgiRes;
+        QCOMPARE(sharedTex.As(&dxgiRes), S_OK);
+        HANDLE sharedHandle = nullptr;
+        QCOMPARE(dxgiRes->GetSharedHandle(&sharedHandle), S_OK);
+        QVERIFY(sharedHandle != nullptr);
+
+        SharedGpuFrame frame;
+        frame.sharedHandle = sharedHandle;
+        frame.adapterLuid = producer.adapterLuid();
+        frame.surfaceId = 4242;
+        frame.frameSerial = 1;
+        frame.size = QSize(1920, 1080);
+        frame.owner = std::shared_ptr<void>(sharedTex.Get(), [tex = sharedTex](void *) {});
+
+        gpu.beginFrame();
+        const auto imported = gpu.importSharedFrame(frame);
+        QVERIFY(imported.isValid());
+        const QColor impPx = gpu.readback(imported).pixelColor(960, 540);
+        QVERIFY(std::abs(impPx.red() - 42) <= 2);
+        QVERIFY(std::abs(impPx.green() - 168) <= 2);
+        QVERIFY(std::abs(impPx.blue() - 224) <= 2);
+        QCOMPARE(impPx.alpha(), 255);
+
+        SharedGpuFrame wrongAdapter = frame;
+        wrongAdapter.adapterLuid ^= 1ULL;
+        QVERIFY(!gpu.importSharedFrame(wrongAdapter).isValid());
+
+        timer.restart();
+        for (int i = 0; i < 60; ++i) {
+            gpu.beginFrame();
+            frame.frameSerial = quint64(i + 2);
+            QVERIFY(gpu.importSharedFrame(frame).isValid());
+        }
+        const double importAvgMs = double(timer.nsecsElapsed()) / (60.0 * 1e6);
+        qInfo() << "[Phase16 Perf] importSharedFrame 1080p avg ms:" << importAvgMs;
+
+        // 3. Downsampled SharedFrameBackground::wallpaper blur parity + timing.
+        SharedFrameBackground background(gpu);
+        gpu.beginFrame();
+        const auto wallSrc = gpu.uploadFrame(solid1080);
+        const auto blurred = background.wallpaper(wallSrc, QSize(1920, 1080), 28.0);
+        QVERIFY(blurred.isValid());
+        QCOMPARE(blurred.extent.width, 1920.0);
+        QCOMPARE(blurred.extent.height, 1080.0);
+        QVERIFY(blurred.size.width() < 1920 && blurred.size.height() < 1080);
+        const QImage blurImg = gpu.readback(blurred);
+        const QColor blurPx = blurImg.pixelColor(blurImg.width() / 2, blurImg.height() / 2);
+        QVERIFY(std::abs(blurPx.red() - 42) <= 4);
+        QVERIFY(std::abs(blurPx.green() - 168) <= 4);
+        QVERIFY(std::abs(blurPx.blue() - 224) <= 4);
+        QCOMPARE(blurPx.alpha(), 255);
+
+        timer.restart();
+        for (int i = 0; i < 30; ++i) {
+            gpu.beginFrame();
+            const auto srcLoop = gpu.uploadFrame(solid1080);
+            QVERIFY(background.wallpaper(srcLoop, QSize(1920, 1080), 28.0).isValid());
+        }
+        const double blurAvgMs = double(timer.nsecsElapsed()) / (30.0 * 1e6);
+        qInfo() << "[Phase16 Perf] downsampled wallpaper blur(28) 1080p avg ms:" << blurAvgMs;
+
+        // 4. GPU UV cameraContentCrop eliminates black letterbox bars without CPU QImage::copy.
+        QImage camImg(200, 100, QImage::Format_RGBA8888);
+        camImg.fill(Qt::black);
+        for (int y = 0; y < 100; ++y) {
+            for (int x = 50; x < 150; ++x) {
+                camImg.setPixelColor(x, y, QColor(30, 230, 40));
+            }
+        }
+        SharedFrameRenderer renderer(gpu);
+        FrameScene scene;
+        scene.canvasSize = QSizeF(200, 200);
+        scene.layerOrder = {FrameLayerRole::background, FrameLayerRole::camera};
+        FrameCameraScene cam;
+        cam.rect = {50, 50, 100, 100};
+        cam.opacity = 1.0;
+        scene.camera = cam;
+        gpu.beginFrame();
+        SharedFrameRenderResources res;
+        res.screen = gpu.transparentFrame({200, 200});
+        res.camera = gpu.uploadFrame(camImg);
+        res.cameraContentCrop = NormalizedCrop{0.25, 0.0, 0.5, 1.0};
+        const QImage camOut = gpu.readback(renderer.render(scene, res));
+        for (const int x : {55, 100, 145}) {
+            const QColor px = camOut.pixelColor(x, 100);
+            QVERIFY2(px.green() > 200 && px.red() < 60 && px.blue() < 70, qPrintable(px.name()));
+        }
     }
 };
 QTEST_GUILESS_MAIN(RenderTests)

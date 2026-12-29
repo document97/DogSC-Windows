@@ -6,8 +6,10 @@
 #pragma once
 #include "editor/EditorPlaybackController.h"
 #include "editor/TimelineAudio.h"
+#include "render/SharedGpuFrame.h"
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <thread>
 namespace dogsc {
 // A media file's first audio stream as interleaved float frames at a fixed
@@ -48,6 +50,7 @@ class WasapiAudioOutput {
 struct PlaybackVideoFrame {
     QImage image;
     double outputTime = 0;
+    std::optional<SharedGpuFrame> gpuFrame;
 };
 
 // What the renderer pulls from: decoded pictures on the output clock.

@@ -129,23 +129,24 @@ Column {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: languageMenu.open()
+                        onClicked: {
+                            const list = []
+                            const labels = language.labels
+                            for (let i = 0; i < labels.length; ++i) {
+                                const idx = i
+                                list.push({
+                                    text: labels[idx],
+                                    checked: idx === language.selection,
+                                    action: function() { language.select(idx) }
+                                })
+                            }
+                            languageMenu.openBelow(languageButton, list)
+                        }
                     }
                     ToolTipText { hovered: languageArea.containsMouse; text: qsTr("切换后立即生效，无需重新打开 DogSC") }
-                    Menu {
+                    EditorContextMenu {
                         id: languageMenu
-                        y: languageButton.height + 4
-                        Repeater {
-                            model: language.labels
-                            delegate: MenuItem {
-                                required property int index
-                                required property string modelData
-                                text: modelData
-                                checkable: true
-                                checked: index === language.selection
-                                onTriggered: language.select(index)
-                            }
-                        }
+                        parent: Overlay.overlay
                     }
                 }
             }

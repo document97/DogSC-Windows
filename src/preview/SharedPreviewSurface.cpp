@@ -2,8 +2,10 @@
 #include "editor/AppPreferences.h"
 #include "platform/windows/CursorAssetLibrary.h"
 #include "storage/ProjectMediaExchange.h"
+#include <QMetaObject>
 #include <QSet>
 #include <limits>
+#include <objbase.h>
 namespace dogsc {
 namespace {
 bool sameImage(const std::optional<QImage> &a, const std::optional<QImage> &b) {
@@ -34,7 +36,9 @@ SharedPreviewSurface::SharedPreviewSurface(SharedPreviewRenderBackend &backend, 
             [this] { renderCurrentFrame(); });
 }
 
-SharedPreviewSurface::~SharedPreviewSurface() = default;
+SharedPreviewSurface::~SharedPreviewSurface() {
+    clearOverlayCaches();
+}
 
 void SharedPreviewSurface::configurePlayback(EditorPlaybackController *controller,
                                              SharedPreviewPlaybackFrameProvider provider) {
@@ -65,13 +69,16 @@ void SharedPreviewSurface::invalidate() {
     m_pausedScreenImage.reset();
     m_pausedCameraImage.reset();
     m_screenFrame.reset();
+    m_screenGpuFrame.reset();
     m_cameraFrame.reset();
+    m_cameraGpuFrame.reset();
     m_screenFrameTime.reset();
     m_cameraFrameTime.reset();
     m_cameraFrameMediaGeneration.reset();
     m_cameraFrameDiscontinuityID.reset();
     m_wallpaperImage.reset();
     m_wallpaperFrame.reset();
+    m_wallpaperGpuFrame.reset();
     m_wallpaperVideoPath.clear();
     m_wallpaperVideoHasLiveFrame = false;
     m_wallpaperVideo.invalidate();
@@ -104,8 +111,10 @@ void SharedPreviewSurface::invalidate() {
 
 int SharedPreviewSurface::videoOverlayCachedFrameCount() const {
     int total = 0;
-    for (auto it = m_videoOverlayReaders.cbegin(); it != m_videoOverlayReaders.cend(); ++it)
+    for (auto it = m_videoOverlayReaders.cbegin(); it != m_videoOverlayReaders.cend(); ++it) {
+        std::lock_guard lock(it.value()->mutex);
         total += int(it.value()->frameBuckets.size());
+    }
     return total;
 }
 
@@ -150,14 +159,17 @@ void SharedPreviewSurface::update(const SharedPreviewInputs &in) {
         ++m_contentRevision;
     }
     if (!sameImage(m_pausedScreenImage, in.pausedScreenImage)) {
-        if (in.pausedScreenImage && !in.pausedScreenImage->isNull())
+        if (in.pausedScreenImage && !in.pausedScreenImage->isNull()) {
             m_screenFrame = in.pausedScreenImage;
+            m_screenGpuFrame.reset();
+        }
         m_pausedScreenImage = in.pausedScreenImage;
         ++m_contentRevision;
     }
     if (!sameImage(m_pausedCameraImage, in.pausedCameraImage)) {
         if (in.pausedCameraImage && !in.pausedCameraImage->isNull()) {
             m_cameraFrame = in.pausedCameraImage;
+            m_cameraGpuFrame.reset();
             if (in.renderTick) {
                 m_cameraFrameMediaGeneration = in.renderTick->mediaGeneration;
                 m_cameraFrameDiscontinuityID = in.renderTick->discontinuityID;
@@ -168,8 +180,10 @@ void SharedPreviewSurface::update(const SharedPreviewInputs &in) {
     }
     if (!sameImage(m_wallpaperImage, in.wallpaperImage)) {
         m_wallpaperImage = in.wallpaperImage;
-        if (m_wallpaperVideoPath.isEmpty() || !m_wallpaperVideoHasLiveFrame)
+        if (m_wallpaperVideoPath.isEmpty() || !m_wallpaperVideoHasLiveFrame) {
             m_wallpaperFrame = in.wallpaperImage;
+            m_wallpaperGpuFrame.reset();
+        }
         ++m_wallpaperRevision;
         ++m_contentRevision;
     }
@@ -179,6 +193,7 @@ void SharedPreviewSurface::update(const SharedPreviewInputs &in) {
         m_wallpaperVideo.configure(in.wallpaperVideoPath);
         // The movie's cached poster stays visible while its decoder primes.
         m_wallpaperFrame = in.wallpaperImage;
+        m_wallpaperGpuFrame.reset();
         ++m_wallpaperRevision;
         ++m_contentRevision;
     }
@@ -251,10 +266,9 @@ void SharedPreviewSurface::applyFrameContract(const std::optional<EditorPlayback
         m_effectPrewarmPlans.push_back(SharedPreviewFramePipeline::rasterPlan(prewarmPlan));
 }
 
-std::optional<QImage> SharedPreviewSurface::decodedFrame(EditorPlaybackVideoOutput *output,
-                                                         double itemTime,
-                                                         std::optional<double> &lastTime,
-                                                         bool allowCachedFrame) {
+std::optional<PlaybackVideoFrame> SharedPreviewSurface::decodedFrame(
+    EditorPlaybackVideoOutput *output, double itemTime, std::optional<double> &lastTime,
+    bool allowCachedFrame) {
     // The scene was evaluated from this exact controller tick: never sample
     // either transport clock independently.
     auto *windowsOutput = dynamic_cast<WindowsPlaybackVideoOutput *>(output);
@@ -267,7 +281,7 @@ std::optional<QImage> SharedPreviewSurface::decodedFrame(EditorPlaybackVideoOutp
     if (!isNew && allowCachedFrame)
         return std::nullopt;
     lastTime = frame->outputTime;
-    return frame->image;
+    return frame;
 }
 
 void SharedPreviewSurface::setSurfaceVisible(bool visible) {
@@ -310,62 +324,103 @@ void SharedPreviewSurface::renderCurrentFrame(std::optional<double> presentation
     }
     if (m_renderTick && m_screenOutput)
         if (auto decoded = decodedFrame(m_screenOutput.get(), m_renderTick->outputTime,
-                                        m_screenFrameTime, m_screenFrame.has_value())) {
-            m_screenFrame = std::move(decoded);
+                                        m_screenFrameTime,
+                                        m_screenFrame.has_value() || m_screenGpuFrame.has_value())) {
+            if (decoded->gpuFrame && decoded->gpuFrame->isValid()) {
+                m_screenGpuFrame = std::move(decoded->gpuFrame);
+                m_screenFrame.reset();
+            } else {
+                m_screenFrame = std::move(decoded->image);
+                m_screenGpuFrame.reset();
+            }
             ++m_contentRevision;
         }
     if (m_renderTick && m_renderTick->cameraIsAvailable && m_cameraOutput)
         if (auto decoded = decodedFrame(m_cameraOutput.get(), m_renderTick->outputTime,
-                                        m_cameraFrameTime, m_cameraFrame.has_value())) {
-            m_cameraFrame = std::move(decoded);
+                                        m_cameraFrameTime,
+                                        m_cameraFrame.has_value() || m_cameraGpuFrame.has_value())) {
+            if (decoded->gpuFrame && decoded->gpuFrame->isValid()) {
+                m_cameraGpuFrame = std::move(decoded->gpuFrame);
+                m_cameraFrame.reset();
+            } else {
+                m_cameraFrame = std::move(decoded->image);
+                m_cameraGpuFrame.reset();
+            }
             m_cameraFrameMediaGeneration = m_renderTick->mediaGeneration;
             m_cameraFrameDiscontinuityID = m_renderTick->discontinuityID;
             ++m_contentRevision;
         }
     if (m_renderTick)
-        if (auto frame = m_wallpaperVideo.copyFrame(m_renderTick->outputTime)) {
-            m_wallpaperFrame = std::move(frame);
+        if (auto frame = m_wallpaperVideo.copyWallpaperFrame(m_renderTick->outputTime)) {
+            if (frame->gpuFrame && frame->gpuFrame->isValid()) {
+                m_wallpaperGpuFrame = std::move(frame->gpuFrame);
+                m_wallpaperFrame.reset();
+            } else {
+                m_wallpaperFrame = std::move(frame->image);
+                m_wallpaperGpuFrame.reset();
+            }
             m_wallpaperVideoHasLiveFrame = true;
             ++m_wallpaperRevision;
             ++m_contentRevision;
         }
     // An exact paused decode stays the live-output fallback: the controller
     // releases its picture at Play, and this bridges to the first resumed one.
-    if (m_usesPausedFrame && m_pausedScreenImage)
+    if (m_usesPausedFrame && m_pausedScreenImage) {
         m_screenFrame = m_pausedScreenImage;
-    const auto screen = m_usesPausedFrame ? (m_pausedScreenImage ? m_pausedScreenImage
-                                                                 : m_screenFrame)
-                                          : m_screenFrame;
-    if (!screen) {
+        m_screenGpuFrame.reset();
+    }
+    std::optional<QImage> screen;
+    std::optional<SharedGpuFrame> screenGpu;
+    if (m_usesPausedFrame && m_pausedScreenImage) {
+        screen = m_pausedScreenImage;
+    } else if (m_screenGpuFrame && m_screenGpuFrame->isValid()) {
+        screenGpu = m_screenGpuFrame;
+    } else {
+        screen = m_screenFrame;
+    }
+    if (!screen && !screenGpu) {
         // A precise paused frame or the first output frame fills this soon.
         setSurfaceVisible(false);
         return;
     }
     std::optional<QImage> camera;
+    std::optional<SharedGpuFrame> cameraGpu;
     if (!m_suppressCameraContent && m_renderTick && m_renderTick->cameraIsAvailable) {
         const auto &tick = *m_renderTick;
         if (m_usesPausedFrame && m_pausedCameraImage) {
             m_cameraFrame = m_pausedCameraImage;
+            m_cameraGpuFrame.reset();
             m_cameraFrameMediaGeneration = tick.mediaGeneration;
             m_cameraFrameDiscontinuityID = tick.discontinuityID;
         }
+        const bool hasCachedCamera = m_cameraFrame.has_value() || m_cameraGpuFrame.has_value();
         const bool cachedBelongs = PreviewCameraFrameContinuityPolicy::canUseCachedFrame(
             m_cameraFrameMediaGeneration, m_cameraFrameDiscontinuityID, tick.mediaGeneration,
             tick.discontinuityID, !tick.isPlaying);
-        camera = m_usesPausedFrame
-                     ? (m_pausedCameraImage ? m_pausedCameraImage
-                                            : (cachedBelongs ? m_cameraFrame : std::nullopt))
-                     : (cachedBelongs ? m_cameraFrame : std::nullopt);
+        if (m_usesPausedFrame && m_pausedCameraImage) {
+            camera = m_pausedCameraImage;
+        } else if (cachedBelongs) {
+            if (m_cameraGpuFrame && m_cameraGpuFrame->isValid())
+                cameraGpu = m_cameraGpuFrame;
+            else
+                camera = m_cameraFrame;
+        }
     }
+    const bool hasCamera = camera.has_value() || cameraGpu.has_value();
     if (PreviewCameraFrameContinuityPolicy::shouldHoldPresentedFrame(
-            scene, m_renderTick && m_renderTick->cameraIsAvailable, camera.has_value()))
+            scene, m_renderTick && m_renderTick->cameraIsAvailable, hasCamera))
         return;
     PreviewFrameResources resources;
-    resources.screen = *screen;
+    if (screen)
+        resources.screen = *screen;
+    resources.screenGpu = screenGpu;
     resources.screenIsClear = m_suppressScreenContent;
     resources.camera = camera;
-    resources.cameraContentCrop = camera ? m_cameraContentCrop : std::nullopt;
+    resources.cameraGpu = cameraGpu;
+    resources.cameraContentCrop = hasCamera ? m_cameraContentCrop : std::nullopt;
     resources.wallpaper = m_wallpaperFrame;
+    resources.wallpaperGpu = m_wallpaperGpuFrame;
+    resources.wallpaperIsVideo = scene.background.source.isVideo();
     resources.wallpaperRevision = m_wallpaperRevision;
     // A decoded movie frame is a one-frame resource and the flow background
     // is animated: only time-invariant backgrounds are kept prepared.
@@ -398,45 +453,117 @@ void SharedPreviewSurface::renderCurrentFrame(std::optional<double> presentation
                     break;
                 m_videoOverlayReaders.remove(victim);
             }
-            try {
-                entry = std::make_shared<VideoOverlayCacheEntry>();
-                entry->reader = std::make_unique<VideoReader>(resolved);
-                m_videoOverlayReaders.insert(resolved, entry);
-            } catch (...) {
-                continue;
-            }
+            entry = std::make_shared<VideoOverlayCacheEntry>();
+            QPointer<SharedPreviewSurface> selfPtr(this);
+            std::weak_ptr<VideoOverlayCacheEntry> weakEntry(entry);
+            entry->worker = std::thread([weakEntry, resolved, selfPtr] {
+                const bool comOwned = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+                struct ComCleanup {
+                    bool owned;
+                    ~ComCleanup() {
+                        if (owned)
+                            CoUninitialize();
+                    }
+                } comCleanup{comOwned};
+                std::unique_ptr<VideoReader> reader;
+                try {
+                    reader = std::make_unique<VideoReader>(resolved);
+                    reader->setMaxOutputSize(QSize(1280, 720));
+                    reader->setInterruption([weakEntry] {
+                        auto locked = weakEntry.lock();
+                        if (!locked)
+                            return true;
+                        std::lock_guard guard(locked->mutex);
+                        return locked->stop;
+                    });
+                } catch (...) {
+                    return;
+                }
+                const double duration = std::max(reader->duration() - 1e-4, 0.0);
+                while (true) {
+                    double reqTime = 0.0;
+                    qint64 reqBucket = -1;
+                    {
+                        auto locked = weakEntry.lock();
+                        if (!locked)
+                            return;
+                        std::unique_lock ul(locked->mutex);
+                        locked->wake.wait(ul, [&] { return locked->stop || locked->hasPending; });
+                        if (locked->stop)
+                            return;
+                        reqTime = std::clamp(locked->pendingTime, 0.0, duration);
+                        reqBucket = locked->pendingBucket;
+                        locked->hasPending = false;
+                    }
+                    try {
+                        const auto decoded = reader->frameAt(reqTime, 0.03);
+                        if (decoded && !decoded->image.isNull()) {
+                            if (auto locked = weakEntry.lock()) {
+                                std::lock_guard guard(locked->mutex);
+                                locked->lastImage = decoded->image;
+                                locked->lastTime = reqTime;
+                                while (locked->frameBuckets.size() >= kMaxOverlayFramesPerSource) {
+                                    qint64 oldestBucket = -1;
+                                    quint64 oldestTick = std::numeric_limits<quint64>::max();
+                                    for (auto bit = locked->frameBuckets.cbegin();
+                                         bit != locked->frameBuckets.cend(); ++bit) {
+                                        if (bit.value().usedTick < oldestTick) {
+                                            oldestTick = bit.value().usedTick;
+                                            oldestBucket = bit.key();
+                                        }
+                                    }
+                                    if (oldestBucket < 0)
+                                        break;
+                                    locked->frameBuckets.remove(oldestBucket);
+                                }
+                                locked->frameBuckets.insert(
+                                    reqBucket, {decoded->image, ++locked->bucketTick});
+                            }
+                            if (selfPtr) {
+                                QMetaObject::invokeMethod(
+                                    selfPtr,
+                                    [selfPtr] {
+                                        if (!selfPtr)
+                                            return;
+                                        ++selfPtr->m_contentRevision;
+                                        selfPtr->renderCurrentFrame();
+                                    },
+                                    Qt::QueuedConnection);
+                            }
+                        }
+                    } catch (...) {
+                        return;
+                    }
+                }
+            });
+            m_videoOverlayReaders.insert(resolved, entry);
         }
         entry->lastUsedTick = ++m_videoOverlayTick;
-        const double end = std::max(entry->reader->duration() - 1e-4, 0.0);
-        const double target = std::clamp(vo.sourceTime, 0.0, end);
+        const double target = std::max(vo.sourceTime, 0.0);
         const qint64 bucket = qint64(std::llround(target * 30.0));
-        if (entry->lastImage.isNull() || std::abs(entry->lastTime - target) > 0.015) {
-            auto cachedIt = entry->frameBuckets.find(bucket);
-            if (cachedIt != entry->frameBuckets.end() && !cachedIt->image.isNull()) {
-                cachedIt->usedTick = ++m_videoOverlayTick;
-                entry->lastImage = cachedIt->image;
-                entry->lastTime = target;
-            } else if (const auto decoded = entry->reader->frameAt(target, 0.03)) {
-                entry->lastImage = decoded->image;
-                entry->lastTime = target;
-                while (entry->frameBuckets.size() >= kMaxOverlayFramesPerSource) {
-                    qint64 oldestBucket = -1;
-                    quint64 oldestTick = std::numeric_limits<quint64>::max();
-                    for (auto bit = entry->frameBuckets.cbegin(); bit != entry->frameBuckets.cend(); ++bit) {
-                        if (bit.value().usedTick < oldestTick) {
-                            oldestTick = bit.value().usedTick;
-                            oldestBucket = bit.key();
-                        }
-                    }
-                    if (oldestBucket < 0)
-                        break;
-                    entry->frameBuckets.remove(oldestBucket);
+        QImage overlayImage;
+        bool needDecode = false;
+        {
+            std::lock_guard lock(entry->mutex);
+            if (entry->lastImage.isNull() || std::abs(entry->lastTime - target) > 0.015) {
+                auto cachedIt = entry->frameBuckets.find(bucket);
+                if (cachedIt != entry->frameBuckets.end() && !cachedIt->image.isNull()) {
+                    cachedIt->usedTick = ++entry->bucketTick;
+                    entry->lastImage = cachedIt->image;
+                    entry->lastTime = target;
+                } else {
+                    entry->pendingTime = target;
+                    entry->pendingBucket = bucket;
+                    entry->hasPending = true;
+                    needDecode = true;
                 }
-                entry->frameBuckets.insert(bucket, {decoded->image, ++m_videoOverlayTick});
             }
+            overlayImage = entry->lastImage;
         }
-        if (!entry->lastImage.isNull())
-            resources.videoOverlays.insert(vo.id, entry->lastImage);
+        if (needDecode)
+            entry->wake.notify_one();
+        if (!overlayImage.isNull())
+            resources.videoOverlays.insert(vo.id, overlayImage);
     }
     // Prune inactive overlay readers when more than 4 readers are resident.
     if (m_videoOverlayReaders.size() > 4) {

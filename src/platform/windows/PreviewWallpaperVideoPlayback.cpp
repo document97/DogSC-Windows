@@ -6,8 +6,9 @@
 #include <objbase.h>
 namespace dogsc {
 namespace {
-// Decoded pictures kept ahead of the output clock while playing.
-constexpr size_t playbackLookahead = 3;
+// Decoded pictures kept ahead of the output clock while playing (<= 2 so the 3-slot
+// DXGI shared texture ring always has a free write slot).
+constexpr size_t playbackLookahead = 2;
 struct ComScope {
     bool owned = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
     ~ComScope() {
@@ -51,6 +52,12 @@ void PreviewWallpaperVideoPlayback::configure(const QString &path) {
         m_request = {1, latest ? latest->outputTime : 0, latest && latest->isPlaying};
     }
     m_worker = std::thread([this, path] { run(path); });
+}
+
+void PreviewWallpaperVideoPlayback::setMaxOutputSize(QSize maxSize) {
+    std::lock_guard lock(m_mutex);
+    if (maxSize.isValid() && maxSize.width() > 0 && maxSize.height() > 0)
+        m_maxOutputSize = maxSize;
 }
 
 void PreviewWallpaperVideoPlayback::invalidate() {
@@ -122,7 +129,7 @@ void PreviewWallpaperVideoPlayback::requestSeek(double target, bool playing) {
     m_wake.notify_all();
 }
 
-std::optional<QImage> PreviewWallpaperVideoPlayback::copyFrame(double outputTime) {
+std::optional<WallpaperVideoFrame> PreviewWallpaperVideoPlayback::copyWallpaperFrame(double outputTime) {
     std::unique_lock lock(m_mutex);
     if (!(m_duration > 0) || m_frames.empty())
         return std::nullopt;
@@ -144,7 +151,14 @@ std::optional<QImage> PreviewWallpaperVideoPlayback::copyFrame(double outputTime
     if (!due || (m_lastCopiedTime && *m_lastCopiedTime == due->time))
         return std::nullopt;
     m_lastCopiedTime = due->time;
-    return due->image;
+    return WallpaperVideoFrame{std::move(due->image), std::move(due->gpuFrame)};
+}
+
+std::optional<QImage> PreviewWallpaperVideoPlayback::copyFrame(double outputTime) {
+    auto frame = copyWallpaperFrame(outputTime);
+    if (!frame || frame->image.isNull())
+        return std::nullopt;
+    return std::move(frame->image);
 }
 
 void PreviewWallpaperVideoPlayback::run(QString path) {
@@ -153,6 +167,13 @@ void PreviewWallpaperVideoPlayback::run(QString path) {
     std::unique_ptr<VideoReader> reader;
     try {
         reader = std::make_unique<VideoReader>(path);
+        QSize maxSize;
+        {
+            std::lock_guard lock(m_mutex);
+            maxSize = m_maxOutputSize;
+        }
+        reader->setMaxOutputSize(maxSize);
+        reader->setSharedGpuOutputEnabled(true);
         reader->setInterruption([this] {
             std::lock_guard lock(m_mutex);
             return m_stop;
@@ -177,7 +198,7 @@ void PreviewWallpaperVideoPlayback::run(QString path) {
         if (previousTime && time > *previousTime)
             m_frameInterval = std::clamp(time - *previousTime, 1.0 / 240, 1.0 / 10);
         previousTime = time;
-        m_frames.push_back({frame.image, time});
+        m_frames.push_back({frame.image, frame.gpuFrame, time});
     };
     try {
         while (true) {
