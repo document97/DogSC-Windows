@@ -93,6 +93,7 @@ SharedFrameRenderer::SharedFrameRenderer(D3D11ImagePipeline &gpu) : m_gpu(gpu), 
 void SharedFrameRenderer::resetCaches() {
     m_masks.clear();
     m_texts.clear();
+    m_lastHtmlByClip.clear();
     m_maskCost = m_textCost = 0;
     m_background.resetCache();
 }
@@ -317,7 +318,8 @@ GpuImage SharedFrameRenderer::render(const FrameScene &scene,
                 !resources.camera->isValid())
                 continue;
             const auto layer = renderCamera(*scene.camera, *resources.camera, pixels,
-                                            cameraVisibility, resources.cameraFaceRegions);
+                                            cameraVisibility, resources.cameraFaceRegions,
+                                            resources.cameraContentCrop);
             if (!layer.isValid())
                 continue;
             visibleCameraLayer = layer;
@@ -373,7 +375,7 @@ GpuImage SharedFrameRenderer::render(const FrameScene &scene,
                 for (const auto &anim : scene.animations) {
                     if (anim.aboveCamera != aboveCameraPass)
                         continue;
-                    renderAnimation(stage, anim, canvas);
+                    renderAnimation(stage, anim, canvas, resources.allowBlockingHtmlRender);
                 }
             };
             // Overlays marked below-camera render before the camera layer.
@@ -1051,7 +1053,8 @@ void SharedFrameRenderer::applyingSpotlights(GpuImage &result, const FrameScene 
 
 GpuImage SharedFrameRenderer::renderCamera(const FrameCameraScene &scene, const GpuImage &source,
                                            QSize pixels, double visibility,
-                                           const QVector<CameraBeautyFaceRegion> &faceRegions) {
+                                           const QVector<CameraBeautyFaceRegion> &faceRegions,
+                                           const std::optional<NormalizedCrop> &cameraContentCrop) {
     const CompositionRect canvas{0, 0, double(pixels.width()), double(pixels.height())};
     const auto contentRect = scene.rect;
     const auto cameraMask = roundedMask(contentRect, scene.cornerRadius);
@@ -1060,17 +1063,26 @@ GpuImage SharedFrameRenderer::renderCamera(const FrameCameraScene &scene, const 
         scene.borderWidth > 0
             ? roundedMask(borderOuterRect, scene.cornerRadius + scene.borderWidth)
             : cameraMask;
-    const QSizeF size(source.size);
-    const auto contentFill = scene.contentFill
-                                 ? scene.contentFill
-                                 : cameraContentFill(size.width(), size.height(), scene.rect);
+    const QSizeF rawSize(source.size);
+    const CompositionRect letterboxCrop =
+        cameraContentCrop ? sourceCropRect(rawSize, *cameraContentCrop)
+                          : CompositionRect{0, 0, rawSize.width(), rawSize.height()};
+    const QSizeF effectiveSize(std::max(letterboxCrop.width, 1.0),
+                               std::max(letterboxCrop.height, 1.0));
+    const auto contentFill =
+        scene.contentFill ? scene.contentFill
+                          : cameraContentFill(effectiveSize.width(), effectiveSize.height(),
+                                              scene.rect);
     if (!contentFill)
         return {};
     // The track-declared aperture maps onto the actual decoded extent, which
     // may differ after clean-aperture handling or letterbox cropping.
-    const auto sourceCrop = cameraSourceCropRect(size, *contentFill);
+    const auto sourceCrop = cameraSourceCropRect(effectiveSize, *contentFill);
     if (!sourceCrop)
         return {};
+    const CompositionRect combinedCrop{letterboxCrop.x + sourceCrop->x,
+                                       letterboxCrop.y + sourceCrop->y, sourceCrop->width,
+                                       sourceCrop->height};
     auto layer = m_gpu.frameSurface(pixels, canvas);
     if (scene.shadow && scene.shadow->opacity > 0) {
         auto mask = fill(Qt::white);
@@ -1091,7 +1103,7 @@ GpuImage SharedFrameRenderer::renderCamera(const FrameCameraScene &scene, const 
         cameraSource = m_gpu.applyScreenOptics(cameraSource, ScreenLook{}, scene.pictureColor);
     GpuLayer placed = imageLayer(cameraSource);
     placed.destination = contentRect;
-    placed.normalizedSource = normalizedIn(*sourceCrop, size);
+    placed.normalizedSource = normalizedIn(combinedCrop, rawSize);
     placed.clampsSource = true;
     placed.mirrored = scene.isMirrored;
     placed.mask = cameraMask;
@@ -1329,7 +1341,7 @@ void SharedFrameRenderer::renderSubtitle(GpuImage &target, const FrameSubtitleSc
 }
 
 void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimationScene &anim,
-                                          CompositionRect canvas) {
+                                          CompositionRect canvas, bool allowBlockingHtmlRender) {
     if (anim.opacity <= .001 || canvas.width < 16 || canvas.height < 16)
         return;
     const double cardW = std::clamp(canvas.width * anim.width, 64.0, canvas.width * 1.2);
@@ -1357,6 +1369,9 @@ void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimation
                                     .arg(imgW)
                                     .arg(imgH)
                                     .arg(qTime);
+        const QString clipKey = !anim.id.isEmpty()
+                                    ? anim.id
+                                    : QStringLiteral("htmlclip|%1").arg(qHash(effectiveHtml));
         auto foundHtml = m_texts.find(htmlKey);
         GpuImage htmlImage;
         double w = double(imgW);
@@ -1366,10 +1381,22 @@ void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimation
             htmlImage = foundHtml->image;
             w = foundHtml->width;
             h = foundHtml->height;
+            m_lastHtmlByClip.insert(clipKey, *foundHtml);
         } else {
-            QImage raster = WebView2HtmlRenderer::shared().render(
-                effectiveHtml, imgW, imgH, anim.localTime, anim.enterProgress,
-                std::max(anim.duration, 0.1));
+            QImage raster;
+            if (allowBlockingHtmlRender) {
+                raster = WebView2HtmlRenderer::shared().render(
+                    effectiveHtml, imgW, imgH, anim.localTime, anim.enterProgress,
+                    std::max(anim.duration, 0.1));
+            } else {
+                raster = WebView2HtmlRenderer::shared().tryGetCached(effectiveHtml, imgW, imgH,
+                                                                     anim.localTime);
+                if (raster.isNull()) {
+                    WebView2HtmlRenderer::shared().warmAsync(
+                        effectiveHtml, imgW, imgH, anim.localTime, anim.enterProgress,
+                        std::max(anim.duration, 0.1));
+                }
+            }
             if (!raster.isNull()) {
                 CachedTexture entry{m_gpu.upload(raster), raster.width(), raster.height(), 0,
                                     qint64(raster.width()) * raster.height() * 4, ++m_tick};
@@ -1379,6 +1406,12 @@ void SharedFrameRenderer::renderAnimation(GpuImage &target, const FrameAnimation
                 htmlImage = foundHtml->image;
                 w = foundHtml->width;
                 h = foundHtml->height;
+                m_lastHtmlByClip.insert(clipKey, entry);
+            } else if (!allowBlockingHtmlRender && m_lastHtmlByClip.contains(clipKey)) {
+                const auto &prev = m_lastHtmlByClip[clipKey];
+                htmlImage = prev.image;
+                w = prev.width;
+                h = prev.height;
             } else {
                 // Transient fallback card: intentionally NOT cached in m_texts so re-entering
                 // the animation clip or recovering WebView2 immediately renders the real frame.

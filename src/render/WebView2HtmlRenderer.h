@@ -46,6 +46,12 @@ class WebView2HtmlRenderer {
     // Uses a thread-safe LRU frame cache keyed by content hash + size + quantized time.
     QImage render(const QString &html, int width, int height, double localTime,
                   double progress, double duration, int timeoutMs = 4500);
+    // Non-blocking lookup in RAM cache. Returns a null QImage on miss.
+    QImage tryGetCached(const QString &html, int width, int height, double localTime);
+    // Enqueues an asynchronous off-thread render without blocking the caller
+    // (coalesces duplicate keys and bounds queue depth).
+    void warmAsync(const QString &html, int width, int height, double localTime,
+                   double progress, double duration);
 
     QImage getCachedFrame(const QString &key);
     void putCachedFrame(const QString &key, const QImage &image);

@@ -442,6 +442,7 @@ class EditorTimelineController : public QObject {
     void zoomChanged();
     void visibilityChanged();
     void preferencesChanged();
+    void playbackTimeChanged();
     void selectionOrTimeChanged();
     void clipboardChanged();
     void snapChanged();
@@ -469,6 +470,11 @@ class EditorTimelineController : public QObject {
     qint64 m_trackVisibility = EditorTimelineTrackVisibility::zoomVisible;
     bool m_audioTrackVisible = false;
     bool m_subtitleTrackVisible = false;
+    bool m_hasCachedTimeEditability = false;
+    bool m_cachedCanSplit = false;
+    bool m_cachedCanFreeze = false;
+    bool m_cachedCanDelete = false;
+    QString m_cachedActiveSegmentId;
     QSet<QString> m_selectedPrimaryIds;
     QVector<EditorSelection> m_multiSelection;
     bool isMultiSelected(EditorSelection::Kind kind, const QString &id) const;

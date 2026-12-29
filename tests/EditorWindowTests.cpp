@@ -27,6 +27,7 @@
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTcpSocket>
@@ -2724,6 +2725,67 @@ class EditorWindowTests : public QObject {
         }
         QVERIFY(keptManualCue);
         QVERIFY(importedNewCue);
+    }
+
+    void phase16ContextMenuAndTimelineSignalStormContract() {
+        // 1. EditorContextMenu.qml compiles cleanly with 0 QML errors.
+        qmlRegisterType<AppLineIcon>("DogSC", 1, 0, "AppLineIcon");
+        QQmlApplicationEngine engine;
+        QQmlComponent menuComp(&engine, QUrl(QStringLiteral("qrc:/dogsc/qml/EditorContextMenu.qml")));
+        QVERIFY2(menuComp.status() == QQmlComponent::Ready, qPrintable(menuComp.errorString()));
+
+        // 2. EditorTimelineView.qml and SettingsGeneralPage.qml contain 0 raw Qt Quick Menu blocks.
+        const QStringList auditedQmls = {
+            QStringLiteral(":/dogsc/qml/EditorTimelineView.qml"),
+            QStringLiteral(":/dogsc/qml/SettingsGeneralPage.qml"),
+        };
+        const QRegularExpression rawMenuRe(QStringLiteral("\\bMenu\\s*\\{"));
+        for (const QString &resPath : auditedQmls) {
+            QFile f(resPath);
+            QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(resPath));
+            const QString src = QString::fromUtf8(f.readAll());
+            QVERIFY2(!rawMenuRe.match(src).hasMatch(), qPrintable(resPath));
+        }
+
+        // 3. Steady 60Hz playback ticks emit playbackTimeChanged without spamming selectionOrTimeChanged.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("phase16-tl"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("p16.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 12.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *tl = editor.timeline();
+        QVERIFY(tl != nullptr);
+        // Prime initial segment cache once before measuring steady-state 60Hz ticks.
+        tl->notifyPlaybackTimeChanged();
+
+        QSignalSpy timeSpy(tl, &EditorTimelineController::playbackTimeChanged);
+        QSignalSpy selectionSpy(tl, &EditorTimelineController::selectionOrTimeChanged);
+        for (int i = 0; i < 60; ++i) {
+            tl->notifyPlaybackTimeChanged();
+        }
+        QCOMPARE(timeSpy.count(), 60);
+        QVERIFY2(selectionSpy.count() <= 2,
+                 qPrintable(QStringLiteral("selectionOrTimeChanged fired %1 times").arg(selectionSpy.count())));
     }
 };
 

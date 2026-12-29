@@ -16,6 +16,12 @@ Item {
     readonly property real primaryH: 68
     readonly property real laneH: 34
 
+    // Shared Mono-themed right-click context menu for all timeline lanes.
+    EditorContextMenu {
+        id: timelineContextMenu
+        parent: Overlay.overlay
+    }
+
     // Empty-lane drag creation preview state.
     property string createLane: ""
     property real createStart: 0
@@ -1004,7 +1010,21 @@ Item {
                                             if (draggingReorder) return
                                             if (mouse.button === Qt.RightButton) {
                                                 tl.selectPrimarySegment(segItem.modelData.id, false, false)
-                                                segMenu.popup()
+                                                const sid = segItem.modelData.id
+                                                const detached = !!segItem.modelData.audioDetached
+                                                timelineContextMenu.popupAt(segItem, mouse.x, mouse.y, [
+                                                    { text: qsTr("在播放头处分割"), shortcut: "S", action: function() { tl.splitAtPlayhead() } },
+                                                    { text: qsTr("在播放头处定格"), enabled: tl.canFreeze, action: function() { tl.freezePrimarySegmentAtPlayhead(sid) } },
+                                                    { text: qsTr("分离音频"), visible: !detached, enabled: tl.hasAudioWaveforms, action: function() { tl.detachAudioFromSegment(sid) } },
+                                                    { text: qsTr("重新关联到原视频"), visible: detached, action: function() { tl.reattachAudioForId(sid) } },
+                                                    { separator: true },
+                                                    { text: "0.5×", action: function() { tl.setPrimarySegmentRate(sid, 0.5) } },
+                                                    { text: "1×", action: function() { tl.setPrimarySegmentRate(sid, 1.0) } },
+                                                    { text: "1.5×", action: function() { tl.setPrimarySegmentRate(sid, 1.5) } },
+                                                    { text: "2×", action: function() { tl.setPrimarySegmentRate(sid, 2.0) } },
+                                                    { separator: true },
+                                                    { text: qsTr("删除主片段"), danger: true, action: function() { tl.removePrimarySegmentById(sid) } }
+                                                ])
                                                 return
                                             }
                                             if (mouse.modifiers & Qt.AltModifier) {
@@ -1059,29 +1079,7 @@ Item {
                                         }
                                     }
 
-                                    Menu {
-                                        id: segMenu
-                                        MenuItem { text: qsTr("在播放头处分割"); onTriggered: tl.splitAtPlayhead() }
-                                        MenuItem { text: qsTr("在播放头处定格"); enabled: tl.canFreeze; onTriggered: tl.freezePrimarySegmentAtPlayhead(segItem.modelData.id) }
-                                        MenuItem {
-                                            text: qsTr("分离音频")
-                                            visible: !segItem.modelData.audioDetached
-                                            enabled: tl.hasAudioWaveforms
-                                            onTriggered: tl.detachAudioFromSegment(segItem.modelData.id)
-                                        }
-                                        MenuItem {
-                                            text: qsTr("重新关联到原视频")
-                                            visible: !!segItem.modelData.audioDetached
-                                            onTriggered: tl.reattachAudioForId(segItem.modelData.id)
-                                        }
-                                        MenuSeparator {}
-                                        MenuItem { text: "0.5×"; onTriggered: tl.setPrimarySegmentRate(segItem.modelData.id, 0.5) }
-                                        MenuItem { text: "1×"; onTriggered: tl.setPrimarySegmentRate(segItem.modelData.id, 1.0) }
-                                        MenuItem { text: "1.5×"; onTriggered: tl.setPrimarySegmentRate(segItem.modelData.id, 1.5) }
-                                        MenuItem { text: "2×"; onTriggered: tl.setPrimarySegmentRate(segItem.modelData.id, 2.0) }
-                                        MenuSeparator {}
-                                        MenuItem { text: qsTr("删除主片段"); onTriggered: tl.removePrimarySegmentById(segItem.modelData.id) }
-                                    }
+                                    // Right trim handle replaced segMenu cleanly.
                                 }
                             }
 
@@ -1226,7 +1224,14 @@ Item {
                                         } else {
                                             menuClipId = ""
                                         }
-                                        zLaneMenu.popup()
+                                        timelineContextMenu.popupAt(zoomLaneMa, mouse.x, mouse.y, [
+                                            { text: qsTr("在此处添加缩放动画"), visible: zoomLaneMa.menuClipId === "", action: function() { tl.createZoomRange(zoomLaneMa.menuClickTime, zoomLaneMa.menuClickTime) } },
+                                            { text: qsTr("复制片段"), visible: zoomLaneMa.menuClipId !== "", shortcut: "Ctrl+C", action: function() { tl.copySelectedClip() } },
+                                            { text: qsTr("粘贴片段"), enabled: tl.hasCopiedClip, shortcut: "Ctrl+V", action: function() { tl.pasteClipAtPlayhead() } },
+                                            { text: qsTr("粘贴属性"), visible: zoomLaneMa.menuClipId !== "", enabled: tl.canPasteAttributes, action: function() { tl.pasteAttributesToSelection() } },
+                                            { separator: true, visible: zoomLaneMa.menuClipId !== "" },
+                                            { text: qsTr("删除缩放动画"), visible: zoomLaneMa.menuClipId !== "", danger: true, action: function() { tl.removeZoomById(zoomLaneMa.menuClipId) } }
+                                        ])
                                         return
                                     }
                                     startDocX = mouse.x
@@ -1291,15 +1296,6 @@ Item {
                                 onExited: if (!pressed) { hoverId = ""; hoverMode = "" }
                             }
 
-                            Menu {
-                                id: zLaneMenu
-                                MenuItem { visible: zoomLaneMa.menuClipId === ""; height: visible ? implicitHeight : 0; text: qsTr("在此处添加缩放动画"); onTriggered: tl.createZoomRange(zoomLaneMa.menuClickTime, zoomLaneMa.menuClickTime) }
-                                MenuItem { visible: zoomLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
-                                MenuItem { text: qsTr("粘贴片段"); enabled: tl.hasCopiedClip; onTriggered: tl.pasteClipAtPlayhead() }
-                                MenuItem { visible: zoomLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
-                                MenuSeparator { visible: zoomLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0 }
-                                MenuItem { visible: zoomLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("删除缩放动画"); onTriggered: tl.removeZoomById(zoomLaneMa.menuClipId) }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 
@@ -1382,7 +1378,15 @@ Item {
                                         menuClickTime = root.timeForDocX(mouse.x)
                                         if (hit) { menuClipId = hit.clip.id; tl.selectScreenMotion(hit.clip.id) }
                                         else menuClipId = ""
-                                        smLaneMenu.popup(); return
+                                        timelineContextMenu.popupAt(smLaneMa, mouse.x, mouse.y, [
+                                            { text: qsTr("在此处添加屏幕 3D"), visible: smLaneMa.menuClipId === "", action: function() { tl.createMotionRange("screen", smLaneMa.menuClickTime, smLaneMa.menuClickTime) } },
+                                            { text: qsTr("复制片段"), visible: smLaneMa.menuClipId !== "", shortcut: "Ctrl+C", action: function() { tl.copySelectedClip() } },
+                                            { text: qsTr("粘贴片段"), enabled: tl.hasCopiedClip, shortcut: "Ctrl+V", action: function() { tl.pasteClipAtPlayhead() } },
+                                            { text: qsTr("粘贴属性"), visible: smLaneMa.menuClipId !== "", enabled: tl.canPasteAttributes, action: function() { tl.pasteAttributesToSelection() } },
+                                            { separator: true, visible: smLaneMa.menuClipId !== "" },
+                                            { text: qsTr("删除屏幕 3D"), visible: smLaneMa.menuClipId !== "", danger: true, action: function() { tl.removeMotionById("screen", smLaneMa.menuClipId) } }
+                                        ])
+                                        return
                                     }
                                     startDocX = mouse.x; dragStarted = false
                                     if (hit) {
@@ -1426,15 +1430,6 @@ Item {
                                 onExited: if (!pressed) { hoverId = ""; hoverMode = "" }
                             }
 
-                            Menu {
-                                id: smLaneMenu
-                                MenuItem { visible: smLaneMa.menuClipId === ""; height: visible ? implicitHeight : 0; text: qsTr("在此处添加屏幕 3D"); onTriggered: tl.createMotionRange("screen", smLaneMa.menuClickTime, smLaneMa.menuClickTime) }
-                                MenuItem { visible: smLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
-                                MenuItem { text: qsTr("粘贴片段"); enabled: tl.hasCopiedClip; onTriggered: tl.pasteClipAtPlayhead() }
-                                MenuItem { visible: smLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
-                                MenuSeparator { visible: smLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0 }
-                                MenuItem { visible: smLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("删除屏幕 3D"); onTriggered: tl.removeMotionById("screen", smLaneMa.menuClipId) }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 
@@ -1517,7 +1512,15 @@ Item {
                                         menuClickTime = root.timeForDocX(mouse.x)
                                         if (hit) { menuClipId = hit.clip.id; tl.selectCameraMotion(hit.clip.id) }
                                         else menuClipId = ""
-                                        cmLaneMenu.popup(); return
+                                        timelineContextMenu.popupAt(cmLaneMa, mouse.x, mouse.y, [
+                                            { text: qsTr("在此处添加摄像运动"), visible: cmLaneMa.menuClipId === "", action: function() { tl.createMotionRange("camera", cmLaneMa.menuClickTime, cmLaneMa.menuClickTime) } },
+                                            { text: qsTr("复制片段"), visible: cmLaneMa.menuClipId !== "", shortcut: "Ctrl+C", action: function() { tl.copySelectedClip() } },
+                                            { text: qsTr("粘贴片段"), enabled: tl.hasCopiedClip, shortcut: "Ctrl+V", action: function() { tl.pasteClipAtPlayhead() } },
+                                            { text: qsTr("粘贴属性"), visible: cmLaneMa.menuClipId !== "", enabled: tl.canPasteAttributes, action: function() { tl.pasteAttributesToSelection() } },
+                                            { separator: true, visible: cmLaneMa.menuClipId !== "" },
+                                            { text: qsTr("删除摄像运动"), visible: cmLaneMa.menuClipId !== "", danger: true, action: function() { tl.removeMotionById("camera", cmLaneMa.menuClipId) } }
+                                        ])
+                                        return
                                     }
                                     startDocX = mouse.x; dragStarted = false
                                     if (hit) {
@@ -1561,15 +1564,6 @@ Item {
                                 onExited: if (!pressed) { hoverId = ""; hoverMode = "" }
                             }
 
-                            Menu {
-                                id: cmLaneMenu
-                                MenuItem { visible: cmLaneMa.menuClipId === ""; height: visible ? implicitHeight : 0; text: qsTr("在此处添加摄像运动"); onTriggered: tl.createMotionRange("camera", cmLaneMa.menuClickTime, cmLaneMa.menuClickTime) }
-                                MenuItem { visible: cmLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
-                                MenuItem { text: qsTr("粘贴片段"); enabled: tl.hasCopiedClip; onTriggered: tl.pasteClipAtPlayhead() }
-                                MenuItem { visible: cmLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
-                                MenuSeparator { visible: cmLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0 }
-                                MenuItem { visible: cmLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0; text: qsTr("删除摄像运动"); onTriggered: tl.removeMotionById("camera", cmLaneMa.menuClipId) }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 
@@ -1663,7 +1657,19 @@ Item {
                                         } else {
                                             menuClipId = ""; menuClipKind = ""
                                         }
-                                        ovLaneMenu.popup()
+                                        timelineContextMenu.popupAt(ovLaneMa, mouse.x, mouse.y, [
+                                            { text: qsTr("在播放头添加画面特效选区"), visible: ovLaneMa.menuClipId === "", action: function() { tl.addScreenEffectClipAtPlayhead() } },
+                                            { text: qsTr("复制片段"), visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect" && ovLaneMa.menuClipKind !== "keyboardHint", shortcut: "Ctrl+C", action: function() { tl.copySelectedClip() } },
+                                            { text: qsTr("粘贴片段"), enabled: tl.hasCopiedClip, shortcut: "Ctrl+V", action: function() { tl.pasteClipAtPlayhead() } },
+                                            { text: qsTr("粘贴属性"), visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect" && ovLaneMa.menuClipKind !== "keyboardHint", enabled: tl.canPasteAttributes, action: function() { tl.pasteAttributesToSelection() } },
+                                            { text: ovLaneMa.menuKbHidden ? qsTr("显示键盘提示") : qsTr("隐藏键盘提示"), visible: ovLaneMa.menuClipKind === "keyboardHint", action: function() { tl.toggleKeyboardHintHidden(ovLaneMa.menuClipId) } },
+                                            { text: ovLaneMa.menuKbMuted ? qsTr("恢复打字音效") : qsTr("静音打字音效"), visible: ovLaneMa.menuClipKind === "keyboardHint", action: function() { tl.toggleKeyboardHintMuted(ovLaneMa.menuClipId) } },
+                                            { text: qsTr("在播放头处定格"), visible: ovLaneMa.menuClipKind === "video", action: function() { tl.freezeVideoOverlayAtPlayhead(ovLaneMa.menuClipId) } },
+                                            { separator: true, visible: ovLaneMa.menuClipKind === "sticker" || ovLaneMa.menuClipKind === "video" || ovLaneMa.menuClipKind === "animation" },
+                                            { text: ovLaneMa.menuAboveCamera ? qsTr("置于摄像头下方") : qsTr("置于摄像头上方"), visible: ovLaneMa.menuClipKind === "sticker" || ovLaneMa.menuClipKind === "video" || ovLaneMa.menuClipKind === "animation", action: function() { tl.setOverlayAboveCamera(ovLaneMa.menuClipKind, ovLaneMa.menuClipId, !ovLaneMa.menuAboveCamera) } },
+                                            { separator: true, visible: ovLaneMa.menuClipId !== "" },
+                                            { text: ovLaneMa.menuClipKind === "screenEffect" ? qsTr("删除画面特效选区") : ovLaneMa.menuClipKind === "keyboardHint" ? qsTr("删除键盘提示") : qsTr("删除叠加内容"), visible: ovLaneMa.menuClipId !== "", danger: true, action: function() { if (ovLaneMa.menuClipKind === "keyboardHint") tl.deleteKeyboardHint(ovLaneMa.menuClipId); else tl.removeOverlayById(ovLaneMa.menuClipKind, ovLaneMa.menuClipId) } }
+                                        ])
                                         return
                                     }
                                     startDocX = mouse.x; dragStarted = false
@@ -1720,57 +1726,6 @@ Item {
                                 onExited: if (!pressed) { hoverId = ""; hoverMode = "" }
                             }
 
-                            Menu {
-                                id: ovLaneMenu
-                                MenuItem {
-                                    visible: ovLaneMa.menuClipId === ""
-                                    height: visible ? implicitHeight : 0
-                                    text: qsTr("在播放头添加画面特效选区")
-                                    onTriggered: tl.addScreenEffectClipAtPlayhead()
-                                }
-                                MenuItem { visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect" && ovLaneMa.menuClipKind !== "keyboardHint"; height: visible ? implicitHeight : 0; text: qsTr("复制片段"); onTriggered: tl.copySelectedClip() }
-                                MenuItem { text: qsTr("粘贴片段"); enabled: tl.hasCopiedClip; onTriggered: tl.pasteClipAtPlayhead() }
-                                MenuItem { visible: ovLaneMa.menuClipId !== "" && ovLaneMa.menuClipKind !== "screenEffect" && ovLaneMa.menuClipKind !== "keyboardHint"; height: visible ? implicitHeight : 0; text: qsTr("粘贴属性"); enabled: tl.canPasteAttributes; onTriggered: tl.pasteAttributesToSelection() }
-                                MenuItem {
-                                    visible: ovLaneMa.menuClipKind === "keyboardHint"
-                                    height: visible ? implicitHeight : 0
-                                    text: ovLaneMa.menuKbHidden ? qsTr("显示键盘提示") : qsTr("隐藏键盘提示")
-                                    onTriggered: tl.toggleKeyboardHintHidden(ovLaneMa.menuClipId)
-                                }
-                                MenuItem {
-                                    visible: ovLaneMa.menuClipKind === "keyboardHint"
-                                    height: visible ? implicitHeight : 0
-                                    text: ovLaneMa.menuKbMuted ? qsTr("恢复打字音效") : qsTr("静音打字音效")
-                                    onTriggered: tl.toggleKeyboardHintMuted(ovLaneMa.menuClipId)
-                                }
-                                MenuItem {
-                                    visible: ovLaneMa.menuClipKind === "video"
-                                    height: visible ? implicitHeight : 0
-                                    text: qsTr("在播放头处定格")
-                                    onTriggered: tl.freezeVideoOverlayAtPlayhead(ovLaneMa.menuClipId)
-                                }
-                                MenuSeparator { visible: ovLaneMa.menuClipKind === "sticker" || ovLaneMa.menuClipKind === "video" || ovLaneMa.menuClipKind === "animation"; height: visible ? implicitHeight : 0 }
-                                MenuItem {
-                                    visible: ovLaneMa.menuClipKind === "sticker" || ovLaneMa.menuClipKind === "video" || ovLaneMa.menuClipKind === "animation"
-                                    height: visible ? implicitHeight : 0
-                                    text: ovLaneMa.menuAboveCamera ? qsTr("置于摄像头下方") : qsTr("置于摄像头上方")
-                                    onTriggered: tl.setOverlayAboveCamera(ovLaneMa.menuClipKind, ovLaneMa.menuClipId, !ovLaneMa.menuAboveCamera)
-                                }
-                                MenuSeparator { visible: ovLaneMa.menuClipId !== ""; height: visible ? implicitHeight : 0 }
-                                MenuItem {
-                                    visible: ovLaneMa.menuClipId !== ""
-                                    height: visible ? implicitHeight : 0
-                                    text: ovLaneMa.menuClipKind === "screenEffect" ? qsTr("删除画面特效选区")
-                                        : ovLaneMa.menuClipKind === "keyboardHint" ? qsTr("删除键盘提示")
-                                        : qsTr("删除叠加内容")
-                                    onTriggered: {
-                                        if (ovLaneMa.menuClipKind === "keyboardHint")
-                                            tl.deleteKeyboardHint(ovLaneMa.menuClipId)
-                                        else
-                                            tl.removeOverlayById(ovLaneMa.menuClipKind, ovLaneMa.menuClipId)
-                                    }
-                                }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 
@@ -1888,7 +1843,12 @@ Item {
                                             menuIsDetached = !!hit.clip.isDetached
                                             menuIsMuted = !!hit.clip.isMuted
                                             tl.selectAudioClip(hit.clip.id)
-                                            audioLaneMenu.popup()
+                                            timelineContextMenu.popupAt(audioLaneMa, mouse.x, mouse.y, [
+                                                { text: qsTr("重新关联到原视频"), visible: audioLaneMa.menuIsDetached, action: function() { tl.reattachAudioForId(audioLaneMa.menuClipId) } },
+                                                { text: audioLaneMa.menuIsMuted ? qsTr("取消静音") : qsTr("静音"), action: function() { tl.setAudioClipMuted(audioLaneMa.menuClipId, !audioLaneMa.menuIsMuted) } },
+                                                { separator: true },
+                                                { text: qsTr("删除音频片段"), danger: true, action: function() { tl.removeAudioClipById(audioLaneMa.menuClipId) } }
+                                            ])
                                         }
                                         return
                                     }
@@ -1944,20 +1904,6 @@ Item {
                                 onExited: if (!pressed) { hoverId = ""; hoverMode = "" }
                             }
 
-                            Menu {
-                                id: audioLaneMenu
-                                MenuItem {
-                                    visible: audioLaneMa.menuIsDetached
-                                    text: qsTr("重新关联到原视频")
-                                    onTriggered: tl.reattachAudioForId(audioLaneMa.menuClipId)
-                                }
-                                MenuItem {
-                                    text: audioLaneMa.menuIsMuted ? qsTr("取消静音") : qsTr("静音")
-                                    onTriggered: tl.setAudioClipMuted(audioLaneMa.menuClipId, !audioLaneMa.menuIsMuted)
-                                }
-                                MenuSeparator {}
-                                MenuItem { text: qsTr("删除音频片段"); onTriggered: tl.removeAudioClipById(audioLaneMa.menuClipId) }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 
@@ -2047,7 +1993,13 @@ Item {
                                     if (mouse.button === Qt.RightButton) {
                                         menuClipId = hit ? hit.clip.id : ""
                                         if (hit) tl.selectSubtitle(hit.clip.id)
-                                        subtitleLaneMenu.popup()
+                                        timelineContextMenu.popupAt(subtitleLaneMa, mouse.x, mouse.y, [
+                                            { text: qsTr("在播放头处添加字幕"), action: function() { tl.addSubtitleAtPlayhead() } },
+                                            { text: qsTr("导入 SRT 字幕…"), action: function() { srtImportDialog.open() } },
+                                            { text: qsTr("导出 SRT 字幕…"), visible: tl.subtitleCount > 0, action: function() { srtExportDialog.open() } },
+                                            { separator: true, visible: subtitleLaneMa.menuClipId !== "" },
+                                            { text: qsTr("删除字幕"), visible: subtitleLaneMa.menuClipId !== "", danger: true, action: function() { tl.removeSubtitleById(subtitleLaneMa.menuClipId) } }
+                                        ])
                                         return
                                     }
                                     startDocX = mouse.x; dragStarted = false
@@ -2109,14 +2061,6 @@ Item {
                                 onExited: if (!pressed) { hoverId = ""; hoverMode = "" }
                             }
 
-                            Menu {
-                                id: subtitleLaneMenu
-                                MenuItem { text: qsTr("在播放头处添加字幕"); onTriggered: tl.addSubtitleAtPlayhead() }
-                                MenuItem { text: qsTr("导入 SRT 字幕…"); onTriggered: srtImportDialog.open() }
-                                MenuItem { visible: tl.subtitleCount > 0; text: qsTr("导出 SRT 字幕…"); onTriggered: srtExportDialog.open() }
-                                MenuSeparator { visible: subtitleLaneMa.menuClipId !== "" }
-                                MenuItem { visible: subtitleLaneMa.menuClipId !== ""; text: qsTr("删除字幕"); onTriggered: tl.removeSubtitleById(subtitleLaneMa.menuClipId) }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
 
@@ -2211,7 +2155,13 @@ Item {
                                 onPressed: mouse => {
                                     const hit = root.hitTestSyncAnchor(tl.cameraSyncAnchors, mouse.x)
                                     if (mouse.button === Qt.RightButton) {
-                                        if (hit) { menuAnchorId = hit.id; tl.selectCameraSyncAnchor(hit.id); syncLaneMenu.popup() }
+                                        if (hit) {
+                                            menuAnchorId = hit.id
+                                            tl.selectCameraSyncAnchor(hit.id)
+                                            timelineContextMenu.popupAt(syncLaneMa, mouse.x, mouse.y, [
+                                                { text: qsTr("删除摄像头同步点"), danger: true, action: function() { tl.removeCameraSyncAnchor(syncLaneMa.menuAnchorId) } }
+                                            ])
+                                        }
                                         return
                                     }
                                     startY = mouse.y; dragStarted = false
@@ -2247,10 +2197,6 @@ Item {
                                 onExited: if (!pressed) hoverId = ""
                             }
 
-                            Menu {
-                                id: syncLaneMenu
-                                MenuItem { text: qsTr("删除摄像头同步点"); onTriggered: tl.removeCameraSyncAnchor(syncLaneMa.menuAnchorId) }
-                            }
                             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.hairline }
                         }
                     }

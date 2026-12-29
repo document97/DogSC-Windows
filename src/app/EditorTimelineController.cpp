@@ -592,6 +592,7 @@ void EditorTimelineController::refreshFromProject() {
         m_audioTrackVisible = true;
     if (m_store && !m_store->previewProject().timeline.subtitleCues.isEmpty())
         m_subtitleTrackVisible = true;
+    m_hasCachedTimeEditability = false;
     emit timelineChanged();
     emit visibilityChanged();
     emit selectionOrTimeChanged();
@@ -599,13 +600,39 @@ void EditorTimelineController::refreshFromProject() {
 
 void EditorTimelineController::refreshFromMedia() {
     reloadWaveforms();
+    m_hasCachedTimeEditability = false;
     emit timelineChanged();
     emit visibilityChanged();
     emit selectionOrTimeChanged();
 }
 
 void EditorTimelineController::notifyPlaybackTimeChanged() {
-    emit selectionOrTimeChanged();
+    emit playbackTimeChanged();
+    const bool nextCanSplit = canSplit();
+    const bool nextCanFreeze = canFreeze();
+    const bool nextCanDelete = canDelete();
+    QString nextActiveSegmentId;
+    if (m_playback) {
+        const double t = m_playback->outputTime();
+        if (const auto map = currentTimelineMap()) {
+            for (const auto &seg : map->segments()) {
+                if (t >= seg.outputStart - 1e-6 && t <= seg.outputEnd() + 1e-6) {
+                    nextActiveSegmentId = seg.id;
+                    break;
+                }
+            }
+        }
+    }
+    if (!m_hasCachedTimeEditability || m_cachedCanSplit != nextCanSplit ||
+        m_cachedCanFreeze != nextCanFreeze || m_cachedCanDelete != nextCanDelete ||
+        m_cachedActiveSegmentId != nextActiveSegmentId) {
+        m_hasCachedTimeEditability = true;
+        m_cachedCanSplit = nextCanSplit;
+        m_cachedCanFreeze = nextCanFreeze;
+        m_cachedCanDelete = nextCanDelete;
+        m_cachedActiveSegmentId = nextActiveSegmentId;
+        emit selectionOrTimeChanged();
+    }
 }
 
 double EditorTimelineController::fullSourceDuration() const {

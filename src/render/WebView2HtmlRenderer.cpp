@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <windows.h>
 
 namespace dogsc {
@@ -322,6 +323,9 @@ struct WebView2HtmlRenderer::Impl {
         double localTime = 0.0;
         double progress = 1.0;
         double duration = 3.0;
+        QString cacheKey;
+        bool asyncWarm = false;
+        std::function<void(const QString &, const QImage &)> onComplete;
         std::mutex mutex;
         std::condition_variable cv;
         bool done = false;
@@ -346,6 +350,7 @@ struct WebView2HtmlRenderer::Impl {
     std::mutex lifecycleMutex;
     std::mutex queueMutex;
     std::deque<std::shared_ptr<Request>> queue;
+    std::unordered_set<std::string> inFlightWarmKeys;
     std::thread worker;
     std::atomic<DWORD> workerThreadId{0};
     std::atomic<bool> started{false};
@@ -653,6 +658,13 @@ struct WebView2HtmlRenderer::Impl {
             }
             if (req) {
                 QImage img = renderOnWorker(*req);
+                if (req->asyncWarm) {
+                    if (!img.isNull() && req->onComplete)
+                        req->onComplete(req->cacheKey, img);
+                    std::lock_guard lock(queueMutex);
+                    inFlightWarmKeys.erase(req->cacheKey.toStdString());
+                    continue;
+                }
                 {
                     std::lock_guard lock(req->mutex);
                     req->result = std::move(img);
@@ -679,6 +691,7 @@ struct WebView2HtmlRenderer::Impl {
             {
                 std::lock_guard lock(queueMutex);
                 pending.swap(queue);
+                inFlightWarmKeys.clear();
             }
             for (auto &req : pending) {
                 {
@@ -935,6 +948,51 @@ QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, 
     if (!req->result.isNull())
         putCachedFrame(cacheKey, req->result);
     return req->result;
+}
+
+QImage WebView2HtmlRenderer::tryGetCached(const QString &html, int width, int height,
+                                          double localTime) {
+    if (html.trimmed().isEmpty())
+        return {};
+    const QString cacheKey = makeCacheKey(html, width, height, localTime);
+    return getCachedFrame(cacheKey);
+}
+
+void WebView2HtmlRenderer::warmAsync(const QString &html, int width, int height, double localTime,
+                                     double progress, double duration) {
+    if (html.trimmed().isEmpty())
+        return;
+    const QString cacheKey = makeCacheKey(html, width, height, localTime);
+    if (!getCachedFrame(cacheKey).isNull())
+        return;
+    if (qEnvironmentVariableIsSet("DOGSC_SKIP_CAPTURE_TEST") || !isRuntimeAvailable())
+        return;
+    if (!m_impl->ensureStarted())
+        return;
+    const std::string keyUtf8 = cacheKey.toStdString();
+    auto req = std::make_shared<Impl::Request>();
+    req->html = html;
+    req->width = width;
+    req->height = height;
+    req->localTime = localTime;
+    req->progress = progress;
+    req->duration = duration;
+    req->cacheKey = cacheKey;
+    req->asyncWarm = true;
+    req->onComplete = [this](const QString &key, const QImage &img) {
+        putCachedFrame(key, img);
+    };
+    {
+        std::lock_guard lock(m_impl->queueMutex);
+        if (m_impl->shuttingDown.load() || m_impl->inFlightWarmKeys.count(keyUtf8) > 0 ||
+            m_impl->queue.size() >= 8)
+            return;
+        m_impl->inFlightWarmKeys.insert(keyUtf8);
+        m_impl->queue.push_back(std::move(req));
+    }
+    const DWORD tid = m_impl->workerThreadId.load();
+    if (tid != 0)
+        PostThreadMessageW(tid, kMsgRenderTask, 0, 0);
 }
 
 QString WebView2HtmlRenderer::lastError() const {

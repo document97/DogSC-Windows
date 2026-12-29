@@ -377,9 +377,12 @@ class VideoStream {
     };
     static constexpr double horizon = 0.18;
     static constexpr size_t queueLimit = 8;
+    static constexpr size_t sharedQueueLimit = 2;
+    static constexpr QSize previewMaxSize{1920, 1080};
 
     bool needsMore() const {
-        return m_playing && !m_exhausted && m_frames.size() < queueLimit &&
+        const size_t limit = m_useSharedGpu ? sharedQueueLimit : queueLimit;
+        return m_playing && !m_exhausted && m_frames.size() < limit &&
                (m_frames.empty() || m_frames.back().outputTime < m_clock() + horizon);
     }
     // Pictures whose successor is already due are never shown; drop them even
@@ -413,11 +416,15 @@ class VideoStream {
             auto entry = std::make_shared<ReaderEntry>();
             entry->transform = preferredTransform(targetPath);
             entry->reader = std::make_unique<VideoReader>(targetPath);
+            entry->reader->setMaxOutputSize(previewMaxSize);
+            if (entry->transform.isIdentity())
+                entry->reader->setSharedGpuOutputEnabled(true);
             it = m_readers.insert(targetPath, std::move(entry));
         }
         m_activePath = targetPath;
         m_reader = it.value()->reader.get();
         m_transform = it.value()->transform;
+        m_useSharedGpu = m_transform.isIdentity() && m_reader && m_reader->usesHardwareDecode();
     }
     std::optional<DecodedVideoFrame> decodeAt(double fileTime, double tolerance) {
         if (!m_reader)
@@ -426,7 +433,13 @@ class VideoStream {
         return m_reader->frameAt(std::min(std::max(fileTime, 0.0), end), tolerance);
     }
     void push(const DecodedVideoFrame &frame, double outputTime) {
-        PlaybackVideoFrame picture{oriented(frame.image, m_transform), outputTime};
+        PlaybackVideoFrame picture;
+        picture.outputTime = outputTime;
+        if (frame.gpuFrame && frame.gpuFrame->isValid() && m_transform.isIdentity()) {
+            picture.gpuFrame = frame.gpuFrame;
+        } else {
+            picture.image = oriented(frame.image, m_transform);
+        }
         std::lock_guard lock(m_mutex);
         if (!m_seek)
             m_frames.push_back(std::move(picture));
@@ -440,8 +453,16 @@ class VideoStream {
             if (m_segment >= 0)
                 switchReaderForSegment(m_segment);
             if (const auto fileTime = m_track.sourceTime(command.time); fileTime && m_reader)
-                if (const auto frame = decodeAt(*fileTime, command.tolerance))
-                    picture = PlaybackVideoFrame{oriented(frame->image, m_transform), command.time};
+                if (const auto frame = decodeAt(*fileTime, command.tolerance)) {
+                    PlaybackVideoFrame landedPic;
+                    landedPic.outputTime = command.time;
+                    if (frame->gpuFrame && frame->gpuFrame->isValid() && m_transform.isIdentity()) {
+                        landedPic.gpuFrame = frame->gpuFrame;
+                    } else {
+                        landedPic.image = oriented(frame->image, m_transform);
+                    }
+                    picture = std::move(landedPic);
+                }
             finished = m_reader != nullptr;
         } catch (const std::exception &error) {
             m_failed(QString::fromUtf8(error.what()));
@@ -621,6 +642,7 @@ class VideoStream {
     std::optional<Command> m_seek;
     std::vector<Landed> m_superseded;
     bool m_playing = false, m_stop = false;
+    bool m_useSharedGpu = false;
     std::deque<PlaybackVideoFrame> m_frames;
     // Worker thread only.
     QHash<QString, std::shared_ptr<ReaderEntry>> m_readers;

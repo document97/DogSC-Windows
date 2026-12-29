@@ -10,17 +10,25 @@
 #include "platform/windows/PlaybackEngine.h"
 #include "platform/windows/PreviewWallpaperVideoPlayback.h"
 #include "platform/windows/VideoReader.h"
+#include "render/SharedGpuFrame.h"
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 namespace dogsc {
-// CPU-side media for one job; the backend uploads them on its render thread.
+// CPU/GPU media for one job; the backend imports or uploads them on its render thread.
 struct PreviewFrameResources {
     QImage screen;
+    std::optional<SharedGpuFrame> screenGpu;
     bool screenIsClear = false; // drag suppression: same geometry, no pixels
     std::optional<QImage> camera;
+    std::optional<SharedGpuFrame> cameraGpu;
     std::optional<NormalizedCrop> cameraContentCrop;
     std::optional<QImage> wallpaper;
+    std::optional<SharedGpuFrame> wallpaperGpu;
+    bool wallpaperIsVideo = false;
     quint64 wallpaperRevision = 0;
     // Time-invariant backgrounds are lowered once and kept on the GPU.
     bool usesPreparedBackground = false;
@@ -187,25 +195,43 @@ class SharedPreviewSurface : public QObject {
     PreviewCursorOverlayBuilder m_cursorOverlay;
 
     std::optional<QImage> m_screenFrame, m_cameraFrame;
+    std::optional<SharedGpuFrame> m_screenGpuFrame, m_cameraGpuFrame;
     std::optional<double> m_screenFrameTime, m_cameraFrameTime;
     std::optional<quint64> m_cameraFrameMediaGeneration, m_cameraFrameDiscontinuityID;
     std::optional<QImage> m_pausedScreenImage, m_pausedCameraImage, m_wallpaperImage,
         m_wallpaperFrame;
+    std::optional<SharedGpuFrame> m_wallpaperGpuFrame;
     QString m_wallpaperVideoPath;
     bool m_wallpaperVideoHasLiveFrame = false;
     PreviewWallpaperVideoPlayback m_wallpaperVideo;
     QHash<QString, QImage> m_stickerImages;
     QString m_packagePath;
     struct VideoOverlayCacheEntry {
-        std::unique_ptr<VideoReader> reader;
-        double lastTime = -1;
-        QImage lastImage;
-        quint64 lastUsedTick = 0;
         struct CachedFrame {
             QImage image;
             quint64 usedTick = 0;
         };
+        std::mutex mutex;
+        std::condition_variable wake;
+        std::thread worker;
+        bool stop = false;
+        bool hasPending = false;
+        double pendingTime = 0.0;
+        qint64 pendingBucket = -1;
+        double lastTime = -1.0;
+        QImage lastImage;
+        quint64 lastUsedTick = 0;
+        quint64 bucketTick = 0;
         QHash<qint64, CachedFrame> frameBuckets;
+        ~VideoOverlayCacheEntry() {
+            {
+                std::lock_guard lock(mutex);
+                stop = true;
+            }
+            wake.notify_all();
+            if (worker.joinable())
+                worker.join();
+        }
     };
     QHash<QString, std::shared_ptr<VideoOverlayCacheEntry>> m_videoOverlayReaders;
     quint64 m_videoOverlayTick = 0;
@@ -243,7 +269,8 @@ class SharedPreviewSurface : public QObject {
     void finishSuspension(quint64 revision);
     void suspendPreviewSurface();
     void installPreviewSurfaceIfNeeded();
-    std::optional<QImage> decodedFrame(EditorPlaybackVideoOutput *, double itemTime,
-                                       std::optional<double> &lastTime, bool allowCachedFrame);
+    std::optional<PlaybackVideoFrame> decodedFrame(EditorPlaybackVideoOutput *, double itemTime,
+                                                   std::optional<double> &lastTime,
+                                                   bool allowCachedFrame);
 };
 } // namespace dogsc

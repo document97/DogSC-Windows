@@ -4,6 +4,8 @@
 #include "core/IsoMediaTracks.h"
 #include <QRect>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <d3d11_4.h>
@@ -22,6 +24,40 @@ namespace {
 constexpr DWORD videoStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 constexpr DWORD allStreams = static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS);
 constexpr DWORD mediaSource = static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE);
+std::atomic<quint64> g_nextSharedSurfaceId{1};
+std::atomic<quint64> g_nextSharedFrameSerial{1};
+
+QSize computeScaledOutputSize(QSize sourceSize, QSize maxSize) {
+    if (!sourceSize.isValid() || !maxSize.isValid() || maxSize.width() <= 0 || maxSize.height() <= 0)
+        return sourceSize;
+    if (sourceSize.width() <= maxSize.width() && sourceSize.height() <= maxSize.height())
+        return sourceSize;
+    const double scale = std::min(double(maxSize.width()) / double(sourceSize.width()),
+                                  double(maxSize.height()) / double(sourceSize.height()));
+    int w = std::max(2, int(std::floor(sourceSize.width() * scale)));
+    int h = std::max(2, int(std::floor(sourceSize.height() * scale)));
+    if (w > 2 && (w & 1))
+        --w;
+    if (h > 2 && (h & 1))
+        --h;
+    return QSize(w, h);
+}
+
+quint64 queryAdapterLuid(ID3D11Device *device) {
+    if (!device)
+        return 0;
+    com_ptr<IDXGIDevice> dxgiDevice;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))) || !dxgiDevice)
+        return 0;
+    com_ptr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDevice->GetAdapter(adapter.put())) || !adapter)
+        return 0;
+    DXGI_ADAPTER_DESC desc{};
+    if (FAILED(adapter->GetDesc(&desc)))
+        return 0;
+    return (quint64(static_cast<quint32>(desc.AdapterLuid.HighPart)) << 32) |
+           quint64(static_cast<quint32>(desc.AdapterLuid.LowPart));
+}
 } // namespace
 struct VideoReader::State {
     struct Runtime {
@@ -45,8 +81,21 @@ struct VideoReader::State {
     com_ptr<ID3D11VideoContext> videoContext;
     com_ptr<ID3D11VideoProcessorEnumerator> vpEnum;
     com_ptr<ID3D11VideoProcessor> videoProc;
+    struct SharedSlotOwner {
+        com_ptr<ID3D11Device> device;
+        com_ptr<ID3D11Texture2D> texture;
+    };
+    struct SharedSlot {
+        com_ptr<ID3D11Texture2D> texture;
+        com_ptr<ID3D11VideoProcessorOutputView> outputView;
+        HANDLE sharedHandle = nullptr;
+        quint64 surfaceId = 0;
+        std::shared_ptr<void> owner;
+    };
     QSize vpInputSize;
     QRect vpSourceRect;
+    QSize vpOutputSize;
+    bool vpSharedMode = false;
     UINT vpYuvMatrix = 1; // 1 = BT.709, 0 = BT.601
     UINT vpNominalRange = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
     com_ptr<ID3D11Texture2D> vpCopySurface;
@@ -55,6 +104,12 @@ struct VideoReader::State {
     com_ptr<ID3D11Texture2D> bgraTarget;
     com_ptr<ID3D11VideoProcessorOutputView> bgraOutputView;
     com_ptr<ID3D11Texture2D> staging;
+    std::array<SharedSlot, 3> sharedSlots;
+    bool sharedSlotsReady = false;
+    size_t nextSharedSlot = 0;
+    quint64 adapterLuid = 0;
+    QSize maxOutputSize;
+    bool sharedGpuOutputEnabled = false;
     com_ptr<IMFDXGIDeviceManager> dxgiManager;
     UINT dxgiResetToken = 0;
     HANDLE dxgiDeviceHandle = nullptr;
@@ -84,6 +139,15 @@ struct VideoReader::State {
     }
 
     void releaseVideoProcessor() {
+        for (auto &slot : sharedSlots) {
+            slot.outputView = nullptr;
+            slot.texture = nullptr;
+            slot.sharedHandle = nullptr;
+            slot.surfaceId = 0;
+            slot.owner.reset();
+        }
+        sharedSlotsReady = false;
+        nextSharedSlot = 0;
         bgraOutputView = nullptr;
         bgraTarget = nullptr;
         staging = nullptr;
@@ -94,6 +158,8 @@ struct VideoReader::State {
         vpEnum = nullptr;
         vpInputSize = {};
         vpSourceRect = {};
+        vpOutputSize = {};
+        vpSharedMode = false;
     }
 
     void releaseReaderAndDevice() {
@@ -222,17 +288,22 @@ struct VideoReader::State {
     }
 
     void ensureVideoProcessor(QSize inputSize, QRect sourceRect) {
+        const QSize outputSize = computeScaledOutputSize(sourceRect.size(), maxOutputSize);
+        const bool wantShared = sharedGpuOutputEnabled;
+        const bool ready = wantShared ? (sharedSlotsReady || (bgraTarget && bgraOutputView && staging))
+                                      : (bgraTarget && bgraOutputView && staging);
         if (videoProc && vpInputSize == inputSize && vpSourceRect == sourceRect &&
-            vpYuvMatrix == streamYuvMatrix && vpNominalRange == streamNominalRange && bgraTarget &&
-            bgraOutputView && staging)
+            vpOutputSize == outputSize && vpSharedMode == wantShared &&
+            vpYuvMatrix == streamYuvMatrix && vpNominalRange == streamNominalRange && ready)
             return;
         releaseVideoProcessor();
+        adapterLuid = queryAdapterLuid(d3dDevice.get());
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
         content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         content.InputWidth = UINT(inputSize.width());
         content.InputHeight = UINT(inputSize.height());
-        content.OutputWidth = UINT(sourceRect.width());
-        content.OutputHeight = UINT(sourceRect.height());
+        content.OutputWidth = UINT(outputSize.width());
+        content.OutputHeight = UINT(outputSize.height());
         content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         check_hresult(videoDevice->CreateVideoProcessorEnumerator(&content, vpEnum.put()));
         check_hresult(videoDevice->CreateVideoProcessor(vpEnum.get(), 0, videoProc.put()));
@@ -251,35 +322,93 @@ struct VideoReader::State {
         videoContext->VideoProcessorSetStreamAutoProcessingMode(videoProc.get(), 0, FALSE);
         const RECT srcRect{sourceRect.left(), sourceRect.top(), sourceRect.right() + 1,
                            sourceRect.bottom() + 1};
-        const RECT dstRect{0, 0, sourceRect.width(), sourceRect.height()};
+        const RECT dstRect{0, 0, outputSize.width(), outputSize.height()};
         videoContext->VideoProcessorSetStreamSourceRect(videoProc.get(), 0, TRUE, &srcRect);
         videoContext->VideoProcessorSetStreamDestRect(videoProc.get(), 0, TRUE, &dstRect);
         videoContext->VideoProcessorSetOutputTargetRect(videoProc.get(), TRUE, &dstRect);
 
-        D3D11_TEXTURE2D_DESC rtDesc{};
-        rtDesc.Width = UINT(sourceRect.width());
-        rtDesc.Height = UINT(sourceRect.height());
-        rtDesc.MipLevels = 1;
-        rtDesc.ArraySize = 1;
-        rtDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        rtDesc.SampleDesc.Count = 1;
-        rtDesc.Usage = D3D11_USAGE_DEFAULT;
-        rtDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
-        check_hresult(d3dDevice->CreateTexture2D(&rtDesc, nullptr, bgraTarget.put()));
-
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outDesc{};
         outDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-        check_hresult(videoDevice->CreateVideoProcessorOutputView(
-            bgraTarget.get(), vpEnum.get(), &outDesc, bgraOutputView.put()));
 
-        D3D11_TEXTURE2D_DESC stDesc = rtDesc;
-        stDesc.Usage = D3D11_USAGE_STAGING;
-        stDesc.BindFlags = 0;
-        stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        check_hresult(d3dDevice->CreateTexture2D(&stDesc, nullptr, staging.put()));
+        if (wantShared) {
+            bool allOk = true;
+            D3D11_TEXTURE2D_DESC shDesc{};
+            shDesc.Width = UINT(outputSize.width());
+            shDesc.Height = UINT(outputSize.height());
+            shDesc.MipLevels = 1;
+            shDesc.ArraySize = 1;
+            shDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            shDesc.SampleDesc.Count = 1;
+            shDesc.Usage = D3D11_USAGE_DEFAULT;
+            shDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            shDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+            for (auto &slot : sharedSlots) {
+                if (FAILED(d3dDevice->CreateTexture2D(&shDesc, nullptr, slot.texture.put())) ||
+                    !slot.texture) {
+                    allOk = false;
+                    break;
+                }
+                if (FAILED(videoDevice->CreateVideoProcessorOutputView(
+                        slot.texture.get(), vpEnum.get(), &outDesc, slot.outputView.put())) ||
+                    !slot.outputView) {
+                    allOk = false;
+                    break;
+                }
+                com_ptr<IDXGIResource> dxgiRes;
+                HANDLE handle = nullptr;
+                if (FAILED(slot.texture->QueryInterface(IID_PPV_ARGS(dxgiRes.put()))) || !dxgiRes ||
+                    FAILED(dxgiRes->GetSharedHandle(&handle)) || !handle) {
+                    allOk = false;
+                    break;
+                }
+                slot.sharedHandle = handle;
+                slot.surfaceId = g_nextSharedSurfaceId.fetch_add(1, std::memory_order_relaxed);
+                auto keepAlive = std::make_shared<SharedSlotOwner>();
+                keepAlive->device = d3dDevice;
+                keepAlive->texture = slot.texture;
+                slot.owner = std::move(keepAlive);
+            }
+            if (allOk) {
+                sharedSlotsReady = true;
+                nextSharedSlot = 0;
+            } else {
+                for (auto &slot : sharedSlots) {
+                    slot.outputView = nullptr;
+                    slot.texture = nullptr;
+                    slot.sharedHandle = nullptr;
+                    slot.surfaceId = 0;
+                    slot.owner.reset();
+                }
+                sharedSlotsReady = false;
+            }
+        }
+
+        if (!sharedSlotsReady) {
+            D3D11_TEXTURE2D_DESC rtDesc{};
+            rtDesc.Width = UINT(outputSize.width());
+            rtDesc.Height = UINT(outputSize.height());
+            rtDesc.MipLevels = 1;
+            rtDesc.ArraySize = 1;
+            rtDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            rtDesc.SampleDesc.Count = 1;
+            rtDesc.Usage = D3D11_USAGE_DEFAULT;
+            rtDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+            check_hresult(d3dDevice->CreateTexture2D(&rtDesc, nullptr, bgraTarget.put()));
+
+            check_hresult(videoDevice->CreateVideoProcessorOutputView(
+                bgraTarget.get(), vpEnum.get(), &outDesc, bgraOutputView.put()));
+
+            D3D11_TEXTURE2D_DESC stDesc = rtDesc;
+            stDesc.Usage = D3D11_USAGE_STAGING;
+            stDesc.BindFlags = 0;
+            stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            check_hresult(d3dDevice->CreateTexture2D(&stDesc, nullptr, staging.put()));
+        }
 
         vpInputSize = inputSize;
         vpSourceRect = sourceRect;
+        vpOutputSize = outputSize;
+        vpSharedMode = wantShared;
         vpYuvMatrix = streamYuvMatrix;
         vpNominalRange = streamNominalRange;
     }
@@ -387,6 +516,24 @@ struct VideoReader::State {
                             D3D11_VIDEO_PROCESSOR_STREAM stream{};
                             stream.Enable = TRUE;
                             stream.pInputSurface = inView.get();
+                            if (sharedSlotsReady) {
+                                auto &slot = sharedSlots[nextSharedSlot];
+                                nextSharedSlot = (nextSharedSlot + 1) % sharedSlots.size();
+                                check_hresult(videoContext->VideoProcessorBlt(
+                                    videoProc.get(), slot.outputView.get(), 0, 1, &stream));
+                                d3dContext->Flush();
+                                SharedGpuFrame gpuFrame;
+                                gpuFrame.sharedHandle = slot.sharedHandle;
+                                gpuFrame.adapterLuid = adapterLuid;
+                                gpuFrame.surfaceId = slot.surfaceId;
+                                gpuFrame.frameSerial =
+                                    g_nextSharedFrameSerial.fetch_add(1, std::memory_order_relaxed);
+                                gpuFrame.size = vpOutputSize;
+                                gpuFrame.owner = slot.owner;
+                                return DecodedVideoFrame{QImage{}, raw.presentationTime100ns,
+                                                         std::move(gpuFrame)};
+                            }
+
                             check_hresult(videoContext->VideoProcessorBlt(
                                 videoProc.get(), bgraOutputView.get(), 0, 1, &stream));
                             d3dContext->CopyResource(staging.get(), bgraTarget.get());
@@ -401,15 +548,15 @@ struct VideoReader::State {
                                 }
                             } unmap{d3dContext.get(), staging.get()};
 
-                            QImage image(copyRect.size(), QImage::Format_RGB32);
+                            QImage image(vpOutputSize, QImage::Format_RGB32);
                             if (image.isNull())
                                 throw std::runtime_error("无法分配解码帧");
-                            const size_t rowBytes = size_t(copyRect.width()) * 4;
+                            const size_t rowBytes = size_t(vpOutputSize.width()) * 4;
                             const BYTE *srcBase = static_cast<const BYTE *>(mapped.pData);
-                            for (int y = 0; y < copyRect.height(); ++y)
+                            for (int y = 0; y < vpOutputSize.height(); ++y)
                                 std::memcpy(image.scanLine(y), srcBase + size_t(y) * mapped.RowPitch,
                                             rowBytes);
-                            return DecodedVideoFrame{std::move(image), raw.presentationTime100ns};
+                            return DecodedVideoFrame{std::move(image), raw.presentationTime100ns, std::nullopt};
                         }
                     }
                 }
@@ -468,7 +615,10 @@ struct VideoReader::State {
                 std::memcpy(image.scanLine(y), srcRow, rowBytes);
             }
         }
-        return DecodedVideoFrame{std::move(image), raw.presentationTime100ns};
+        const QSize outSize = computeScaledOutputSize(image.size(), maxOutputSize);
+        if (outSize.isValid() && outSize != image.size())
+            image = image.scaled(outSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        return DecodedVideoFrame{std::move(image), raw.presentationTime100ns, std::nullopt};
     }
 
     std::optional<DecodedVideoFrame> ensureCurrent() {
@@ -630,6 +780,18 @@ QSize VideoReader::size() const {
 }
 bool VideoReader::usesHardwareDecode() const {
     return m_state->hardwareDecode;
+}
+void VideoReader::setMaxOutputSize(QSize maxSize) {
+    if (m_state->maxOutputSize == maxSize)
+        return;
+    m_state->maxOutputSize = maxSize;
+    m_state->current.reset();
+}
+void VideoReader::setSharedGpuOutputEnabled(bool enabled) {
+    if (m_state->sharedGpuOutputEnabled == enabled)
+        return;
+    m_state->sharedGpuOutputEnabled = enabled;
+    m_state->current.reset();
 }
 void VideoReader::setInterruption(std::function<bool()> interrupted) {
     m_state->interrupted = std::move(interrupted);

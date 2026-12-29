@@ -1,14 +1,17 @@
 #pragma once
+#include "render/SharedGpuFrame.h"
 #include <QImage>
+#include <QSize>
 #include <QString>
 #include <functional>
 #include <memory>
-#include <stdexcept>
 #include <optional>
+#include <stdexcept>
 namespace dogsc {
 struct DecodedVideoFrame {
     QImage image;
     qint64 presentationTime100ns = 0;
+    std::optional<SharedGpuFrame> gpuFrame;
 };
 // Thrown when the interruption predicate stops a decode; the reader must not
 // be reused afterwards.
@@ -25,6 +28,13 @@ class VideoReader {
     VideoReader &operator=(const VideoReader &) = delete;
     double duration() const;
     QSize size() const;
+    // Caps GPU VideoProcessor output size (aspect-preserving, even dimensions, never upscales).
+    // Leave unset (default) for full native resolution (e.g. export).
+    void setMaxOutputSize(QSize maxSize);
+    // When enabled on a hardware-decoded reader, VideoProcessorBlt writes into a 3-slot
+    // D3D11_RESOURCE_MISC_SHARED ring and returns DecodedVideoFrame::gpuFrame without
+    // CPU staging readback. Falls back transparently to QImage on software decode.
+    void setSharedGpuOutputEnabled(bool enabled);
     // `tolerance` (seconds) accepts a picture that close to the request, like
     // AVAssetImageGenerator's requested tolerances, so a seek can stop at a
     // nearby key frame instead of decoding forward to the exact time.

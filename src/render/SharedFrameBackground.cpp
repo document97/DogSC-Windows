@@ -66,8 +66,16 @@ GpuImage SharedFrameBackground::wallpaper(const GpuImage &source, QSize canvas, 
     layer.image = source;
     layer.destination = {(canvas.width() - scaledWidth) / 2, (canvas.height() - scaledHeight) / 2,
                          scaledWidth, scaledHeight};
-    const auto filled = m_gpu.composite(canvas, {layer});
-    return blur > 0 ? m_gpu.gaussianBlur(filled, blur) : filled;
+    const CompositionRect logicalCanvas{0, 0, double(canvas.width()), double(canvas.height())};
+    QSize workSize = canvas;
+    if (blur > 6.0 && canvas.width() >= 128 && canvas.height() >= 128) {
+        const double factor = blur > 24.0 ? 0.25 : 0.5;
+        workSize = QSize(std::max(64, int(std::lround(canvas.width() * factor))),
+                         std::max(64, int(std::lround(canvas.height() * factor))));
+    }
+    auto filled = m_gpu.transparentFrame(workSize, logicalCanvas);
+    m_gpu.draw(filled, layer, D3D11ImagePipeline::Blend::replace);
+    return blur > 0.01 ? m_gpu.blur(filled, blur, true) : filled;
 }
 GpuImage SharedFrameBackground::render(const FrameBackgroundScene &scene, QSize canvas,
                                        std::optional<GpuImage> source, double time) {

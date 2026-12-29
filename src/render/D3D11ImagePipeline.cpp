@@ -586,13 +586,30 @@ struct D3D11ImagePipeline::Impl {
                 "UploadView");
         return output;
     }
-    // Reused staging textures for zero-copy per-frame BGRA/RGBA uploads.
+    // Reused DYNAMIC textures for non-stalling per-frame BGRA/RGBA uploads (MAP_WRITE_DISCARD).
     struct UploadSlot {
         GpuImage image;
         DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         bool inUse = false;
     };
     std::vector<UploadSlot> uploads;
+    // Reused DEFAULT B8G8R8A8_UNORM_SRGB textures for GPU-to-GPU CopyResource from shared frames.
+    struct SharedCopySlot {
+        GpuImage image;
+        bool inUse = false;
+    };
+    std::vector<SharedCopySlot> sharedCopies;
+    // Bounded cache of OpenSharedResource handles keyed by producer surfaceId.
+    struct OpenedSharedSlot {
+        quint64 surfaceId = 0;
+        void *sharedHandle = nullptr;
+        QSize size;
+        ComPtr<ID3D11Texture2D> texture;
+        std::shared_ptr<void> owner;
+        quint64 lastUsedFrame = 0;
+    };
+    std::vector<OpenedSharedSlot> sharedImports;
+    quint64 adapterLuid = 0;
     // Cached readback & GPU NV12 targets/staging textures (avoid per-frame CreateTexture2D).
     GpuImage rgbaReadbackRt;
     ComPtr<ID3D11Texture2D> rgbaReadbackStaging;
@@ -638,8 +655,9 @@ struct D3D11ImagePipeline::Impl {
             desc.ArraySize = 1;
             desc.Format = fmt;
             desc.SampleDesc.Count = 1;
-            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.Usage = D3D11_USAGE_DYNAMIC;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             straight.size = image.size();
             checked(device->CreateTexture2D(&desc, nullptr, &straight.texture), "FrameTexture");
             checked(device->CreateShaderResourceView(straight.texture.Get(), nullptr,
@@ -647,8 +665,21 @@ struct D3D11ImagePipeline::Impl {
                     "FrameView");
             uploads.push_back({straight, fmt, true});
         }
-        context->UpdateSubresource(straight.texture.Get(), 0, nullptr, image.constBits(),
-                                   UINT(image.bytesPerLine()), 0);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        checked(context->Map(straight.texture.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped),
+                "MapFrameTexture");
+        const size_t rowBytes = size_t(image.width()) * 4;
+        const uchar *srcBase = image.constBits();
+        uchar *dstBase = static_cast<uchar *>(mapped.pData);
+        const qsizetype srcPitch = image.bytesPerLine();
+        if (srcPitch > 0 && UINT(srcPitch) == mapped.RowPitch && size_t(srcPitch) == rowBytes) {
+            std::memcpy(dstBase, srcBase, rowBytes * size_t(image.height()));
+        } else {
+            for (int y = 0; y < image.height(); ++y)
+                std::memcpy(dstBase + size_t(y) * mapped.RowPitch,
+                            srcBase + qsizetype(y) * srcPitch, rowBytes);
+        }
+        context->Unmap(straight.texture.Get(), 0);
         straight.premultiplied = image.format() == QImage::Format_RGBA8888_Premultiplied ||
                                  image.format() == QImage::Format_ARGB32_Premultiplied;
         return straight;
@@ -715,6 +746,20 @@ D3D11ImagePipeline::D3D11ImagePipeline(ID3D11Device *external) : d(std::make_uni
                                    &d->context);
         checked(hr, "D3D11CreateDevice");
     }
+    if (d->device) {
+        ComPtr<IDXGIDevice> dxgiDev;
+        if (SUCCEEDED(d->device.As(&dxgiDev)) && dxgiDev) {
+            ComPtr<IDXGIAdapter> adapter;
+            if (SUCCEEDED(dxgiDev->GetAdapter(&adapter)) && adapter) {
+                DXGI_ADAPTER_DESC desc{};
+                if (SUCCEEDED(adapter->GetDesc(&desc))) {
+                    d->adapterLuid =
+                        (quint64(static_cast<quint32>(desc.AdapterLuid.HighPart)) << 32) |
+                        quint64(static_cast<quint32>(desc.AdapterLuid.LowPart));
+                }
+            }
+        }
+    }
     const auto vs = compile("vs", "vs_5_0"), ps = compile("ps", "ps_5_0");
     checked(
         d->device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &d->vs),
@@ -767,6 +812,9 @@ ID3D11Device *D3D11ImagePipeline::device() const {
 }
 ID3D11DeviceContext *D3D11ImagePipeline::context() const {
     return d->context.Get();
+}
+quint64 D3D11ImagePipeline::adapterLuid() const {
+    return d->adapterLuid;
 }
 GpuImage D3D11ImagePipeline::upload(const QImage &image) {
     const auto straight = d->upload(image, false);
@@ -941,6 +989,8 @@ void D3D11ImagePipeline::beginFrame() {
         entry.inUse = false;
     for (auto &entry : d->uploads)
         entry.inUse = false;
+    for (auto &entry : d->sharedCopies)
+        entry.inUse = false;
     // Evict textures unused for more than 4 frames (e.g. after window resize or export size change),
     // and cap total pooled FP16 surfaces to keep VRAM bounded.
     constexpr quint64 maxIdleFrames = 4;
@@ -960,6 +1010,17 @@ void D3D11ImagePipeline::beginFrame() {
     }
     if (d->uploads.size() > 8)
         d->uploads.erase(d->uploads.begin(), d->uploads.begin() + qsizetype(d->uploads.size() - 8));
+    if (d->sharedCopies.size() > 8)
+        d->sharedCopies.erase(d->sharedCopies.begin(),
+                              d->sharedCopies.begin() + qsizetype(d->sharedCopies.size() - 8));
+    constexpr quint64 maxSharedIdleFrames = 60;
+    d->sharedImports.erase(
+        std::remove_if(d->sharedImports.begin(), d->sharedImports.end(),
+                       [gen = d->frameGeneration](const Impl::OpenedSharedSlot &entry) {
+                           return gen > entry.lastUsedFrame &&
+                                  (gen - entry.lastUsedFrame) > maxSharedIdleFrames;
+                       }),
+        d->sharedImports.end());
 }
 qsizetype D3D11ImagePipeline::pooledSurfaceCount() const {
     return qsizetype(d->pool.size());
@@ -995,6 +1056,74 @@ GpuImage D3D11ImagePipeline::uploadFrame(const QImage &image) {
     rect(p.source, {0, 0, 1, 1});
     p.options[0] = opaqueRgb ? 2.0f : (straight.premultiplied ? 1.0f : 0.0f);
     d->draw(target, p, straight.view.Get(), nullptr, false);
+    return target;
+}
+GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
+    if (!frame.isValid() || !d->device || !d->context)
+        return {};
+    if (frame.adapterLuid != 0 && d->adapterLuid != 0 && frame.adapterLuid != d->adapterLuid)
+        return {};
+    ID3D11Texture2D *opened = nullptr;
+    for (auto &slot : d->sharedImports) {
+        if (slot.surfaceId == frame.surfaceId && slot.sharedHandle == frame.sharedHandle &&
+            slot.size == frame.size && slot.texture) {
+            slot.lastUsedFrame = d->frameGeneration;
+            slot.owner = frame.owner;
+            opened = slot.texture.Get();
+            break;
+        }
+    }
+    if (!opened) {
+        ComPtr<ID3D11Texture2D> tex;
+        const HRESULT hr = d->device->OpenSharedResource(
+            static_cast<HANDLE>(frame.sharedHandle), IID_PPV_ARGS(&tex));
+        if (FAILED(hr) || !tex)
+            return {};
+        constexpr size_t maxSharedImports = 16;
+        if (d->sharedImports.size() >= maxSharedImports) {
+            auto oldest = std::min_element(
+                d->sharedImports.begin(), d->sharedImports.end(),
+                [](const Impl::OpenedSharedSlot &a, const Impl::OpenedSharedSlot &b) {
+                    return a.lastUsedFrame < b.lastUsedFrame;
+                });
+            if (oldest != d->sharedImports.end())
+                d->sharedImports.erase(oldest);
+        }
+        d->sharedImports.push_back(
+            {frame.surfaceId, frame.sharedHandle, frame.size, tex, frame.owner, d->frameGeneration});
+        opened = tex.Get();
+    }
+    GpuImage copy;
+    for (auto &slot : d->sharedCopies) {
+        if (!slot.inUse && slot.image.size == frame.size) {
+            slot.inUse = true;
+            copy = slot.image;
+            break;
+        }
+    }
+    if (!copy.view) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = UINT(frame.size.width());
+        desc.Height = UINT(frame.size.height());
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        copy.size = frame.size;
+        checked(d->device->CreateTexture2D(&desc, nullptr, &copy.texture), "SharedCopyTexture");
+        checked(d->device->CreateShaderResourceView(copy.texture.Get(), nullptr, &copy.view),
+                "SharedCopyView");
+        d->sharedCopies.push_back({copy, true});
+    }
+    d->context->CopyResource(copy.texture.Get(), opened);
+    auto target = d->pooled(copy.size, {});
+    auto p = params(target);
+    rect(p.rect, {0, 0, double(copy.size.width()), double(copy.size.height())});
+    rect(p.source, {0, 0, 1, 1});
+    p.options[0] = 2.0f; // opaque BGRA video frame
+    d->draw(target, p, copy.view.Get(), nullptr, false);
     return target;
 }
 GpuImage D3D11ImagePipeline::resample(const GpuImage &source, QSize pixels,
