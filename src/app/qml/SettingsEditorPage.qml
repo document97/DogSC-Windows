@@ -173,14 +173,24 @@ Column {
                 font.weight: Font.Medium
                 color: theme.ink
             }
-            SettingsPillButton {
-                objectName: "settings.editor.export-cache-clear"
+            Row {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                compact: true
-                enabled: settings.exportCacheUsageBytes > 0
-                text: qsTr("清理缓存")
-                onClicked: settings.clearExportCache()
+                spacing: 8
+                SettingsPillButton {
+                    objectName: "settings.editor.export-cache-clear-others"
+                    compact: true
+                    enabled: settings.exportCacheUsageBytes > 0
+                    text: qsTr("清理其他项目")
+                    onClicked: settings.clearOtherProjectsExportCache()
+                }
+                SettingsPillButton {
+                    objectName: "settings.editor.export-cache-clear"
+                    compact: true
+                    enabled: settings.exportCacheUsageBytes > 0
+                    text: qsTr("清理缓存")
+                    onClicked: settings.clearExportCache()
+                }
             }
         }
     }

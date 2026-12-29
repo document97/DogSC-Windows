@@ -506,7 +506,7 @@ class AppShellTests : public QObject {
 
         // Already up to date.
         settings->updateFetcher = [](std::function<void(QByteArray, QString)> done) {
-            done(QByteArrayLiteral("{\"tag_name\":\"v0.4.0\",\"body\":\"当前版本\",\"html_url\":\"https://example.com/cur\"}"),
+            done(QByteArrayLiteral("{\"tag_name\":\"v0.4.3\",\"body\":\"当前版本\",\"html_url\":\"https://example.com/cur\"}"),
                  {});
         };
         settings->checkForUpdates();
@@ -712,6 +712,179 @@ class AppShellTests : public QObject {
         QVERIFY(winEnFile.open(QIODevice::ReadOnly | QIODevice::Text));
         const auto winEnTable = parseStringsTable(QString::fromUtf8(winEnFile.readAll()));
         QVERIFY(winEnTable.size() >= 350);
+    }
+
+    void phase13CustomShortcutsContract() {
+        auto store = settingsStore("phase13-shortcuts");
+        AppShell shell(store.get());
+        auto *settings = shell.settings();
+
+        QCOMPARE(settings->hasCustomShortcuts(), false);
+        QCOMPARE(settings->settingsWindowOpen(), false);
+        settings->setSettingsWindowOpen(true);
+        QCOMPARE(settings->settingsWindowOpen(), true);
+        settings->setSettingsWindowOpen(false);
+
+        const QString defaultPlay = settings->shortcutForAction(QStringLiteral("editor.togglePlayback"));
+        QVERIFY(!defaultPlay.isEmpty());
+        settings->setCustomShortcut(QStringLiteral("editor.togglePlayback"), QStringLiteral("Ctrl+Alt+P"));
+        QCOMPARE(settings->hasCustomShortcuts(), true);
+        QCOMPARE(settings->shortcutForAction(QStringLiteral("editor.togglePlayback")),
+                 QStringLiteral("Ctrl+Alt+P"));
+
+        bool foundCustom = false;
+        for (const QVariant &gVar : settings->shortcutGroups()) {
+            const QVariantList items = gVar.toMap().value(QStringLiteral("items")).toList();
+            for (const QVariant &itVar : items) {
+                const QVariantMap it = itVar.toMap();
+                if (it.value(QStringLiteral("id")).toString() == QStringLiteral("editor.togglePlayback")) {
+                    QCOMPARE(it.value(QStringLiteral("keys")).toString(), QStringLiteral("Ctrl+Alt+P"));
+                    QCOMPARE(it.value(QStringLiteral("isCustom")).toBool(), true);
+                    foundCustom = true;
+                }
+            }
+        }
+        QVERIFY(foundCustom);
+
+        settings->resetCustomShortcut(QStringLiteral("editor.togglePlayback"));
+        QCOMPARE(settings->hasCustomShortcuts(), false);
+        QCOMPARE(settings->shortcutForAction(QStringLiteral("editor.togglePlayback")), defaultPlay);
+
+        settings->setCustomShortcut(QStringLiteral("editor.split"), QStringLiteral("Ctrl+Alt+U"));
+        QCOMPARE(settings->hasCustomShortcuts(), true);
+        settings->resetAllCustomShortcuts();
+        QCOMPARE(settings->hasCustomShortcuts(), false);
+
+        // SettingsShortcutsPage loads cleanly inside SettingsWindow with zero QML warnings.
+        QQmlApplicationEngine engine;
+        QList<QQmlError> warnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this,
+                [&](const QList<QQmlError> &errors) { warnings += errors; });
+        shell.install(&engine);
+        shell.showSettings(QStringLiteral("shortcuts"));
+        auto *win = shell.settingsWindow();
+        QVERIFY(win);
+        QTRY_VERIFY(win->isVisible());
+        QCOMPARE(settings->settingsWindowOpen(), true);
+        win->close();
+        QTRY_VERIFY(!win->isVisible());
+        QCOMPARE(settings->settingsWindowOpen(), false);
+        for (const auto &w : warnings)
+            qWarning().noquote() << w.toString();
+        QVERIFY(warnings.isEmpty());
+    }
+
+    void phase15AutoUpdateOfferDeferralAndI18nContract() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        auto store = settingsStore("phase15-update-offer");
+        AppShell shell(store.get());
+        auto *settings = shell.settings();
+        QVERIFY(settings);
+
+        // 1. Update found while busy (recording/exporting) stays deferred until cleared.
+        settings->setUpdatePresentationDeferred(true);
+        QSignalSpy offerSpy(settings, &AppSettingsController::updateOfferReady);
+        const QByteArray releaseJson =
+            "{"
+            "\"tag_name\":\"v9.9.9\","
+            "\"body\":\"- Fixed speedup audio transition\\n- Added compact update offer\","
+            "\"html_url\":\"mock-release://v9.9.9\","
+            "\"assets\":[{"
+            "\"name\":\"DogSC-v9.9.9-win64-setup.exe\","
+            "\"browser_download_url\":\"mock-asset://setup-9.9.9-exe\","
+            "\"size\":12000000"
+            "}]"
+            "}";
+        settings->updateFetcher = [&](std::function<void(QByteArray, QString)> cb) {
+            cb(releaseJson, {});
+        };
+        settings->checkForUpdates();
+        QVERIFY(settings->updateAvailable());
+        QCOMPARE(settings->updateOfferVisible(), false);
+        QCOMPARE(offerSpy.count(), 0);
+
+        // Clearing deferral immediately presents the pending offer.
+        settings->setUpdatePresentationDeferred(false);
+        QCOMPARE(settings->updateOfferVisible(), true);
+        QCOMPARE(offerSpy.count(), 1);
+
+        // "稍后" hides the offer for this version cleanly.
+        settings->dismissUpdateOffer();
+        QCOMPARE(settings->updateOfferVisible(), false);
+
+        // A newer version offer re-appears and "立即更新" triggers download + synced percent text.
+        const QByteArray newerJson =
+            "{"
+            "\"tag_name\":\"v9.10.0\","
+            "\"body\":\"- Faster export cache\","
+            "\"html_url\":\"mock-release://v9.10.0\","
+            "\"assets\":[{"
+            "\"name\":\"DogSC-v9.10.0-win64-setup.exe\","
+            "\"browser_download_url\":\"mock-asset://setup-9.10.0-exe\","
+            "\"size\":12500000"
+            "}]"
+            "}";
+        settings->updateFetcher = [&](std::function<void(QByteArray, QString)> cb) {
+            cb(newerJson, {});
+        };
+        settings->checkForUpdates();
+        QCOMPARE(settings->updateOfferVisible(), true);
+
+        settings->setUpdateDownloadDirectory(temp.filePath(QStringLiteral("updates")));
+        QString midPercentText;
+        settings->updateDownloader = [&](const QString &url, const QString &destPath,
+                                         std::function<void(double)> onProgress,
+                                         std::function<void(QString, QString)> onFinished) {
+            QCOMPARE(url, QStringLiteral("mock-asset://setup-9.10.0-exe"));
+            onProgress(0.65);
+            midPercentText = settings->updateDownloadPercentText();
+            QFile f(destPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MZ-dummy-installer");
+            f.close();
+            onFinished(destPath, {});
+        };
+        settings->acceptUpdateOffer();
+        QCOMPARE(midPercentText, QStringLiteral("65%"));
+        QCOMPARE(settings->updateDownloadPercentText(), QStringLiteral("100%"));
+        QVERIFY(QFileInfo::exists(settings->downloadedUpdatePath()));
+
+        // 2. UpdateOfferDialog.qml compiles & instantiates with zero QML warnings.
+        settings->dismissUpdateOffer();
+        QQmlApplicationEngine engine;
+        QList<QQmlError> warnings;
+        connect(&engine, &QQmlApplicationEngine::warnings, this,
+                [&](const QList<QQmlError> &errors) { warnings += errors; });
+        shell.install(&engine);
+        QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/dogsc/qml/UpdateOfferDialog.qml")));
+        QVERIFY2(comp.status() == QQmlComponent::Ready, qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> dlg(comp.create());
+        QVERIFY(dlg != nullptr);
+        for (const auto &w : warnings)
+            qWarning().noquote() << w.toString();
+        QVERIFY(warnings.isEmpty());
+
+        // 3. Key Phase 13–15 strings resolve to English via AppLocalization.
+        AppLocalization loc;
+        loc.apply(AppLanguagePreference::english, {QStringLiteral("en-US")});
+        QCOMPARE(loc.language(), QStringLiteral("en"));
+        const QStringList p15Keys = {
+            QStringLiteral("标记为已完成"),
+            QStringLiteral("清除预渲染缓存"),
+            QStringLiteral("清理其他项目"),
+            QStringLiteral("预渲染选中范围"),
+            QStringLiteral("在资源管理器中显示"),
+            QStringLiteral("复制路径"),
+            QStringLiteral("发现新版本"),
+            QStringLiteral("立即更新"),
+            QStringLiteral("稍后"),
+        };
+        for (const QString &key : p15Keys) {
+            const QString translated = loc.localized(key);
+            QVERIFY2(!translated.isEmpty() && translated != key,
+                     qPrintable(QStringLiteral("Missing EN translation for: ") + key));
+        }
     }
 };
 QTEST_MAIN(AppShellTests)

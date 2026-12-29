@@ -9,6 +9,56 @@ Column {
     spacing: 10
     readonly property real innerWidth: width - 12
     property string searchQuery: ""
+    property string editingActionId: ""
+
+    function formatCapturedShortcut(event) {
+        if (event.key === Qt.Key_Control || event.key === Qt.Key_Shift ||
+            event.key === Qt.Key_Alt || event.key === Qt.Key_Meta)
+            return ""
+        const parts = []
+        if (event.modifiers & Qt.ControlModifier) parts.push("Ctrl")
+        if (event.modifiers & Qt.AltModifier) parts.push("Alt")
+        if (event.modifiers & Qt.ShiftModifier) parts.push("Shift")
+        let keyName = ""
+        if (event.key === Qt.Key_Space) keyName = "Space"
+        else if (event.key === Qt.Key_Delete) keyName = "Delete"
+        else if (event.key === Qt.Key_Backspace) keyName = "Backspace"
+        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) keyName = "Enter"
+        else if (event.key === Qt.Key_Tab) keyName = "Tab"
+        else if (event.key >= Qt.Key_F1 && event.key <= Qt.Key_F12) keyName = "F" + (event.key - Qt.Key_F1 + 1)
+        else if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z) keyName = String.fromCharCode(event.key)
+        else if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) keyName = String.fromCharCode(event.key)
+        else if (event.key === Qt.Key_Slash) keyName = "/"
+        else if (event.key === Qt.Key_Comma) keyName = ","
+        else if (event.key === Qt.Key_Period) keyName = "."
+        else if (event.key === Qt.Key_Minus) keyName = "-"
+        else if (event.key === Qt.Key_Equal) keyName = "="
+        if (keyName.length === 0)
+            return ""
+        parts.push(keyName)
+        return parts.join(" + ")
+    }
+
+    Item {
+        id: shortcutCaptureItem
+        width: 0; height: 0
+        focus: page.editingActionId.length > 0
+        Keys.onPressed: event => {
+            if (page.editingActionId.length === 0)
+                return
+            if (event.key === Qt.Key_Escape) {
+                page.editingActionId = ""
+                event.accepted = true
+                return
+            }
+            const seq = page.formatCapturedShortcut(event)
+            if (seq.length > 0) {
+                settings.setCustomShortcut(page.editingActionId, seq)
+                page.editingActionId = ""
+                event.accepted = true
+            }
+        }
+    }
 
     function filteredGroups() {
         const q = searchQuery.trim().toLowerCase()
@@ -32,7 +82,41 @@ Column {
         return out
     }
 
-    Item { width: 1; height: 2 }
+    Row {
+        width: page.innerWidth
+        spacing: 8
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("点击快捷键徽标可自定义按键，Esc 取消")
+            font.pixelSize: 11
+            color: theme.muted
+        }
+        Item { width: Math.max(4, parent.width - 280); height: 1 }
+        Rectangle {
+            visible: settings.hasCustomShortcuts
+            width: resetAllText.implicitWidth + 14
+            height: 24
+            radius: 7
+            color: Qt.alpha(theme.chrome, resetAllMa.containsMouse ? 0.14 : 0.08)
+            Text {
+                id: resetAllText
+                anchors.centerIn: parent
+                text: qsTr("全部恢复默认")
+                font.pixelSize: 11
+                color: theme.ink
+            }
+            MouseArea {
+                id: resetAllMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    page.editingActionId = ""
+                    settings.resetAllCustomShortcuts()
+                }
+            }
+        }
+    }
 
     // Search bar
     Rectangle {
@@ -147,7 +231,7 @@ Column {
 
                             Row {
                                 anchors.left: parent.left
-                                anchors.right: keyCap.left
+                                anchors.right: rightControls.left
                                 anchors.rightMargin: 10
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 6
@@ -169,24 +253,64 @@ Column {
                                 }
                             }
 
-                            Rectangle {
-                                id: keyCap
+                            Row {
+                                id: rightControls
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: keyText.implicitWidth + 16
-                                height: 22
-                                radius: 6
-                                color: theme.raisedSurface
-                                border.width: 1
-                                border.color: theme.subtleDivider
+                                spacing: 6
 
-                                Text {
-                                    id: keyText
-                                    anchors.centerIn: parent
-                                    text: modelData.keys
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    color: theme.ink
+                                Rectangle {
+                                    visible: !!modelData.isCustom
+                                    width: resetItemText.implicitWidth + 10
+                                    height: 22
+                                    radius: 6
+                                    color: Qt.alpha(theme.chrome, resetItemMa.containsMouse ? 0.14 : 0.06)
+                                    Text {
+                                        id: resetItemText
+                                        anchors.centerIn: parent
+                                        text: qsTr("重置")
+                                        font.pixelSize: 10
+                                        color: theme.muted
+                                    }
+                                    MouseArea {
+                                        id: resetItemMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: settings.resetCustomShortcut(modelData.id)
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: keyCap
+                                    readonly property bool recordingThis: page.editingActionId === modelData.id
+                                    width: Math.max(keyText.implicitWidth + 16, recordingThis ? 96 : 0)
+                                    height: 22
+                                    radius: 6
+                                    color: recordingThis ? Qt.alpha(theme.focusRingBlue, 0.18) : theme.raisedSurface
+                                    border.width: 1
+                                    border.color: recordingThis ? theme.focusRingBlue
+                                                : modelData.isCustom ? theme.focusRingBlue
+                                                : theme.subtleDivider
+
+                                    Text {
+                                        id: keyText
+                                        anchors.centerIn: parent
+                                        text: keyCap.recordingThis ? qsTr("请按键…") : modelData.keys
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        color: keyCap.recordingThis ? theme.focusRingBlue : theme.ink
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: !!modelData.editable
+                                        cursorShape: modelData.editable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            page.editingActionId = modelData.id
+                                            shortcutCaptureItem.forceActiveFocus()
+                                        }
+                                    }
                                 }
                             }
                         }

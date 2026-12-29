@@ -95,6 +95,7 @@ struct ProjectTimelineMediaPlan {
                              std::optional<MediaTimeRange> cameraRange = std::nullopt,
                              std::optional<MediaTimeRange> microphoneRange = std::nullopt,
                              QVector<PointerEvent> pointerEvents = {},
-                             const QHash<QString, double> &additionalSourceDurations = {});
+                             const QHash<QString, double> &additionalSourceDurations = {},
+                             std::optional<double> cameraClockTransition = std::nullopt);
 };
 } // namespace dogsc

@@ -46,6 +46,7 @@ class EditorAiAssistantController : public QObject {
     Q_PROPERTY(QString speechReviewSummary READ speechReviewSummary NOTIFY speechReviewChanged)
     Q_PROPERTY(int selectedSpeechCutCount READ selectedSpeechCutCount NOTIFY speechReviewChanged)
     Q_PROPERTY(double selectedSpeechCutDuration READ selectedSpeechCutDuration NOTIFY speechReviewChanged)
+    Q_PROPERTY(bool lastAudioAnalysisReused READ lastAudioAnalysisReused NOTIFY speechReviewChanged)
 
   public:
     EditorAiAssistantController(EditorWindowController *owner, AppPreferences *preferences,
@@ -104,6 +105,9 @@ class EditorAiAssistantController : public QObject {
     }
     int selectedSpeechCutCount() const;
     double selectedSpeechCutDuration() const;
+    bool lastAudioAnalysisReused() const {
+        return m_lastAudioAnalysisReused;
+    }
     bool hasApiConfigured() const;
     bool canUndoLastEdit() const {
         return m_lastEditCanUndo && m_store && m_store->canUndo() &&
@@ -141,6 +145,10 @@ class EditorAiAssistantController : public QObject {
     Q_INVOKABLE void previewSpeechReviewItem(const QString &itemId);
     Q_INVOKABLE void applySelectedSpeechCuts();
     Q_INVOKABLE void transcribeProjectSpeech(const QString &optionalSrtPath = QString());
+    Q_INVOKABLE QVariantList extractLocalFileLinks(const QString &text) const;
+    Q_INVOKABLE bool openLocalFile(const QString &path) const;
+    Q_INVOKABLE bool revealLocalFile(const QString &path) const;
+    Q_INVOKABLE bool copyLocalFilePath(const QString &path) const;
 
   signals:
     void panelVisibleChanged();
@@ -153,6 +161,9 @@ class EditorAiAssistantController : public QObject {
 
   private:
     QString conversationFilePath() const;
+    QString computeAudioAnalysisFingerprint(double minPauseSeconds) const;
+    QString computeSpeechCutRevision() const;
+    QString resolveLocalFilePath(const QString &rawPath) const;
     void loadConversation();
     void saveConversation() const;
     void appendMessage(const QString &role, const QString &text,
@@ -198,6 +209,11 @@ class EditorAiAssistantController : public QObject {
     bool m_speechReviewScanning = false;
     bool m_transcribingSpeech = false;
     QString m_speechReviewSummary;
+    QString m_cachedAudioFingerprint;
+    QVariantList m_cachedSpeechReviewItems;
+    QString m_cachedSpeechReviewSummary;
+    QString m_scannedSpeechCutRevision;
+    bool m_lastAudioAnalysisReused = false;
 };
 
 } // namespace dogsc

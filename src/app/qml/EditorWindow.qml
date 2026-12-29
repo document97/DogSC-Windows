@@ -189,9 +189,14 @@ Window {
         }
     }
     Shortcut {
-        sequence: "Ctrl+Shift+V"
+        sequences: ["Ctrl+Shift+V", "Ctrl+Alt+V"]
         enabled: root.shortcutsActive && !editor.isCropping
-        onActivated: if (editor.timeline.canPasteAttributes) editor.timeline.pasteAttributesToSelection()
+        onActivated: root.openSelectivePastePopup()
+    }
+    Shortcut {
+        sequences: ["Ctrl+/"]
+        enabled: root.visible && !root.typingInInput
+        onActivated: editor.openShortcutsSettings()
     }
     Shortcut {
         sequence: "S"
@@ -218,6 +223,7 @@ Window {
         enabled: root.visible
         onActivated: {
             if (editingTitle) cancelTitleEdit()
+            else if (selectivePastePopup.opened) selectivePastePopup.close()
             else if (editor.tour && editor.tour.active) editor.tour.skip()
             else if (editor.exporter.open) { if (!editor.exporter.isExporting) editor.exporter.closeSheet() }
             else if (shortcutSheet.opened) shortcutSheet.close()
@@ -1628,6 +1634,237 @@ Window {
         lifetime: editor.noticeLifetime
         revision: Number(editor.errorRevision)
         onDismissed: editor.clearError()
+    }
+
+    function openSelectivePastePopup() {
+        if (!editor.timeline.canPasteAttributes)
+            return
+        const attrs = editor.timeline.availablePasteAttributes()
+        if (!attrs || attrs.length <= 1) {
+            editor.timeline.pasteAttributesToSelection()
+            return
+        }
+        selectivePastePopup.attributes = attrs
+        let keys = []
+        for (let i = 0; i < attrs.length; ++i)
+            keys.push(attrs[i].key)
+        selectivePastePopup.selectedKeys = keys
+        selectivePastePopup.open()
+    }
+
+    // Compact bottom-left recorder bar toggle (keeps current editor project open).
+    Rectangle {
+        id: bottomLeftRecorderToggle
+        visible: editor.open && !editor.isCropping
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 10
+        anchors.bottomMargin: 8
+        z: 22
+        height: 26
+        width: bottomLeftRecorderRow.implicitWidth + 16
+        radius: 13
+        color: bottomLeftRecorderMa.containsMouse ? theme.controlHover : theme.elevated
+        border.width: 1
+        border.color: theme.hairline
+        Row {
+            id: bottomLeftRecorderRow
+            anchors.centerIn: parent
+            spacing: 6
+            Rectangle {
+                width: 8
+                height: 8
+                radius: 4
+                anchors.verticalCenter: parent.verticalCenter
+                color: "#E5484D"
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("录制")
+                font.family: theme.fontFamily
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                color: theme.ink
+            }
+        }
+        MouseArea {
+            id: bottomLeftRecorderMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: editor.toggleRecorderBar()
+        }
+        ToolTip.visible: bottomLeftRecorderMa.containsMouse
+        ToolTip.text: qsTr("显示或隐藏录制条（保留当前编辑项目）")
+    }
+
+    // Selective attribute paste dialog (Ctrl+Shift+V / Ctrl+Alt+V).
+    Popup {
+        id: selectivePastePopup
+        property var attributes: []
+        property var selectedKeys: []
+        x: Math.round((root.width - width) / 2)
+        y: Math.round((root.height - height) / 2)
+        width: 280
+        padding: 14
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: 12
+            color: theme.base
+            border.width: 1
+            border.color: theme.hairline
+        }
+        function toggleKey(k) {
+            const next = selectedKeys.slice()
+            const idx = next.indexOf(k)
+            if (idx >= 0) next.splice(idx, 1)
+            else next.push(k)
+            selectedKeys = next
+        }
+        contentItem: Column {
+            spacing: 10
+            Text {
+                text: qsTr("选择要粘贴的属性")
+                font.family: theme.fontFamily
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                color: theme.ink
+            }
+            Column {
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: selectivePastePopup.attributes
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool checked: selectivePastePopup.selectedKeys.indexOf(modelData.key) >= 0
+                        width: parent.width
+                        height: 30
+                        radius: 7
+                        color: attrRowMa.containsMouse ? theme.controlHover : theme.elevated
+                        border.width: 1
+                        border.color: checked ? theme.platinumAccent : theme.hairline
+                        Row {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+                            Rectangle {
+                                width: 14
+                                height: 14
+                                radius: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: checked ? theme.platinumAccent : "transparent"
+                                border.width: 1
+                                border.color: checked ? theme.platinumAccent : theme.inkMuted
+                                Text {
+                                    visible: checked
+                                    anchors.centerIn: parent
+                                    text: "✓"
+                                    font.pixelSize: 10
+                                    font.weight: Font.Bold
+                                    color: "#FFFFFF"
+                                }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr(modelData.label)
+                                font.family: theme.fontFamily
+                                font.pixelSize: 12
+                                color: theme.ink
+                            }
+                        }
+                        MouseArea {
+                            id: attrRowMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: selectivePastePopup.toggleKey(modelData.key)
+                        }
+                    }
+                }
+            }
+            Row {
+                width: parent.width
+                spacing: 8
+                Rectangle {
+                    height: 28
+                    width: 56
+                    radius: 7
+                    color: selectAllMa.containsMouse ? theme.controlHover : theme.elevated
+                    border.width: 1
+                    border.color: theme.hairline
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("全选")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        color: theme.ink
+                    }
+                    MouseArea {
+                        id: selectAllMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            let all = []
+                            for (let i = 0; i < selectivePastePopup.attributes.length; ++i)
+                                all.push(selectivePastePopup.attributes[i].key)
+                            selectivePastePopup.selectedKeys = all
+                        }
+                    }
+                }
+                Item { width: parent.width - 196; height: 1 }
+                Rectangle {
+                    height: 28
+                    width: 56
+                    radius: 7
+                    color: cancelPasteMa.containsMouse ? theme.controlHover : theme.elevated
+                    border.width: 1
+                    border.color: theme.hairline
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("取消")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        color: theme.muted
+                    }
+                    MouseArea {
+                        id: cancelPasteMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: selectivePastePopup.close()
+                    }
+                }
+                Rectangle {
+                    height: 28
+                    width: 68
+                    radius: 7
+                    opacity: selectivePastePopup.selectedKeys.length > 0 ? 1.0 : 0.45
+                    color: theme.platinumAccent
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("粘贴属性")
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: "#FFFFFF"
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: selectivePastePopup.selectedKeys.length > 0
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            editor.timeline.pasteSelectedAttributesToSelection(selectivePastePopup.selectedKeys)
+                            selectivePastePopup.close()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     EditorShortcutCheatsheet {

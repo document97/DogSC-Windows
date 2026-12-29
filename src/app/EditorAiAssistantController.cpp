@@ -8,7 +8,9 @@
 #include <cmath>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -20,6 +22,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUuid>
@@ -98,6 +101,11 @@ void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *m
     m_speechReviewSummary.clear();
     m_speechReviewScanning = false;
     m_transcribingSpeech = false;
+    m_cachedAudioFingerprint.clear();
+    m_cachedSpeechReviewItems.clear();
+    m_cachedSpeechReviewSummary.clear();
+    m_scannedSpeechCutRevision.clear();
+    m_lastAudioAnalysisReused = false;
     emit speechReviewChanged();
     if (m_store) {
         m_storeHistoryConnection =
@@ -604,6 +612,7 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
                        "环境变量已注入 DOGSC_BRIDGE_URL=%1、DOGSC_BRIDGE_TOKEN、DOGSC_BRIDGE_FILE=%2%3\n"
                        "请先区分用户是在咨询讨论还是明确要求修改时间线；仅咨询时只给建议不要直接改动项目。"
                        "写入动作前先读取最新 timeline（含 revision），并在 POST /action 时透传 revision；删除片段统一使用 removeClips 并核对全部 ID，避免局部删除。"
+                       "时间线标记（recordingMarkers）包含 kind=point（锚点）、note（待执行的画面/包装指示）、done（已完成）：动效与包装任务优先响应 note 标记并跳过 done 标记；更新或添加动效/HTML 片段时，除非用户明确要求，严禁删除或重复生成已有音频片段（audioClips）。"
                        "处理字幕时：保留用户已有的手动字幕且不要无故清空；口播内容保留自然口语与表达节奏、不要过度书面化；时间轴对齐真实开口点并平滑填补合理语间小空隙。\n"
                        "请通过 dogsc-cli（project / timeline / action）或 HTTP Bridge 协助用户完成以下需求：\n\n%4")
             .arg(m_bridge ? m_bridge->endpointUrl() : QString{},
@@ -753,7 +762,7 @@ void EditorAiAssistantController::sendRemoteCompletion(const QString &prompt, in
         "addAnimation, splitSegment, cutTimeline (支持 pauseGroups:[{id,keep}] 或 ranges:[{startTime,endTime}]), "
         "setSegmentRate, setSegmentTransition, setSegmentStyle, "
         "setCanvasStyle, setAudioDucking, removeClips, seek, undo, redo。\n"
-        "3) 字幕与风格保护：区分口播与操作演示；口播保留自然口语与停顿语感，不要过度书面化；保留已有手动字幕，除非用户明确要求否则不要清空或覆盖；调整字幕时间时优先对齐真实开口点并平滑填补合理语间短空隙。删除片段请用 removeClips 传入完整 ids 列表以保证相邻缩放/运镜正确恢复。\n"
+        "3) 字幕、标记与音轨保护：区分口播与操作演示；口播保留自然口语与停顿语感，不要过度书面化；保留已有手动字幕，除非用户明确要求否则不要清空或覆盖；调整字幕时间时优先对齐真实开口点并平滑填补合理语间短空隙。删除片段请用 removeClips 传入完整 ids 列表以保证相邻缩放/运镜正确恢复。优先执行 recordingMarkers 中 kind 为 note 的标记指示并跳过 done 标记；执行动效或 html_update 编辑时严禁无故删除或重复添加已有 audioClips。\n"
         "4) 动效 addAnimation 的 template 可选：lowerThird, headline, calloutBadge, stepCounter, quoteCard, customHtml（当为 customHtml 时可传 htmlSource 字段编写任意 HTML/CSS/SVG/JS 透明动效，时间钩子为 window.__dogscSetTime(localTime, progress, duration)）。\n"
         "当前时间线快照：%1")
                                   .arg(snapshot);
@@ -958,10 +967,93 @@ double EditorAiAssistantController::selectedSpeechCutDuration() const {
     return total;
 }
 
+QString EditorAiAssistantController::computeAudioAnalysisFingerprint(double minPauseSeconds) const {
+    if (!m_store)
+        return {};
+    const RecorderProject proj = m_store->project();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QStringLiteral("v1|minPause=%1|").arg(std::llround(std::max(0.25, minPauseSeconds) * 1000.0)).toUtf8());
+    auto hashMedia = [&](const QString &tag, const QString &relPath) {
+        hash.addData(tag.toUtf8());
+        hash.addData(relPath.toUtf8());
+        if (!relPath.isEmpty() && !m_packagePath.isEmpty()) {
+            const QFileInfo fi(QDir(m_packagePath).filePath(relPath));
+            if (fi.exists()) {
+                hash.addData(QStringLiteral("|%1|%2|")
+                                 .arg(fi.size())
+                                 .arg(fi.lastModified().toMSecsSinceEpoch())
+                                 .toUtf8());
+            }
+        }
+    };
+    if (proj.media) {
+        hashMedia(QStringLiteral("screen:"), proj.media->screen.relativePath);
+        if (proj.media->microphone)
+            hashMedia(QStringLiteral("mic:"), proj.media->microphone->relativePath);
+    }
+    hash.addData(computeSpeechCutRevision().toUtf8());
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+QString EditorAiAssistantController::computeSpeechCutRevision() const {
+    if (!m_store)
+        return {};
+    const auto &tl = m_store->project().timeline;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData("cutrev-v1|");
+    if (tl.sourceSequence.segments) {
+        for (const auto &seg : *tl.sourceSequence.segments) {
+            hash.addData(QStringLiteral("seg:%1,%2,%3,%4|")
+                             .arg(seg.id)
+                             .arg(std::llround(seg.sourceStart * 1000.0))
+                             .arg(std::llround((seg.sourceStart + seg.sourceDuration) * 1000.0))
+                             .arg(std::llround(seg.playbackRate * 1000.0))
+                             .toUtf8());
+        }
+    } else {
+        const double totalDur = (m_owner && m_owner->playbackController())
+                                    ? m_owner->playbackController()->duration()
+                                    : 0.0;
+        hash.addData(QStringLiteral("base:%1|").arg(std::llround(totalDur * 1000.0)).toUtf8());
+    }
+    for (const auto &cue : tl.subtitleCues) {
+        hash.addData(QStringLiteral("sub:%1,%2,%3,%4|")
+                         .arg(cue.id)
+                         .arg(std::llround(cue.timing.startTime * 1000.0))
+                         .arg(std::llround(cue.timing.duration * 1000.0))
+                         .arg(cue.text)
+                         .toUtf8());
+    }
+    for (const auto &ac : tl.audioClips) {
+        hash.addData(QStringLiteral("aud:%1,%2,%3,%4|")
+                         .arg(ac.id)
+                         .arg(std::llround(ac.timing.startTime * 1000.0))
+                         .arg(std::llround(ac.timing.duration * 1000.0))
+                         .arg(std::llround(ac.sourceStart * 1000.0))
+                         .toUtf8());
+    }
+    return QString::fromLatin1(hash.result().toHex());
+}
+
 void EditorAiAssistantController::scanSpeechCuts(double minPauseSeconds) {
     if (!m_store)
         return;
+    const QString fp = computeAudioAnalysisFingerprint(minPauseSeconds);
+    const QString cutRev = computeSpeechCutRevision();
+    if (!fp.isEmpty() && fp == m_cachedAudioFingerprint && !m_cachedSpeechReviewSummary.isEmpty()) {
+        m_speechReviewScanning = false;
+        m_speechReviewItems = m_cachedSpeechReviewItems;
+        m_scannedSpeechCutRevision = cutRev;
+        m_lastAudioAnalysisReused = true;
+        m_speechReviewSummary = m_cachedSpeechReviewSummary.contains(QStringLiteral("已复用上次音频分析"))
+                                    ? m_cachedSpeechReviewSummary
+                                    : (m_cachedSpeechReviewSummary + QStringLiteral("（已复用上次音频分析缓存）"));
+        emit speechReviewChanged();
+        return;
+    }
+
     m_speechReviewScanning = true;
+    m_lastAudioAnalysisReused = false;
     m_speechReviewItems.clear();
     emit speechReviewChanged();
 
@@ -1077,6 +1169,10 @@ void EditorAiAssistantController::scanSpeechCuts(double minPauseSeconds) {
                 firstT, QStringLiteral("口播精剪候选（%1 处）").arg(items.size()), inkRanges, 6000);
         }
     }
+    m_cachedAudioFingerprint = fp;
+    m_cachedSpeechReviewItems = m_speechReviewItems;
+    m_cachedSpeechReviewSummary = m_speechReviewSummary;
+    m_scannedSpeechCutRevision = cutRev;
     emit speechReviewChanged();
 }
 
@@ -1147,6 +1243,15 @@ void EditorAiAssistantController::previewSpeechReviewItem(const QString &itemId)
 void EditorAiAssistantController::applySelectedSpeechCuts() {
     if (!m_store || !m_bridge)
         return;
+    // Cut-revision conflict safety: only reject if primary segments/subtitles/audio timing
+    // diverged since the scan; unrelated visual edits (canvas, zoom, 3D, optics) are safe.
+    if (!m_scannedSpeechCutRevision.isEmpty() &&
+        computeSpeechCutRevision() != m_scannedSpeechCutRevision) {
+        m_speechReviewSummary =
+            QStringLiteral("主轨片段或字幕在扫描后已变化，请重新扫描口播精剪候选。");
+        emit speechReviewChanged();
+        return;
+    }
     QJsonArray ranges;
     for (const QVariant &v : m_speechReviewItems) {
         const QVariantMap m = v.toMap();
@@ -1170,6 +1275,10 @@ void EditorAiAssistantController::applySelectedSpeechCuts() {
         m_lastEditCanUndo = m_store->canUndo();
         m_lastAiEditRevision = m_store->revision();
         m_speechReviewItems.clear();
+        m_cachedAudioFingerprint.clear();
+        m_cachedSpeechReviewItems.clear();
+        m_cachedSpeechReviewSummary.clear();
+        m_scannedSpeechCutRevision.clear();
         m_speechReviewSummary =
             QStringLiteral("已剪除 %1 处候选片段（可一键撤销）。").arg(ranges.size());
         emit speechReviewChanged();
@@ -1180,6 +1289,117 @@ void EditorAiAssistantController::applySelectedSpeechCuts() {
             err.isEmpty() ? QStringLiteral("无法应用剪除，请检查主轨是否已锁定。") : err;
         emit speechReviewChanged();
     }
+}
+
+QString EditorAiAssistantController::resolveLocalFilePath(const QString &rawPath) const {
+    QString cleaned = rawPath.trimmed();
+    while (cleaned.startsWith(QLatin1Char('`')) || cleaned.startsWith(QLatin1Char('"')) ||
+           cleaned.startsWith(QLatin1Char('\''))) {
+        cleaned.remove(0, 1);
+    }
+    while (cleaned.endsWith(QLatin1Char('`')) || cleaned.endsWith(QLatin1Char('"')) ||
+           cleaned.endsWith(QLatin1Char('\'')) || cleaned.endsWith(QLatin1Char('.')) ||
+           cleaned.endsWith(QLatin1Char(',')) || cleaned.endsWith(QLatin1Char(';')) ||
+           cleaned.endsWith(QLatin1Char(')'))) {
+        cleaned.chop(1);
+    }
+    if (cleaned.startsWith(QLatin1String("file:///"), Qt::CaseInsensitive))
+        cleaned = QUrl(cleaned).toLocalFile();
+    if (cleaned.isEmpty())
+        return {};
+    const QFileInfo direct(cleaned);
+    if (direct.isAbsolute())
+        return QDir::cleanPath(direct.absoluteFilePath());
+    if (!m_packagePath.isEmpty())
+        return QDir::cleanPath(QDir(m_packagePath).filePath(cleaned));
+    return QDir::cleanPath(cleaned);
+}
+
+QVariantList EditorAiAssistantController::extractLocalFileLinks(const QString &text) const {
+    QVariantList out;
+    if (text.isEmpty())
+        return out;
+    QSet<QString> seen;
+    auto pushCandidate = [&](const QString &raw, bool requireExistsIfRelative) {
+        const QString resolved = resolveLocalFilePath(raw);
+        if (resolved.isEmpty())
+            return;
+        const QFileInfo fi(resolved);
+        const bool exists = fi.exists();
+        if (requireExistsIfRelative && !exists)
+            return;
+        const QString native = QDir::toNativeSeparators(resolved);
+        const QString normKey = native.toLower();
+        if (seen.contains(normKey))
+            return;
+        seen.insert(normKey);
+        const QString label = fi.fileName().isEmpty() ? native : fi.fileName();
+        out.append(QVariantMap{
+            {QStringLiteral("label"), label},
+            {QStringLiteral("path"), native},
+            {QStringLiteral("exists"), exists},
+        });
+    };
+
+    // 1. Windows absolute paths (e.g. C:\Users\...\video.mp4 or D:/exports/out.png)
+    static const QRegularExpression kWinPathRe(
+        QStringLiteral("(?<![A-Za-z0-9_])([A-Za-z]:[\\\\/][^\\s\"'`<>|()\\[\\]{}，。；：！？]+\\.[A-Za-z0-9]{1,8})"));
+    auto itWin = kWinPathRe.globalMatch(text);
+    while (itWin.hasNext()) {
+        pushCandidate(itWin.next().captured(1), false);
+    }
+
+    // 2. Project-relative paths (e.g. media/screen.mp4, recovery/agent-snapshot.png, project.json)
+    if (!m_packagePath.isEmpty()) {
+        static const QRegularExpression kRelPathRe(
+            QStringLiteral("(?<![A-Za-z0-9_:/\\\\])((?:[A-Za-z0-9_.\\-]+/)+[A-Za-z0-9_.\\-]+\\.[A-Za-z0-9]{1,8}|[A-Za-z0-9_.\\-]+\\.(?:mp4|mov|m4a|wav|png|jpg|jpeg|srt|json|html|dogsc))(?![A-Za-z0-9_])"),
+            QRegularExpression::CaseInsensitiveOption);
+        auto itRel = kRelPathRe.globalMatch(text);
+        while (itRel.hasNext()) {
+            const QString cand = itRel.next().captured(1);
+            const bool knownSubdir = cand.startsWith(QLatin1String("media/"), Qt::CaseInsensitive) ||
+                                     cand.startsWith(QLatin1String("recovery/"), Qt::CaseInsensitive) ||
+                                     cand.startsWith(QLatin1String("exports/"), Qt::CaseInsensitive) ||
+                                     cand.startsWith(QLatin1String("subtitles/"), Qt::CaseInsensitive);
+            pushCandidate(cand, !knownSubdir);
+        }
+    }
+    return out;
+}
+
+bool EditorAiAssistantController::openLocalFile(const QString &path) const {
+    const QString resolved = resolveLocalFilePath(path);
+    if (resolved.isEmpty() || !QFileInfo::exists(resolved))
+        return false;
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(resolved));
+}
+
+bool EditorAiAssistantController::revealLocalFile(const QString &path) const {
+    const QString resolved = resolveLocalFilePath(path);
+    if (resolved.isEmpty())
+        return false;
+    const QString native = QDir::toNativeSeparators(resolved);
+    if (QFileInfo::exists(resolved)) {
+        return QProcess::startDetached(QStringLiteral("explorer.exe"),
+                                       {QStringLiteral("/select,") + native});
+    }
+    const QString parentDir = QFileInfo(resolved).dir().absolutePath();
+    if (QDir(parentDir).exists()) {
+        return QProcess::startDetached(QStringLiteral("explorer.exe"),
+                                       {QDir::toNativeSeparators(parentDir)});
+    }
+    return false;
+}
+
+bool EditorAiAssistantController::copyLocalFilePath(const QString &path) const {
+    const QString resolved = resolveLocalFilePath(path);
+    if (resolved.isEmpty())
+        return false;
+    if (auto *cb = QGuiApplication::clipboard()) {
+        cb->setText(QDir::toNativeSeparators(resolved));
+        return true;
+    }
+    return false;
 }
 
 void EditorAiAssistantController::transcribeProjectSpeech(const QString &optionalSrtPath) {

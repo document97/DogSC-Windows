@@ -111,6 +111,8 @@ void VideoExporter::startExport(const EditorExportRequest &request) {
         m_worker.join();
     m_isExporting = true;
     m_progress = 0;
+    m_cachedSpanHits = 0;
+    m_totalSpans = 0;
     m_lastExportPath.clear();
     m_errorMessage.clear();
     m_status = ExportStatus{};
@@ -159,6 +161,18 @@ void VideoExporter::startExport(const EditorExportRequest &request) {
                 [this, job, stage] {
                     if (job == m_job && m_isExporting)
                         setStage(stage);
+                },
+                Qt::QueuedConnection);
+        };
+        callbacks.cacheReuse = [this, job](int hits, int total) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, job, hits, total] {
+                    if (job == m_job && m_isExporting) {
+                        m_cachedSpanHits = std::max(0, hits);
+                        m_totalSpans = std::max(0, total);
+                        emit changed();
+                    }
                 },
                 Qt::QueuedConnection);
         };

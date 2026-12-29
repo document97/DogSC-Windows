@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DogSCWindows VERSION 0.4.0 LANGUAGES CXX)
+project(DogSCWindows VERSION 0.4.3 LANGUAGES CXX)
 # cl.exe localizes its /showIncludes prefix (e.g. "注意: 包含文件:") and prints
 # it as UTF-8, while CMake's own detection decodes it with the console code
 # page. A mismatched prefix makes Ninja silently drop every header dependency,
@@ -66,7 +66,8 @@ target_sources(dogsc_core PRIVATE src/core/MediaAnalysis.h src/core/MediaAnalysi
     src/core/TitleArtworkRenderer.h src/core/TitleArtworkRenderer.cpp
     src/core/HtmlMotionEditing.h src/core/HtmlMotionEditing.cpp
     src/core/SpeechAnalysis.h src/core/SpeechAnalysis.cpp
-    src/core/SoundSynth.h src/core/SoundSynth.cpp)
+    src/core/SoundSynth.h src/core/SoundSynth.cpp
+    src/core/RecordingHandoff.h src/core/RecordingHandoff.cpp)
 target_compile_definitions(dogsc_core PRIVATE DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(dogsc_core PUBLIC src)
 target_link_libraries(dogsc_core PUBLIC Qt6::Core Qt6::Gui)
@@ -185,7 +186,7 @@ if(WIN32)
         src/app/SingleInstanceGuard.h src/app/SingleInstanceGuard.cpp
         src/app/AppShell.h src/app/AppShell.cpp)
     set(DOGSC_UPDATE_REPO "document97/DogSC-Windows" CACHE STRING "GitHub owner/repo used for in-app update checks")
-    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="40"
+    target_compile_definitions(dogsc_app PUBLIC DOGSC_VERSION="${PROJECT_VERSION}" DOGSC_BUILD="43"
         DOGSC_UPDATE_REPO="${DOGSC_UPDATE_REPO}"
         PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(dogsc_app PUBLIC dogsc_editor Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE dogsc_export dogsc_media winmm shell32 ole32 user32)
@@ -194,6 +195,7 @@ if(WIN32)
         resources/i18n/en.strings resources/i18n/zh-Hans.strings resources/i18n/windows-en.strings)
     add_library(dogsc_export STATIC src/export/DirectExportPipeline.h src/export/DirectExportPipeline.cpp
         src/export/PreparedVideoCache.h src/export/PreparedVideoCache.cpp
+        src/export/TimelinePreviewCache.h src/export/TimelinePreviewCache.cpp
         src/export/VideoExporter.h src/export/VideoExporter.cpp)
     target_compile_definitions(dogsc_export PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_export PUBLIC src)

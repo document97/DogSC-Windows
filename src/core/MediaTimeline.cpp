@@ -14,12 +14,37 @@ std::optional<TimelineMediaPlan> auxiliaryPlan(const TimelineMap &map,
                                                const std::optional<MediaReference> &ref,
                                                const std::optional<MediaTimeRange> &range,
                                                double duration,
-                                               bool includeFreezeFrames = false) {
+                                               bool includeFreezeFrames = false,
+                                               std::optional<double> clockTransition = std::nullopt) {
     if (!ref || !range)
         return std::nullopt;
+    QVector<SyncAnchor> anchors = ref->syncAnchors;
+    double availableDuration = range->duration;
+    // Port of upstream TimelineMediaPlan.swift cameraClockTransition auto-anchor:
+    // when a long/paused recording's free-running camera clock diverges near the end
+    // without authored syncAnchors, derive a 2-point clamping anchor cleanly without
+    // mutating the authored project JSON.
+    if (clockTransition && ref->sourceEndTime && !ref->sourceTimeScale && anchors.isEmpty() &&
+        std::isfinite(*clockTransition) && std::isfinite(*ref->sourceEndTime)) {
+        const double transition = *clockTransition;
+        const double stop = *ref->sourceEndTime;
+        const double rangeEnd = range->end();
+        if (transition > std::max(ref->sourceStartTime, range->start) && transition < rangeEnd &&
+            stop > rangeEnd && (stop - rangeEnd) <= 10.0) {
+            const double origin = ref->startOffset - ref->sourceStartTime;
+            SyncAnchor a0;
+            a0.sourceTime = std::max(0.0, transition + origin);
+            a0.offset = 0.0;
+            SyncAnchor a1;
+            a1.sourceTime = std::max(a0.sourceTime, stop + origin);
+            a1.offset = rangeEnd - stop;
+            anchors = {a0, a1};
+            availableDuration = stop - range->start;
+        }
+    }
     return TimelineMediaPlan(map,
-                             MediaTimelinePlacement(*ref, range->start, range->duration, duration),
-                             ref->syncAnchors, range, includeFreezeFrames);
+                             MediaTimelinePlacement(*ref, range->start, availableDuration, duration),
+                             anchors, range, includeFreezeFrames);
 }
 } // namespace
 void MediaReference::normalize() {
@@ -214,7 +239,8 @@ ProjectTimelineMediaPlan::ProjectTimelineMediaPlan(std::optional<QVector<Segment
                                                    std::optional<MediaTimeRange> cameraRange,
                                                    std::optional<MediaTimeRange> microphoneRange,
                                                    QVector<PointerEvent> events,
-                                                   const QHash<QString, double> &extraDurations)
+                                                   const QHash<QString, double> &extraDurations,
+                                                   std::optional<double> cameraClockTransition)
     : timeline(
           [&] {
               QHash<QString, double> map = extraDurations;
@@ -239,7 +265,7 @@ ProjectTimelineMediaPlan::ProjectTimelineMediaPlan(std::optional<QVector<Segment
                                                    primaryRange.duration));
     }
     camera = auxiliaryPlan(timeline, media ? media->camera : std::nullopt, cameraRange,
-                           primaryRange.duration, true);
+                           primaryRange.duration, true, cameraClockTransition);
     microphone = auxiliaryPlan(timeline, media ? media->microphone : std::nullopt, microphoneRange,
                                primaryRange.duration, false);
 }

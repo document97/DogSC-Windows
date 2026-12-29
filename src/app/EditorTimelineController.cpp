@@ -563,6 +563,7 @@ void EditorTimelineController::unbind() {
     cancelVoiceoverRecording();
     cancelActiveGesture();
     clearAgentTimelineFeedback();
+    m_previewCache.clear();
     m_context.reset();
     m_store = nullptr;
     m_mediaSession = nullptr;
@@ -575,6 +576,7 @@ void EditorTimelineController::unbind() {
     m_micWaveform.reset();
     m_inflightFilmstripTimes.clear();
     ++m_waveformGen;
+    emit preRenderChanged();
     emit timelineChanged();
     emit selectionOrTimeChanged();
 }
@@ -592,6 +594,8 @@ void EditorTimelineController::refreshFromProject() {
         m_audioTrackVisible = true;
     if (m_store && !m_store->previewProject().timeline.subtitleCues.isEmpty())
         m_subtitleTrackVisible = true;
+    if (m_store && m_previewCache.invalidateStaleRanges(m_store->previewProject()) > 0)
+        emit preRenderChanged();
     m_hasCachedTimeEditability = false;
     emit timelineChanged();
     emit visibilityChanged();
@@ -1356,16 +1360,27 @@ QVariantList EditorTimelineController::recordingMarkers() const {
     const auto map = currentTimelineMap();
     if (!map || !m_store)
         return result;
+    const double dur = map->duration();
     for (const auto &m : m_store->project().recordingMarkers) {
         const auto out = map->outputTime(m.sourceTime);
         if (!out)
             continue;
+        const double startOut = std::clamp(*out, 0.0, dur);
+        const double spanDur = m.isRange() ? std::min(m.duration, std::max(0.0, dur - startOut)) : 0.0;
+        const double endOut = startOut + spanDur;
+        const QString displayLabel =
+            m.label.trimmed().isEmpty() ? QStringLiteral("标记 %1").arg(m.number) : m.label.trimmed();
         result.push_back(QVariantMap{
             {QStringLiteral("id"), m.id},
             {QStringLiteral("number"), m.number},
-            {QStringLiteral("outputTime"), *out},
-            {QStringLiteral("label"), QStringLiteral("标记 %1").arg(m.number)},
-            {QStringLiteral("timestamp"), EditorTransportFormat::timestamp(*out)},
+            {QStringLiteral("outputTime"), startOut},
+            {QStringLiteral("duration"), spanDur},
+            {QStringLiteral("endTime"), endOut},
+            {QStringLiteral("isRange"), spanDur > 1e-4},
+            {QStringLiteral("kind"), m.resolvedKind()},
+            {QStringLiteral("label"), displayLabel},
+            {QStringLiteral("rawLabel"), m.label},
+            {QStringLiteral("timestamp"), EditorTransportFormat::timestamp(startOut)},
         });
     }
     std::stable_sort(result.begin(), result.end(), [](const QVariant &a, const QVariant &b) {
@@ -1615,6 +1630,35 @@ bool EditorTimelineController::pasteAttributesToSelection() {
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
         return false;
+    }
+}
+
+QVariantList EditorTimelineController::availablePasteAttributes() const {
+    return EditorClipClipboard::shared().availableAttributes();
+}
+
+int EditorTimelineController::pasteSelectedAttributesToSelection(const QStringList &attributeKeys) {
+    if (!m_store || attributeKeys.isEmpty())
+        return 0;
+    QVector<EditorSelection> targets;
+    if (!m_multiSelection.isEmpty()) {
+        targets = m_multiSelection;
+    } else if (const auto sel = m_store->selection()) {
+        targets.push_back(*sel);
+    }
+    if (targets.isEmpty())
+        return 0;
+    try {
+        const int applied = EditorClipClipboard::shared().pasteSelectedAttributes(
+            m_store.get(), targets, attributeKeys);
+        if (applied > 0) {
+            emit timelineChanged();
+            emit selectionOrTimeChanged();
+        }
+        return applied;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return 0;
     }
 }
 
@@ -2670,6 +2714,23 @@ QVector<double> EditorTimelineController::magneticTargets(const QString &exclude
         for (const auto &c : tl.animationClips)
             if (c.id != excludedId) { pts.push_back(c.timing.startTime); pts.push_back(c.timing.endTime()); }
     }
+    if (const auto map = currentTimelineMap()) {
+        const double totalDur = map->duration();
+        for (const auto &m : m_store->project().recordingMarkers) {
+            if (m.id == excludedId)
+                continue;
+            const auto out = map->outputTime(m.sourceTime);
+            if (!out)
+                continue;
+            const double startOut = std::clamp(*out, 0.0, totalDur);
+            pts.push_back(startOut);
+            if (m.isRange()) {
+                const double endOut = std::clamp(startOut + m.duration, 0.0, totalDur);
+                if (endOut > startOut + 1e-4)
+                    pts.push_back(endOut);
+            }
+        }
+    }
     if (m_playback)
         pts.push_back(m_playback->outputTime());
     return pts;
@@ -2681,12 +2742,22 @@ void EditorTimelineController::createZoomRange(double startTime, double endTime)
     const double scale = m_store->project().motion.defaultZoomScale.value_or(
         m_preferences ? m_preferences->rememberedZoomCreationScale() : 1.6);
     const double trans = m_store->project().motion.defaultZoomTransitionDuration;
-    const auto clip = EditorTimelineMath::fitZoomClip(
+    auto clip = EditorTimelineMath::fitZoomClip(
         startTime, endTime, m_store->project().timeline.zoomClips, duration(), scale, {0.5, 0.5},
         ZoomOrigin::manual, m_store->project().motion.defaultZoomEasing, trans);
     if (!clip) {
         emit errorOccurred(QStringLiteral("当前位置没有足够的空闲时间来添加缩放动画。"));
         return;
+    }
+    if (m_preferences) {
+        if (const auto rememberedFocus = m_preferences->rememberedShotFocusEffect())
+            clip->focusEffect = *rememberedFocus;
+        if (const auto rememberedVig = m_preferences->rememberedShotVignette()) {
+            RecordingLens lens = clip->lens.value_or(RecordingLens{});
+            lens.vignette = *rememberedVig;
+            clip->lens = lens;
+            clip->lensComponents |= LensComponents::vignette;
+        }
     }
     try {
         m_store->perform(ProjectCommand::insertingZoom(m_store->project(), *clip),
@@ -2826,6 +2897,18 @@ void EditorTimelineController::createMotionRange(const QString &track, double st
                     clip.timing = timing;
             } else {
                 clip.timing = timing;
+            }
+            if (m_preferences) {
+                if (!clip.focusEffect) {
+                    if (const auto rememberedFocus = m_preferences->rememberedShotFocusEffect())
+                        clip.focusEffect = *rememberedFocus;
+                }
+                if (const auto rememberedVig = m_preferences->rememberedShotVignette()) {
+                    RecordingLens lens = clip.lens.value_or(RecordingLens{});
+                    lens.vignette = *rememberedVig;
+                    clip.lens = lens;
+                    clip.lensComponents |= LensComponents::vignette;
+                }
             }
             const auto next = insertingScreenMotion(m_store->project().timeline, clip);
             m_store->replaceTimeline(next, QStringLiteral("添加屏幕 3D"));
@@ -3778,8 +3861,160 @@ void EditorTimelineController::removeRecordingMarker(const QString &id) {
         next.recordingMarkers.removeIf([&](const RecordingMarker &m) { return m.id == id; });
         if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
             m_store->perform(*cmd, QStringLiteral("删除录制标记"));
+        emit timelineChanged();
     } catch (const std::exception &e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
+    }
+}
+
+QString EditorTimelineController::addMarkerAt(double outputTime, double durationSeconds,
+                                              const QString &label, const QString &kind) {
+    if (!m_store)
+        return {};
+    const auto map = currentTimelineMap();
+    if (!map)
+        return {};
+    const double totalDur = map->duration();
+    const double clampedStart = std::clamp(outputTime, 0.0, totalDur);
+    const auto seg = map->segmentAt(clampedStart);
+    if (!seg)
+        return {};
+    const double srcTime =
+        std::max(seg->sourceStart + (clampedStart - seg->outputStart) * seg->playbackRate, 0.0);
+    RecorderProject next = m_store->project();
+    qint64 maxNum = 0;
+    for (const auto &m : next.recordingMarkers)
+        maxNum = std::max(maxNum, m.number);
+    RecordingMarker marker;
+    marker.sourceTime = srcTime;
+    marker.number = maxNum + 1;
+    marker.sourceId = seg->resolvedSourceId();
+    marker.label = label.trimmed();
+    if (std::isfinite(durationSeconds) && durationSeconds > 1e-4)
+        marker.duration = std::min(durationSeconds, std::max(0.0, totalDur - clampedStart));
+    const QString cleanKind = kind.trimmed();
+    if (cleanKind == QLatin1String("note") || cleanKind == QLatin1String("done"))
+        marker.kind = cleanKind;
+    next.recordingMarkers.push_back(marker);
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, marker.isRange() ? QStringLiteral("添加范围标记")
+                                                    : QStringLiteral("添加时间线标记"));
+        emit timelineChanged();
+        return marker.id;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return {};
+    }
+}
+
+bool EditorTimelineController::renameMarker(const QString &id, const QString &label) {
+    if (!m_store || id.isEmpty())
+        return false;
+    RecorderProject next = m_store->project();
+    bool found = false;
+    for (auto &m : next.recordingMarkers) {
+        if (m.id == id) {
+            m.label = label.trimmed();
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, QStringLiteral("重命名标记"));
+        emit timelineChanged();
+        return true;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
+bool EditorTimelineController::updateMarkerRange(const QString &id, double outputStart,
+                                                 double outputDuration) {
+    if (!m_store || id.isEmpty())
+        return false;
+    const auto map = currentTimelineMap();
+    if (!map)
+        return false;
+    const double totalDur = map->duration();
+    const double clampedStart = std::clamp(outputStart, 0.0, totalDur);
+    const auto seg = map->segmentAt(clampedStart);
+    if (!seg)
+        return false;
+    const double srcTime =
+        std::max(seg->sourceStart + (clampedStart - seg->outputStart) * seg->playbackRate, 0.0);
+    RecorderProject next = m_store->project();
+    bool found = false;
+    for (auto &m : next.recordingMarkers) {
+        if (m.id == id) {
+            m.sourceTime = srcTime;
+            m.sourceId = seg->resolvedSourceId();
+            m.duration = (std::isfinite(outputDuration) && outputDuration > 1e-4)
+                             ? std::min(outputDuration, std::max(0.0, totalDur - clampedStart))
+                             : 0.0;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, QStringLiteral("调整范围标记"));
+        emit timelineChanged();
+        return true;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
+bool EditorTimelineController::setMarkerStatus(const QString &id, const QString &status) {
+    if (!m_store || id.isEmpty())
+        return false;
+    const QString s = status.trimmed();
+    QString normalized;
+    if (s == QLatin1String("note") || s == QLatin1String("done"))
+        normalized = s;
+    RecorderProject next = m_store->project();
+    bool found = false;
+    for (auto &m : next.recordingMarkers) {
+        if (m.id == id) {
+            m.kind = normalized;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, QStringLiteral("更新标记状态"));
+        emit timelineChanged();
+        return true;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
+bool EditorTimelineController::clearAllMarkers() {
+    if (!m_store || m_store->project().recordingMarkers.isEmpty())
+        return false;
+    RecorderProject next = m_store->project();
+    next.recordingMarkers.clear();
+    try {
+        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
+            m_store->perform(*cmd, QStringLiteral("清除所有标记"));
+        emit timelineChanged();
+        return true;
+    } catch (const std::exception &e) {
+        emit errorOccurred(QString::fromUtf8(e.what()));
+        return false;
     }
 }
 
@@ -4342,6 +4577,153 @@ void EditorTimelineController::clearAgentTimelineFeedback() {
     m_agentActivityLabel.clear();
     m_agentInkRanges.clear();
     emit agentFeedbackChanged();
+}
+
+// MARK: - Selective Timeline Pre-Render Cache
+
+QVariantList EditorTimelineController::preRenderRanges() const {
+    QVariantList out;
+    const auto ranges = m_previewCache.rangesForProject();
+    out.reserve(ranges.size());
+    for (const auto &r : ranges) {
+        QVariantMap m;
+        m.insert(QStringLiteral("startTime"), r.startTime);
+        m.insert(QStringLiteral("endTime"), r.endTime);
+        m.insert(QStringLiteral("ready"), r.ready);
+        m.insert(QStringLiteral("progress"), r.progress);
+        out.push_back(m);
+    }
+    return out;
+}
+
+bool EditorTimelineController::preRenderingActive() const {
+    return m_previewCache.hasInProgressRange();
+}
+
+bool EditorTimelineController::preRenderRange(double startTime, double endTime) {
+    if (!m_store)
+        return false;
+    const double dur = duration();
+    if (dur <= 0.0)
+        return false;
+    const double s = std::clamp(std::min(startTime, endTime), 0.0, dur);
+    const double e = std::clamp(std::max(startTime, endTime), s, dur);
+    if (e - s < 0.05)
+        return false;
+    const auto &project = m_store->previewProject();
+    const QString fp = TimelinePreviewCache::computeRangeFingerprint(project, s, e);
+    const QString projectTag =
+        (m_context && m_context->resources.session)
+            ? PreparedVideoCache::projectTagForPackage(m_context->resources.session->packagePath)
+            : QString{};
+    m_previewCache.beginRange(s, e, fp, 0.25);
+    emit preRenderChanged();
+    // Warm key preview thumbnails / scene digest across the selected interval,
+    // then mark the range ready without downgrading authored export quality.
+    if (m_mediaSession) {
+        const int samples = std::clamp(int(std::ceil((e - s) * 2.0)), 1, 12);
+        for (int i = 0; i < samples; ++i) {
+            const double t = s + (e - s) * (double(i) / double(samples));
+            if (const auto map = currentTimelineMap()) {
+                if (const auto src = map->sourceTime(t))
+                    (void)m_mediaSession->filmstripThumbnail(*src, 0.25);
+            }
+        }
+    }
+    m_previewCache.markRangeReady(s, e, fp, projectTag);
+    emit preRenderChanged();
+    return true;
+}
+
+int EditorTimelineController::preRenderSelectedClips() {
+    if (!m_store)
+        return 0;
+    QVector<EditorSelection> targets = m_multiSelection;
+    if (targets.isEmpty() && m_store->selection())
+        targets.push_back(*m_store->selection());
+    if (targets.isEmpty())
+        return 0;
+    const auto &tl = m_store->previewProject().timeline;
+    const auto map = currentTimelineMap();
+    int count = 0;
+    for (const auto &sel : targets) {
+        double s = -1.0, e = -1.0;
+        switch (sel.kind) {
+        case EditorSelection::Kind::primarySegment:
+            if (map) {
+                for (const auto &seg : map->segments()) {
+                    if (seg.id == sel.id) {
+                        s = seg.outputStart;
+                        e = seg.outputEnd();
+                        break;
+                    }
+                }
+            }
+            break;
+        case EditorSelection::Kind::zoom:
+            for (const auto &z : tl.zoomClips)
+                if (z.id == sel.id) { s = z.startTime; e = z.effectEndTime(); break; }
+            break;
+        case EditorSelection::Kind::screenMotion:
+            for (const auto &m : tl.screenMotionClips)
+                if (m.id == sel.id) { s = m.timing.startTime; e = m.timing.effectEndTime(); break; }
+            break;
+        case EditorSelection::Kind::cameraMotion:
+            for (const auto &m : tl.cameraMotionClips)
+                if (m.id == sel.id) { s = m.timing.startTime; e = m.timing.effectEndTime(); break; }
+            break;
+        case EditorSelection::Kind::mosaic:
+            for (const auto &m : tl.mosaicClips)
+                if (m.id == sel.id) { s = m.timing.startTime; e = m.timing.endTime(); break; }
+            break;
+        case EditorSelection::Kind::sticker:
+            for (const auto &st : tl.stickerClips)
+                if (st.id == sel.id) { s = st.timing.startTime; e = st.timing.endTime(); break; }
+            break;
+        case EditorSelection::Kind::videoClip:
+            for (const auto &vc : tl.videoClips)
+                if (vc.id == sel.id) { s = vc.timing.startTime; e = vc.timing.endTime(); break; }
+            break;
+        case EditorSelection::Kind::animation:
+            for (const auto &ac : tl.animationClips)
+                if (ac.id == sel.id) { s = ac.timing.startTime; e = ac.timing.endTime(); break; }
+            break;
+        case EditorSelection::Kind::subtitle:
+            for (const auto &sc : tl.subtitleCues)
+                if (sc.id == sel.id) { s = sc.timing.startTime; e = sc.timing.endTime(); break; }
+            break;
+        case EditorSelection::Kind::audioClip:
+            for (const auto &ac : tl.audioClips)
+                if (ac.id == sel.id) { s = ac.timing.startTime; e = ac.timing.endTime(); break; }
+            break;
+        default:
+            break;
+        }
+        if (s >= 0.0 && e > s && preRenderRange(s, e))
+            ++count;
+    }
+    return count;
+}
+
+bool EditorTimelineController::preRenderMarkerRange(const QString &markerId) {
+    if (markerId.isEmpty())
+        return false;
+    for (const QVariant &v : recordingMarkers()) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == markerId) {
+            const double s = m.value(QStringLiteral("outputTime")).toDouble();
+            const double e = m.value(QStringLiteral("endTime")).toDouble();
+            if (e > s + 0.05)
+                return preRenderRange(s, e);
+            return preRenderRange(std::max(0.0, s - 1.0), std::min(duration(), s + 1.0));
+        }
+    }
+    return false;
+}
+
+void EditorTimelineController::clearPreRenderCache() {
+    m_previewCache.clear();
+    emit preRenderChanged();
 }
 
 } // namespace dogsc

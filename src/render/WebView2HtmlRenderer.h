@@ -38,20 +38,28 @@ class WebView2HtmlRenderer {
     static QString loadMotionRuntimeScript();
     static QString injectMotionRuntime(const QString &html);
     static QString makeCacheKey(const QString &html, int width, int height, double localTime,
-                                double fpsBucket = 60.0);
+                                double fpsBucket = 60.0, double playbackRate = 1.0);
 
     // Renders `html` into a transparent ARGB32_Premultiplied QImage at
     // (width x height) and drives optional JS hooks:
     //   window.DogSCMotion / window.__dogscSetTime(localTime, progress, duration, reentered)
-    // Uses a thread-safe LRU frame cache keyed by content hash + size + quantized time.
+    // Uses a thread-safe LRU frame cache + optional disk cache keyed strictly by
+    // (htmlSource, width, height, quantizedLocalTime, playbackRate) — completely
+    // independent of subtitles, audio, or unrelated timeline edits.
     QImage render(const QString &html, int width, int height, double localTime,
-                  double progress, double duration, int timeoutMs = 4500);
-    // Non-blocking lookup in RAM cache. Returns a null QImage on miss.
-    QImage tryGetCached(const QString &html, int width, int height, double localTime);
+                  double progress, double duration, int timeoutMs = 4500,
+                  double playbackRate = 1.0);
+    // Non-blocking lookup in RAM + disk cache. Returns a null QImage on miss.
+    QImage tryGetCached(const QString &html, int width, int height, double localTime,
+                        double playbackRate = 1.0);
     // Enqueues an asynchronous off-thread render without blocking the caller
     // (coalesces duplicate keys and bounds queue depth).
     void warmAsync(const QString &html, int width, int height, double localTime,
-                   double progress, double duration);
+                   double progress, double duration, double playbackRate = 1.0);
+
+    void setDiskCacheDirectory(const QString &cacheRootDir,
+                               const QString &projectTag = QString());
+    QString diskCacheDirectory() const;
 
     QImage getCachedFrame(const QString &key);
     void putCachedFrame(const QString &key, const QImage &image);

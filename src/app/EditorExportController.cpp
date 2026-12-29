@@ -107,7 +107,8 @@ EditorExportController::EditorExportController(EditorWindowController *owner,
             !m_activeExportFingerprint.isEmpty() && m_preferences && m_preferences->exportCacheEnabled()) {
             PreparedVideoCache cache(PreparedVideoCache::defaultCacheDirectory());
             cache.store(m_activeExportFingerprint, m_exporter->lastExportPath(),
-                        qint64(m_preferences->exportCacheLimitMB()) * 1024LL * 1024LL);
+                        qint64(m_preferences->exportCacheLimitMB()) * 1024LL * 1024LL,
+                        PreparedVideoCache::projectTagForPackage(m_packagePath));
         }
         m_activeExportFingerprint.clear();
         emit stateChanged();
@@ -426,6 +427,16 @@ QString EditorExportController::elapsedLabel() const {
 
 QString EditorExportController::remainingLabel() const {
     return m_exporter ? m_exporter->status().remainingLabel() : QString{};
+}
+
+QString EditorExportController::cacheReuseText() const {
+    if (!m_cachedCompletedPath.isEmpty())
+        return trText("已复用缓存 100%");
+    if (m_exporter && m_exporter->cacheReuseRatio() > 0.0) {
+        const int pct = std::clamp(int(std::lround(m_exporter->cacheReuseRatio() * 100.0)), 1, 100);
+        return trText("已复用缓存 %1%").arg(pct);
+    }
+    return {};
 }
 
 QString EditorExportController::completedExportPath() const {

@@ -26,6 +26,7 @@
 #include "core/ProjectValidator.h"
 #include "core/SubtitleSrt.h"
 #include "core/RecorderProject.h"
+#include "core/RecordingHandoff.h"
 #include "core/ScreenMotion.h"
 #include "core/SoundSynth.h"
 #include "core/SpeechAnalysis.h"
@@ -2888,6 +2889,105 @@ class CoreTests : public QObject {
             }
             QVERIFY(hasNonZero);
         }
+    }
+
+    void phase13RangeMarkersAndRecordingHandoffContract() {
+        // 1. RecordingMarker v0.4.0 point compatibility: omits duration/kind when default.
+        RecordingMarker pointMarker;
+        pointMarker.id = QStringLiteral("00000000-0000-4000-8000-000000001301");
+        pointMarker.sourceTime = 2.0;
+        pointMarker.number = 1;
+        pointMarker.label = QStringLiteral("要点");
+        QVERIFY(!pointMarker.isRange());
+        QCOMPARE(pointMarker.resolvedKind(), QStringLiteral("point"));
+        QCOMPARE(pointMarker.sourceEndTime(), 2.0);
+        RecorderProject pointProj;
+        pointProj.createdAt = QDateTime::currentDateTimeUtc();
+        pointProj.recordingMarkers = {pointMarker};
+        const QJsonObject pointProjJson = pointProj.encode();
+        const QJsonObject pointJson =
+            pointProjJson.value(QStringLiteral("recordingMarkers")).toArray().first().toObject();
+        QVERIFY(!pointJson.contains(QStringLiteral("duration")));
+        QVERIFY(!pointJson.contains(QStringLiteral("kind")));
+        QCOMPARE(RecorderProject::decode(pointProjJson).recordingMarkers.first(), pointMarker);
+
+        // Legacy alias fields (name / noteState) decode cleanly.
+        QJsonObject legacyProjJson = pointProjJson;
+        legacyProjJson.insert(
+            QStringLiteral("recordingMarkers"),
+            QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("00000000-0000-4000-8000-000000001302")},
+                {QStringLiteral("sourceTime"), 4.5},
+                {QStringLiteral("duration"), 1.5},
+                {QStringLiteral("number"), 2},
+                {QStringLiteral("name"), QStringLiteral("需重录")},
+                {QStringLiteral("noteState"), QStringLiteral("done")},
+            }});
+        const RecordingMarker decodedAlias =
+            RecorderProject::decode(legacyProjJson).recordingMarkers.first();
+        QVERIFY(decodedAlias.isRange());
+        QCOMPARE(decodedAlias.label, QStringLiteral("需重录"));
+        QCOMPARE(decodedAlias.resolvedKind(), QStringLiteral("done"));
+        QVERIFY(std::abs(decodedAlias.sourceEndTime() - 6.0) < 1e-6);
+
+        // Range marker round-trips through RecorderProject.
+        RecordingMarker rangeMarker;
+        rangeMarker.id = QStringLiteral("00000000-0000-4000-8000-000000001303");
+        rangeMarker.sourceTime = 3.0;
+        rangeMarker.duration = 2.5;
+        rangeMarker.number = 3;
+        rangeMarker.label = QStringLiteral("高光片段");
+        rangeMarker.kind = QStringLiteral("note");
+        QVERIFY(rangeMarker.isRange());
+        QVERIFY(std::abs(rangeMarker.sourceEndTime() - 5.5) < 1e-6);
+        RecorderProject proj;
+        proj.createdAt = QDateTime::currentDateTimeUtc();
+        proj.recordingMarkers = {pointMarker, rangeMarker};
+        const RecorderProject decodedProj = RecorderProject::decode(proj.encode());
+        QCOMPARE(decodedProj.recordingMarkers.size(), 2);
+        QCOMPARE(decodedProj.recordingMarkers[1], rangeMarker);
+
+        // 2. Cross-recording boundary detection & zoom handoff continuity.
+        RecorderProject crossProj;
+        crossProj.createdAt = QDateTime::currentDateTimeUtc();
+        Segment segA;
+        segA.id = QStringLiteral("seg-a");
+        segA.sourceStart = 0.0;
+        segA.sourceDuration = 5.0;
+        segA.playbackRate = 1.0;
+        segA.sourceId = QStringLiteral("rec-1");
+        Segment segB;
+        segB.id = QStringLiteral("seg-b");
+        segB.sourceStart = 0.0;
+        segB.sourceDuration = 5.0;
+        segB.playbackRate = 1.0;
+        segB.sourceId = QStringLiteral("rec-2");
+        crossProj.timeline.sourceSequence.segments = QVector<Segment>{segA, segB};
+
+        ZoomClip zoomExit;
+        zoomExit.id = QStringLiteral("z-exit");
+        zoomExit.startTime = 2.0;
+        zoomExit.endTime = 5.0;
+        zoomExit.scale = 2.0;
+        zoomExit.focus = {0.35, 0.35};
+        crossProj.timeline.zoomClips = {zoomExit};
+
+        const RecordingSegmentBoundary boundary = recordingSegmentBoundaryAt(crossProj.timeline, 5.05);
+        QVERIFY(boundary.changesRecording());
+        QVERIFY(std::abs(boundary.start - 5.0) < 1e-6);
+
+        FrameSceneRequest req;
+        req.outputDuration = 10.0;
+        req.canvasSize = {1280, 720};
+        req.sourceAspectRatio = 16.0 / 9.0;
+        req.time = 5.04;
+        const FrameScene rightAfterCut = evaluateFrameScene(crossProj, req);
+        // Without cross-source handoff, scale at 5.04 would snap directly to ~1.0; handoff keeps it smoothly bridged.
+        const double effectiveScale = rightAfterCut.screen.fittedRect.width > 1e-6
+                                          ? rightAfterCut.screen.finalRect.width /
+                                                rightAfterCut.screen.fittedRect.width
+                                          : rightAfterCut.screen.opticsMagnification;
+        QVERIFY(effectiveScale > 1.05 || rightAfterCut.screen.opticsMagnification > 1.05);
     }
 };
 QTEST_GUILESS_MAIN(CoreTests)

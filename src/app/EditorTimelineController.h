@@ -13,6 +13,7 @@
 #include "editor/TimelineFilmstrip.h"
 #include "editor/TimelinePresentation.h"
 #include "editor/TimelineWaveform.h"
+#include "export/TimelinePreviewCache.h"
 #include <QColor>
 #include <QHash>
 #include <QImage>
@@ -178,6 +179,8 @@ class EditorTimelineController : public QObject {
     Q_PROPERTY(double agentInspectionTime READ agentInspectionTime NOTIFY agentFeedbackChanged)
     Q_PROPERTY(QString agentActivityLabel READ agentActivityLabel NOTIFY agentFeedbackChanged)
     Q_PROPERTY(QVariantList agentInkRanges READ agentInkRanges NOTIFY agentFeedbackChanged)
+    Q_PROPERTY(QVariantList preRenderRanges READ preRenderRanges NOTIFY preRenderChanged)
+    Q_PROPERTY(bool preRenderingActive READ preRenderingActive NOTIFY preRenderChanged)
 
   public:
     using VoiceoverRecorderFactory = std::function<std::unique_ptr<VoiceoverRecorderBackend>()>;
@@ -422,10 +425,27 @@ class EditorTimelineController : public QObject {
     Q_INVOKABLE void endOverlayDrag(bool commit);
     Q_INVOKABLE void removeOverlayById(const QString &kind, const QString &id);
 
-    // Recording markers (source-aware).
+    // Recording markers (source-aware point & range markers).
     Q_INVOKABLE QString addSourceAwareMarkerAtPlayhead(const QString &label = QString());
+    Q_INVOKABLE QString addMarkerAt(double outputTime, double duration = 0.0,
+                                    const QString &label = QString(),
+                                    const QString &kind = QString());
+    Q_INVOKABLE bool renameMarker(const QString &id, const QString &label);
+    Q_INVOKABLE bool updateMarkerRange(const QString &id, double outputStart,
+                                       double outputDuration);
+    Q_INVOKABLE bool setMarkerStatus(const QString &id, const QString &status);
     Q_INVOKABLE void seekRecordingMarker(const QString &id);
     Q_INVOKABLE void removeRecordingMarker(const QString &id);
+    Q_INVOKABLE void deleteMarker(const QString &id) { removeRecordingMarker(id); }
+    Q_INVOKABLE bool clearAllMarkers();
+
+    // Selective attribute paste (Ctrl+Shift+V / Ctrl+Alt+V) & multi-selection accessor.
+    Q_INVOKABLE QVariantList availablePasteAttributes() const;
+    Q_INVOKABLE int pasteSelectedAttributesToSelection(const QStringList &attributeKeys);
+    const QVector<EditorSelection> &multiSelection() const { return m_multiSelection; }
+    QVector<double> snapTargetTimes(const QString &excludedId = QString()) const {
+        return magneticTargets(excludedId);
+    }
 
     // Camera sync anchor track (EditorTimelineCameraSync.swift).
     Q_INVOKABLE void selectCameraSyncAnchor(const QString &id);
@@ -434,6 +454,14 @@ class EditorTimelineController : public QObject {
     Q_INVOKABLE void updateCameraSyncAnchorDrag(double deltaY, double amplitudePixels = 14.0);
     Q_INVOKABLE void endCameraSyncAnchorDrag(bool commit);
     Q_INVOKABLE void removeCameraSyncAnchor(const QString &id);
+
+    // Selective timeline clip / range green pre-render cache.
+    QVariantList preRenderRanges() const;
+    bool preRenderingActive() const;
+    Q_INVOKABLE bool preRenderRange(double startTime, double endTime);
+    Q_INVOKABLE int preRenderSelectedClips();
+    Q_INVOKABLE bool preRenderMarkerRange(const QString &markerId);
+    Q_INVOKABLE void clearPreRenderCache();
 
     Q_INVOKABLE void cancelActiveGesture();
 
@@ -450,6 +478,7 @@ class EditorTimelineController : public QObject {
     void filmstripChanged();
     void voiceoverChanged();
     void agentFeedbackChanged();
+    void preRenderChanged();
     void errorOccurred(const QString &message);
 
   private:
@@ -556,6 +585,9 @@ class EditorTimelineController : public QObject {
     double m_agentInspectionTime = -1.0;
     QString m_agentActivityLabel;
     QVariantList m_agentInkRanges;
+
+    // Selective timeline pre-render cache (green ruler indicator bar).
+    TimelinePreviewCache m_previewCache;
 };
 
 } // namespace dogsc

@@ -16,6 +16,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
+#include <cmath>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <mmsystem.h>
@@ -455,14 +456,98 @@ void AppSettingsController::handleUpdatePayload(const QByteArray &payload, const
         }
     }
 
+    bool offerNow = false;
     if (compareSemver(QStringLiteral(DOGSC_VERSION), tag) < 0) {
         m_updateAvailable = true;
         m_updateStatusText = QStringLiteral("发现新版本 %1（当前 v%2）").arg(tag, QStringLiteral(DOGSC_VERSION));
+        if (m_dismissedUpdateVersion != tag) {
+            if (m_updatePresentationDeferred) {
+                m_pendingUpdateOffer = true;
+                m_updateOfferVisible = false;
+            } else {
+                m_pendingUpdateOffer = false;
+                m_updateOfferVisible = true;
+                offerNow = true;
+            }
+        }
     } else {
         m_updateAvailable = false;
+        m_pendingUpdateOffer = false;
+        m_updateOfferVisible = false;
         m_updateStatusText = QStringLiteral("已是最新版本（v%1）").arg(QStringLiteral(DOGSC_VERSION));
     }
     emit updateChanged();
+    if (offerNow)
+        emit updateOfferReady();
+}
+
+QString AppSettingsController::updateDownloadPercentText() const {
+    const int pct = int(std::lround(std::clamp(m_updateDownloadProgress, 0.0, 1.0) * 100.0));
+    return QStringLiteral("%1%").arg(pct);
+}
+
+void AppSettingsController::setUpdatePresentationDeferred(bool deferred) {
+    if (m_updatePresentationDeferred == deferred)
+        return;
+    m_updatePresentationDeferred = deferred;
+    bool offerNow = false;
+    if (deferred) {
+        if (m_updateOfferVisible && m_updateAvailable &&
+            m_dismissedUpdateVersion != m_latestVersion) {
+            m_pendingUpdateOffer = true;
+        }
+        m_updateOfferVisible = false;
+    } else if (m_pendingUpdateOffer && m_updateAvailable &&
+               m_dismissedUpdateVersion != m_latestVersion) {
+        m_pendingUpdateOffer = false;
+        m_updateOfferVisible = true;
+        offerNow = true;
+    }
+    emit updateChanged();
+    if (offerNow)
+        emit updateOfferReady();
+}
+
+void AppSettingsController::scheduleAutomaticUpdateChecks(int startupDelayMs, int dailyIntervalMs) {
+    m_startupUpdateTimer.stop();
+    m_dailyUpdateTimer.stop();
+    m_startupUpdateTimer.disconnect(this);
+    m_dailyUpdateTimer.disconnect(this);
+
+    auto runAutoCheck = [this]() {
+        if (autoCheckUpdates() && !m_checkingUpdates && !m_downloadingUpdate)
+            checkForUpdates();
+    };
+    m_startupUpdateTimer.setSingleShot(true);
+    connect(&m_startupUpdateTimer, &QTimer::timeout, this, runAutoCheck);
+    if (startupDelayMs >= 0)
+        m_startupUpdateTimer.start(startupDelayMs);
+
+    m_dailyUpdateTimer.setSingleShot(false);
+    connect(&m_dailyUpdateTimer, &QTimer::timeout, this, runAutoCheck);
+    if (dailyIntervalMs > 0)
+        m_dailyUpdateTimer.start(dailyIntervalMs);
+}
+
+void AppSettingsController::dismissUpdateOffer() {
+    m_dismissedUpdateVersion = m_latestVersion;
+    m_pendingUpdateOffer = false;
+    if (m_updateOfferVisible) {
+        m_updateOfferVisible = false;
+        emit updateChanged();
+    }
+}
+
+void AppSettingsController::acceptUpdateOffer() {
+    if (!m_downloadedUpdatePath.isEmpty()) {
+        installDownloadedUpdate();
+        return;
+    }
+    if (!m_updateInstallerUrl.isEmpty()) {
+        downloadUpdate();
+        return;
+    }
+    openUpdateDownload();
 }
 
 void AppSettingsController::openUpdateDownload() {
@@ -632,11 +717,88 @@ void AppSettingsController::clearExportCache() {
     refreshExportCacheUsage();
 }
 
+void AppSettingsController::setActiveProjectPackagePath(const QString &packagePath) {
+    const QString cleaned = packagePath.trimmed();
+    if (m_activeProjectPackagePath == cleaned)
+        return;
+    m_activeProjectPackagePath = cleaned;
+    emit exportCacheChanged();
+}
+
+qint64 AppSettingsController::clearOtherProjectsExportCache(const QString &currentPackagePath) {
+    const QString pkg =
+        currentPackagePath.trimmed().isEmpty() ? m_activeProjectPackagePath : currentPackagePath.trimmed();
+    const QString keepTag = PreparedVideoCache::projectTagForPackage(pkg);
+    PreparedVideoCache cache(resolvedExportCacheRoot());
+    const qint64 freed = cache.clearOtherProjects(keepTag);
+    refreshExportCacheUsage();
+    return freed;
+}
+
+bool AppSettingsController::hasCustomShortcuts() const {
+    return m_preferences && !m_preferences->customShortcuts().isEmpty();
+}
+
+void AppSettingsController::setSettingsWindowOpen(bool open) {
+    if (m_settingsWindowOpen == open)
+        return;
+    m_settingsWindowOpen = open;
+    emit changed();
+}
+
+void AppSettingsController::setCustomShortcut(const QString &actionId, const QString &keySequence) {
+    if (!m_preferences || actionId.trimmed().isEmpty())
+        return;
+    m_preferences->setCustomShortcut(actionId, keySequence);
+    emit changed();
+}
+
+void AppSettingsController::resetCustomShortcut(const QString &actionId) {
+    if (!m_preferences || actionId.trimmed().isEmpty())
+        return;
+    m_preferences->resetCustomShortcut(actionId);
+    emit changed();
+}
+
+void AppSettingsController::resetAllCustomShortcuts() {
+    if (!m_preferences)
+        return;
+    m_preferences->resetAllCustomShortcuts();
+    emit changed();
+}
+
+QString AppSettingsController::shortcutForAction(const QString &actionId,
+                                                 const QString &fallback) const {
+    const QString custom = m_preferences ? m_preferences->customShortcut(actionId, QString{}) : QString{};
+    if (!custom.isEmpty())
+        return custom;
+    if (!fallback.isEmpty())
+        return fallback;
+    for (const QVariant &groupVar : shortcutGroups()) {
+        for (const QVariant &itemVar : groupVar.toMap().value(QStringLiteral("items")).toList()) {
+            const QVariantMap item = itemVar.toMap();
+            if (item.value(QStringLiteral("id")).toString() == actionId)
+                return item.value(QStringLiteral("keys")).toString();
+        }
+    }
+    return fallback;
+}
+
 QVariantList AppSettingsController::shortcutGroups() const {
-    auto item = [](const char *action, const char *keys, const char *note = "") -> QVariantMap {
+    const QVariantMap custom = m_preferences ? m_preferences->customShortcuts() : QVariantMap{};
+    auto item = [&custom](const char *id, const char *action, const char *defaultKeys,
+                          const char *note = "", bool editable = true) -> QVariantMap {
+        const QString idStr = QString::fromLatin1(id);
+        const QString defStr = QString::fromUtf8(defaultKeys);
+        const QString overrideStr = custom.value(idStr).toString().trimmed();
+        const bool isCustom = editable && !overrideStr.isEmpty() && overrideStr != defStr;
         return {
+            {QStringLiteral("id"), idStr},
             {QStringLiteral("action"), QString::fromUtf8(action)},
-            {QStringLiteral("keys"), QString::fromUtf8(keys)},
+            {QStringLiteral("keys"), isCustom ? overrideStr : defStr},
+            {QStringLiteral("defaultKeys"), defStr},
+            {QStringLiteral("isCustom"), isCustom},
+            {QStringLiteral("editable"), editable},
             {QStringLiteral("note"), QString::fromUtf8(note)},
         };
     };
@@ -649,33 +811,35 @@ QVariantList AppSettingsController::shortcutGroups() const {
     };
     return {
         group("recording", "录制与全局", {
-            item("开始 / 停止录制", "Alt + Shift + R", "全局热键"),
-            item("录制中标记重点", "Ctrl + Shift + M", "在时间轴写入标记点"),
-            item("退出选区 / 隐藏浮窗", "Esc"),
+            item("record.toggle", "开始 / 停止录制", "Alt + Shift + R", "全局热键", true),
+            item("record.marker", "录制中标记重点", "Ctrl + Shift + M", "在时间轴写入标记点", true),
+            item("record.escape", "退出选区 / 隐藏浮窗", "Esc", "", false),
         }),
         group("timeline", "编辑与时间轴", {
-            item("播放 / 暂停", "Space"),
-            item("上一帧 / 下一帧", "Left / Right"),
-            item("在播放头处切分", "S"),
-            item("撤销", "Ctrl + Z"),
-            item("重做", "Ctrl + Y"),
-            item("复制选中片段", "Ctrl + C"),
-            item("粘贴片段", "Ctrl + V"),
-            item("删除选中片段", "Delete"),
-            item("放大 / 缩小时间轴", "Ctrl + = / Ctrl + -"),
-            item("适配整个时间轴", "Ctrl + 0"),
+            item("editor.togglePlayback", "播放 / 暂停", "Space", "", true),
+            item("editor.stepFrame", "上一帧 / 下一帧", "Left / Right", "", false),
+            item("editor.split", "在播放头处切分", "S", "", true),
+            item("editor.undo", "撤销", "Ctrl + Z", "", false),
+            item("editor.redo", "重做", "Ctrl + Y", "", false),
+            item("editor.copy", "复制选中片段", "Ctrl + C", "", false),
+            item("editor.paste", "粘贴片段", "Ctrl + V", "", false),
+            item("editor.pasteAttributes", "选择性粘贴属性", "Ctrl + Shift + V", "支持多选同类片段", true),
+            item("editor.delete", "删除选中片段", "Delete", "", true),
+            item("editor.zoomTimeline", "放大 / 缩小时间轴", "Ctrl + = / Ctrl + -", "", false),
+            item("editor.fitTimeline", "适配整个时间轴", "Ctrl + 0", "", true),
         }),
         group("canvas", "画布与导出", {
-            item("缩放预览画布", "Ctrl + Wheel"),
-            item("重置画布视图", "Shift + 0"),
-            item("打开导出面板", "Ctrl + E"),
-            item("打开 AI 助手", "Ctrl + Shift + A"),
+            item("canvas.zoom", "缩放预览画布", "Ctrl + Wheel", "", false),
+            item("canvas.reset", "重置画布视图", "Shift + 0", "", true),
+            item("editor.export", "打开导出面板", "Ctrl + E", "", true),
+            item("editor.toggleAi", "打开 AI 助手", "Ctrl + Shift + A", "", true),
         }),
         group("window", "项目与窗口", {
-            item("新建录制", "Ctrl + N"),
-            item("保存项目", "Ctrl + S"),
-            item("打开设置", "Ctrl + ,"),
-            item("关闭当前窗口", "Ctrl + W"),
+            item("window.newRecording", "新建录制", "Ctrl + N", "", true),
+            item("window.save", "保存项目", "Ctrl + S", "", false),
+            item("window.shortcuts", "快捷键设置", "Ctrl + /", "", false),
+            item("window.settings", "打开设置", "Ctrl + ,", "", false),
+            item("window.close", "关闭当前窗口", "Ctrl + W", "", false),
         }),
     };
 }

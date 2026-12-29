@@ -547,6 +547,7 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
 
     // Span-level export cache (10s GOP spans): unchanged spans bypass decode + GPU compositing.
     PreparedVideoCache spanCache(job.spanCacheDirectory);
+    const QString projectTag = PreparedVideoCache::projectTagForPackage(job.packagePath);
     QVector<PreparedVideoSpan> spans;
     QVector<QString> spanFps;
     QVector<std::optional<QVector<QByteArray>>> cachedSpanFrames;
@@ -607,6 +608,8 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         }
     }
     const bool spanCacheActive = !spans.isEmpty();
+    if (callbacks.cacheReuse && spanStats.totalSpans > 0)
+        callbacks.cacheReuse(spanStats.cachedSpanHits, spanStats.totalSpans);
 
     struct DecodedFramePacket {
         qint64 index = 0;
@@ -1245,8 +1248,13 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                     acc.push_back(QByteArray(reinterpret_cast<const char *>(nv12Buf.data()),
                                              qsizetype(nv12Buf.size())));
                     if (acc.size() == spans[s].frameCount) {
-                        spanCache.storeSpanFrames(spanFps[s], encodedSize.width(), encodedSize.height(),
-                                                  job.frameRate, acc, job.spanCacheMaxBytes);
+                        // Commit completed spans immediately (when disk has >= 1 GB free)
+                        // so cancelling mid-export retains finished spans for the next export.
+                        if (spanCache.hasEnoughDiskSpace()) {
+                            spanCache.storeSpanFrames(spanFps[s], encodedSize.width(),
+                                                      encodedSize.height(), job.frameRate, acc,
+                                                      job.spanCacheMaxBytes, projectTag);
+                        }
                         acc.clear();
                         acc.squeeze();
                     }
@@ -1285,11 +1293,11 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
         decodeThread.join();
     if (encodeThread.joinable())
         encodeThread.join();
+    if (job.spanCacheStats)
+        *job.spanCacheStats = spanStats;
     if (state.firstError)
         std::rethrow_exception(state.firstError);
     checkStop();
-    if (job.spanCacheStats)
-        *job.spanCacheStats = spanStats;
     optimizeForNetworkUse(job.outputPath);
     watchdog.reset();
 }

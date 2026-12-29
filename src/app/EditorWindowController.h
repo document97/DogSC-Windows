@@ -376,6 +376,8 @@ class EditorWindowController : public QObject {
 
     Q_INVOKABLE void requestExport();
     Q_INVOKABLE void requestShortcutCheatsheet();
+    Q_INVOKABLE void toggleRecorderBar();
+    Q_INVOKABLE void openShortcutsSettings();
 
     Q_INVOKABLE void attachPreviewSurface(QObject *surfaceItem);
     Q_INVOKABLE void updatePreviewViewport(double width, double height, double displayScale);
@@ -411,6 +413,8 @@ class EditorWindowController : public QObject {
     void closeWindowRequested();
     void exportSheetRequested();
     void shortcutCheatsheetRequested();
+    void toggleRecorderBarRequested();
+    void openShortcutsSettingsRequested();
     void recentProjectsChanged();
 
   private:

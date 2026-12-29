@@ -397,9 +397,16 @@ void SharedPreviewSurface::renderCurrentFrame(std::optional<double> presentation
         const bool cachedBelongs = PreviewCameraFrameContinuityPolicy::canUseCachedFrame(
             m_cameraFrameMediaGeneration, m_cameraFrameDiscontinuityID, tick.mediaGeneration,
             tick.discontinuityID, !tick.isPlaying);
+        // When a timeline edit (segment delete / undo) bumps discontinuityID while paused,
+        // keep showing the last valid camera frame from the same mediaGeneration until the
+        // refreshed paused camera frame lands so the camera PiP does not flash black.
+        const bool sameGeneration =
+            m_cameraFrameMediaGeneration && *m_cameraFrameMediaGeneration == tick.mediaGeneration;
+        const bool canKeepCamera =
+            cachedBelongs || (!tick.isPlaying && sameGeneration && hasCachedCamera);
         if (m_usesPausedFrame && m_pausedCameraImage) {
             camera = m_pausedCameraImage;
-        } else if (cachedBelongs) {
+        } else if (canKeepCamera) {
             if (m_cameraGpuFrame && m_cameraGpuFrame->isValid())
                 cameraGpu = m_cameraGpuFrame;
             else

@@ -61,6 +61,13 @@ Window {
         language.refreshFromPreferences()
         settings.refreshPermissions()
     }
+    onVisibleChanged: {
+        settings.settingsWindowOpen = visible
+        if (visible) {
+            raise()
+            requestActivate()
+        }
+    }
     onActiveChanged: if (active) { language.refreshFromPreferences(); settings.refreshPermissions() }
 
     Shortcut { sequence: "Esc"; onActivated: supportOverlay.visible ? supportOverlay.visible = false : window.close() }

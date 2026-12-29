@@ -94,6 +94,17 @@ class AppPreferences : public QObject {
     void rememberZoomCreationScale(double);
     std::optional<QJsonObject> rememberedScreenMotionCreationStyle() const;
     void rememberScreenMotionCreationStyle(const QJsonObject &);
+    // Phase 13: Remember last user-adjusted shot optics (DoF blur / vignette) for new zoom & 3D clips.
+    std::optional<FocusEffect> rememberedShotFocusEffect() const;
+    void rememberShotFocusEffect(const std::optional<FocusEffect> &);
+    std::optional<double> rememberedShotVignette() const;
+    void rememberShotVignette(std::optional<double>);
+    // Phase 13: Customizable Windows keyboard shortcuts (actionId -> keySequence string).
+    QVariantMap customShortcuts() const;
+    QString customShortcut(const QString &actionId, const QString &fallback = {}) const;
+    void setCustomShortcut(const QString &actionId, const QString &keySequence);
+    void resetCustomShortcut(const QString &actionId);
+    void resetAllCustomShortcuts();
     void applyRememberedStickerCreationDefaults(StickerClip &) const;
     void rememberStickerCreationDefaults(const StickerClip &);
     CursorStyle defaultRecordingCursorStyle() const;

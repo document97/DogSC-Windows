@@ -269,6 +269,42 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     recorder.setRecorderDisplayId([island] { return displayIdUnder(island); });
+    QObject::connect(&editorController, &dogsc::EditorWindowController::toggleRecorderBarRequested, &app,
+                     [&] {
+                         if (!island)
+                             return;
+                         if (island->isVisible()) {
+                             island->hide();
+                         } else {
+                             QMetaObject::invokeMethod(island, "present");
+                             island->requestActivate();
+                         }
+                     });
+    QObject::connect(&editorController, &dogsc::EditorWindowController::openShortcutsSettingsRequested, &app,
+                     [&] { appShell.showSettings(QStringLiteral("shortcuts")); });
+    QObject::connect(&editorController, &dogsc::EditorWindowController::sessionChanged, &app,
+                     [&] {
+                         if (appShell.settings())
+                             appShell.settings()->setActiveProjectPackagePath(
+                                 editorController.packagePath());
+                     });
+    const auto syncUpdateDeferral = [&] {
+        if (!appShell.settings())
+            return;
+        const QString phase = recorder.phase();
+        const bool recBusy = (phase != QLatin1String("setup") && phase != QLatin1String("recordingComplete"));
+        const bool expBusy = editorController.exporter() &&
+                             editorController.exporter()->isExporting();
+        appShell.settings()->setUpdatePresentationDeferred(recBusy || expBusy);
+    };
+    QObject::connect(&recorder, &dogsc::RecorderModel::changed, &app, syncUpdateDeferral);
+    if (auto *expCtrl = editorController.exporter()) {
+        QObject::connect(expCtrl, &dogsc::EditorExportController::stateChanged, &app,
+                         syncUpdateDeferral);
+    }
+    syncUpdateDeferral();
+    if (!smoke && appShell.settings())
+        appShell.settings()->scheduleAutomaticUpdateChecks();
     QObject::connect(&appShell, &dogsc::AppShell::quitRequested, &app, [&] {
         editorController.flushForTermination([&app](bool ok) {
             if (ok)

@@ -77,6 +77,85 @@ Item {
             }
         }
 
+        // Phase 13: Multi-selection homogeneous batch inspector bar.
+        Rectangle {
+            visible: insp.batchSelectionCount > 1 && insp.batchSelectionKind.length > 0
+            width: parent.width - 28
+            x: 14
+            height: visible ? batchCol.implicitHeight + 16 : 0
+            radius: 10
+            color: Qt.alpha(theme.platinumAccent, 0.12)
+            border.width: 1
+            border.color: Qt.alpha(theme.platinumAccent, 0.35)
+
+            Column {
+                id: batchCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                spacing: 6
+
+                Row {
+                    width: parent.width
+                    spacing: 6
+                    Text {
+                        text: qsTr("批量编辑 · 已选 %1 个片段").arg(insp.batchSelectionCount)
+                        font.family: theme.fontFamily
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: theme.platinumAccent
+                    }
+                }
+
+                // Zoom batch quick controls
+                Row {
+                    visible: insp.batchSelectionKind === "zoom"
+                    spacing: 6
+                    Button { text: "1.4×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.4) }
+                    Button { text: "1.8×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.8) }
+                    Button { text: "2.2×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 2.2) }
+                    Button { text: qsTr("景深"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("focusBlur", 0.45) }
+                }
+
+                // Screen 3D batch quick controls
+                Row {
+                    visible: insp.batchSelectionKind === "screenMotion"
+                    spacing: 6
+                    Button { text: "1.0×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.0) }
+                    Button { text: "1.2×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.2) }
+                    Button { text: qsTr("倾角 12°"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("tiltY", 12.0) }
+                    Button { text: qsTr("景深"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("focusBlur", 0.4) }
+                }
+
+                // Sticker / Video batch quick controls
+                Row {
+                    visible: insp.batchSelectionKind === "sticker" || insp.batchSelectionKind === "video"
+                    spacing: 6
+                    Button { text: "50%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("opacity", 0.5) }
+                    Button { text: "100%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("opacity", 1.0) }
+                    Button { text: qsTr("圆角 16"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("cornerRadius", 16.0) }
+                }
+
+                // Audio batch quick controls
+                Row {
+                    visible: insp.batchSelectionKind === "audio"
+                    spacing: 6
+                    Button { text: "50%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("volume", 0.5) }
+                    Button { text: "100%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("volume", 1.0) }
+                    Button { text: qsTr("淡入 0.5s"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("fadeIn", 0.5) }
+                }
+
+                // Camera motion batch quick controls
+                Row {
+                    visible: insp.batchSelectionKind === "cameraMotion"
+                    spacing: 6
+                    Button { text: qsTr("小画幅"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("size", 0.24) }
+                    Button { text: qsTr("大画幅"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("size", 0.42) }
+                }
+            }
+        }
+
         // Frame sub-navigation (背景 / 布局 / 样机).
         Item {
             visible: insp.showsFrameSubNav

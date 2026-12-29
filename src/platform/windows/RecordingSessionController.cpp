@@ -124,7 +124,12 @@ RecordingSessionController::start(const RecordingPlan &plan, const QString &work
                                          {plan.pointerCaptureFrame.x(), plan.pointerCaptureFrame.y(),
                                           plan.pointerCaptureFrame.width(),
                                           plan.pointerCaptureFrame.height()});
-            pointerStart = m_pointer.start(frame, configuration.recordsKeyboardHints);
+            const quintptr targetWindowHandle =
+                configuration.source == CaptureSource::window
+                    ? quintptr(configuration.windowId.value_or(0))
+                    : 0;
+            pointerStart = m_pointer.start(frame, configuration.recordsKeyboardHints,
+                                           targetWindowHandle);
             if (pointerStart) m_runs.markStarted(RecordingStartedTrack::pointer, runId);
         }
     } catch (...) {
