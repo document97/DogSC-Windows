@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DogSC for Windows — 开源免费的 Windows 屏幕录制与视频编辑器（最高 165fps / D3D11 硬编）</title>
+  <title>DogSC for Windows — 开源免费的 Windows 高刷录屏与视频编辑工作室</title>
   <meta name="description" content="DogSC for Windows 是基于 C++20、Qt 6 与 Direct3D 11 开发的开源免费 Windows 录屏与视频剪辑工具（同步上游 DogSC v0.4.3）。支持 24–165fps 多显卡硬件加速录制、鼠标自动缩放、自然感 GPU 美颜、DXGI 零拷贝实时预览、口播精剪与 AI/MCP 自动化剪辑。">
   <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, 免费录屏剪辑, Screen Studio Windows 替代, 自动缩放录屏, 165fps 录屏, D3D11 视频编辑器, 口播精剪, MCP">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
@@ -17,13 +17,14 @@
   <meta property="og:site_name" content="DogSC for Windows">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:locale:alternate" content="en_US">
-  <meta property="og:title" content="DogSC for Windows — 开源免费 Windows 录屏与 D3D11 视频编辑器">
+  <meta property="og:title" content="DogSC for Windows — 开源免费 Windows 高刷录屏与 D3D11 视频编辑器">
   <meta property="og:description" content="C++20 / Qt 6 / Direct3D 11 原生 Windows 录屏与剪辑工作室。支持最高 165fps 硬编录制、自动鼠标缩放、自然感 GPU 美颜、DXGI 零拷贝预览、范围标记、口播精剪与 AI/MCP。">
   <meta property="og:url" content="https://document97.github.io/DogSC-Windows/">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="DogSC for Windows (v0.4.3) — Open-Source Windows Screen Recorder & Editor">
+  <meta name="twitter:title" content="DogSC for Windows (v0.4.3) — Open-Source Windows Screen Recorder &amp; Editor">
   <meta name="twitter:description" content="Native C++20 / Qt 6 / D3D11 Windows screen recorder and video editor up to 165fps with auto-zoom, GPU beauty, zero-copy preview, and AI/MCP support.">
 
+  <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -39,11 +40,7 @@
         "applicationCategory": "MultimediaApplication",
         "license": "https://github.com/document97/DogSC-Windows/blob/main/LICENSE",
         "isAccessibleForFree": true,
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        },
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
         "codeRepository": "https://github.com/document97/DogSC-Windows",
         "description": "DogSC 的 Windows x64 原生 C++20 / Qt 6 / Direct3D 11 移植版本，提供最高 165fps 硬件录屏、鼠标自动缩放、自然感 GPU 摄像头美颜、DXGI 共享纹理零拷贝预览、多轨时间线剪辑、口播精剪与 AI/MCP 自动化能力。"
       },
@@ -55,7 +52,7 @@
             "name": "DogSC for Windows 是免费开源软件吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "是的。DogSC for Windows 基于上游 laogou717/dogsc（MIT 协议）移植至 Windows x64 平台，完全免费开源，可直接从 GitHub Releases 下载安装包或免安装便携版。"
+              "text": "是的。DogSC for Windows 基于上游 laogou717/dogsc（MIT 协议）移植至 Windows x64 平台，完全免费开源，无水印、无订阅，可直接从 GitHub Releases 下载安装版或便携版。"
             }
           },
           {
@@ -63,7 +60,7 @@
             "name": "支持哪些 Windows 系统和硬件加速？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "支持 Windows 10（2004 / Build 19041 及以上）与 Windows 11 64 位系统，自动适配 NVIDIA / AMD / Intel 多显卡的 Direct3D 11 与 Media Foundation H.264 / HEVC 硬件编解码，支持最高 165fps 录制。"
+              "text": "支持 Windows 10（2004 / Build 19041 及以上）与 Windows 11 64 位系统，自动适配 NVIDIA / AMD / Intel 多显卡的 Direct3D 11 与 Media Foundation H.264 / HEVC 硬编硬解，支持最高 165fps 录制。"
             }
           },
           {
@@ -79,264 +76,371 @@
     ]
   }
   </script>
-
-  <style>
-    :root {
-      color-scheme: dark light;
-      --bg: #0b0c10;
-      --surface: #13151c;
-      --surface-raised: #1a1d27;
-      --border: rgba(255, 255, 255, 0.10);
-      --text: #f4f6fb;
-      --muted: #9aa3b2;
-      --accent: #f4f6fb;
-      --accent-ink: #0b0c10;
-      --red: #ff453a;
-      --green: #32d74b;
-      --blue: #3b82f6;
-      --radius: 14px;
-    }
-    @media (prefers-color-scheme: light) {
-      :root {
-        --bg: #f6f7fb;
-        --surface: #ffffff;
-        --surface-raised: #eef1f7;
-        --border: rgba(15, 23, 42, 0.10);
-        --text: #111827;
-        --muted: #4b5563;
-        --accent: #111827;
-        --accent-ink: #ffffff;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.65;
-    }
-    a { color: inherit; }
-    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
-    header {
-      position: sticky; top: 0; z-index: 20;
-      backdrop-filter: blur(12px);
-      background: color-mix(in srgb, var(--bg) 86%, transparent);
-      border-bottom: 1px solid var(--border);
-    }
-    .nav {
-      display: flex; align-items: center; justify-content: space-between;
-      height: 60px; gap: 16px;
-    }
-    .brand {
-      display: inline-flex; align-items: center; gap: 10px;
-      font-weight: 700; font-size: 16px; text-decoration: none;
-    }
-    .dot {
-      width: 12px; height: 12px; border-radius: 50%;
-      background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 25%, transparent);
-    }
-    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; color: var(--muted); }
-    .nav-links a { text-decoration: none; }
-    .nav-links a:hover { color: var(--text); }
-    .hero { padding: 72px 0 48px; text-align: center; }
-    .badge {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 5px 12px; border-radius: 999px; font-size: 12px;
-      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-    }
-    .badge strong { color: var(--text); }
-    h1 {
-      margin: 20px auto 16px; max-width: 780px;
-      font-size: clamp(30px, 5vw, 48px); line-height: 1.18; letter-spacing: -0.02em;
-    }
-    .subtitle {
-      margin: 0 auto 28px; max-width: 700px; font-size: 16px; color: var(--muted);
-    }
-    .cta-row {
-      display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 16px;
-    }
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      padding: 12px 20px; border-radius: 10px; font-weight: 600; font-size: 14px;
-      text-decoration: none; border: 1px solid var(--border); background: var(--surface);
-      transition: transform 0.12s ease, opacity 0.12s ease;
-    }
-    .btn:hover { transform: translateY(-1px); }
-    .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-    .meta-note { font-size: 13px; color: var(--muted); }
-    .stats {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px; margin: 36px 0 12px;
-    }
-    .stat {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 18px; text-align: left;
-    }
-    .stat b { display: block; font-size: 22px; margin-bottom: 4px; }
-    .stat span { font-size: 13px; color: var(--muted); }
-    section { padding: 40px 0; }
-    h2 { font-size: 24px; margin: 0 0 18px; letter-spacing: -0.01em; }
-    .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px;
-    }
-    .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 20px;
-    }
-    .card h3 { margin: 0 0 8px; font-size: 16px; }
-    .card p { margin: 0; font-size: 14px; color: var(--muted); }
-    .download-box {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 24px;
-    }
-    .dl-list {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 14px; margin-top: 16px;
-    }
-    .dl-item {
-      background: var(--surface-raised); border: 1px solid var(--border);
-      border-radius: 10px; padding: 16px;
-    }
-    .dl-item a { font-weight: 600; text-decoration: none; color: var(--blue); }
-    .dl-item a:hover { text-decoration: underline; }
-    .dl-item p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
-    .faq details {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 14px 18px; margin-bottom: 10px;
-    }
-    .faq summary { cursor: pointer; font-weight: 600; font-size: 15px; }
-    .faq p { margin: 10px 0 0; font-size: 14px; color: var(--muted); }
-    footer {
-      border-top: 1px solid var(--border); padding: 28px 0 42px;
-      font-size: 13px; color: var(--muted);
-    }
-    footer .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-    code {
-      font-family: Consolas, "Cascadia Code", monospace; font-size: 0.92em;
-      background: var(--surface-raised); padding: 2px 6px; border-radius: 5px;
-    }
-  </style>
 </head>
 <body>
-  <header>
-    <div class="wrap nav">
-      <a class="brand" href="./"><span class="dot" aria-hidden="true"></span>DogSC for Windows</a>
-      <nav class="nav-links" aria-label="主导航">
-        <a href="#features">核心特性</a>
+  <header class="apple-nav">
+    <div class="container inner">
+      <a class="nav-brand" href="./">
+        <span class="rec-mark" aria-hidden="true"></span>
+        <span>DogSC</span>
+      </a>
+      <nav class="nav-menu" aria-label="主导航">
+        <a href="#overview">概览</a>
+        <a href="#performance">D3D11 性能</a>
         <a href="#download">下载 v0.4.3</a>
         <a href="#faq">常见问题</a>
-        <a href="https://github.com/document97/DogSC-Windows">GitHub 仓库</a>
-        <a href="./en/" hreflang="en">English</a>
+        <a href="https://github.com/document97/DogSC-Windows">GitHub</a>
       </nav>
+      <div class="nav-actions">
+        <button id="themeToggle" class="icon-pill" type="button" data-label-light="浅色外观" data-label-dark="深色外观">深色外观</button>
+        <a class="icon-pill" href="./en/" hreflang="en">EN</a>
+        <a class="nav-cta" href="#download">免费下载</a>
+      </div>
     </div>
   </header>
 
-  <main class="wrap">
+  <main>
     <section class="hero">
-      <div class="badge">
-        <strong>v0.4.3</strong>
-        <span>同步上游 laogou717/dogsc · MIT 开源免费 · Windows x64</span>
-      </div>
-      <h1>原生 C++20 / D3D11 的 Windows 高帧率录屏与视频编辑工作室</h1>
-      <p class="subtitle">
-        DogSC for Windows 是 <a href="https://github.com/laogou717/dogsc">DogSC</a> 的 Windows 原生移植版。集最高 165fps 硬件加速录屏、自动鼠标缩放、自然感 GPU 美颜、DXGI 共享纹理零拷贝预览、多轨时间线、口播精剪与 AI / MCP 自动化于一体。
-      </p>
-      <div class="cta-row">
-        <a class="btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版 v0.4.3 (.exe)</a>
-        <a class="btn" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">下载便携版 (.zip)</a>
-        <a class="btn" href="https://github.com/document97/DogSC-Windows">查看 GitHub 源码</a>
-      </div>
-      <p class="meta-note">支持 Windows 10 (2004+) 与 Windows 11 x64 · 免管理员安装 · 完整中英文双语界面</p>
-
-      <div class="stats" aria-label="核心性能指标">
-        <div class="stat"><b>最高 165 fps</b><span>7 档帧率（24–165fps）多显卡 D3D11 硬编录制</span></div>
-        <div class="stat"><b>0.0021 ms/帧</b><span>DXGI 共享纹理纯显存零拷贝预览导入</span></div>
-        <div class="stat"><b>10s GOP 缓存</b><span>分段指纹复用导出 + 时间轴绿色选择性预渲染</span></div>
-        <div class="stat"><b>MIT 开源</b><span>原生 C++20 / Qt 6，无订阅、无水印、可本地构建</span></div>
-      </div>
-    </section>
-
-    <section id="features">
-      <h2>核心功能亮点</h2>
-      <div class="grid">
-        <article class="card">
-          <h3>多显卡高刷硬件录屏</h3>
-          <p>支持全屏、单窗口与自定义区域采集，WGC + D3D11 零 CPU 回读直连 Media Foundation H.264 / HEVC 硬编，提供 <code>24/30/45/60/90/120/165 fps</code> 与 WASAPI 按 App 进程树音频隔离。</p>
-        </article>
-        <article class="card">
-          <h3>零拷贝预览与视频壁纸优化</h3>
-          <p><code>ID3D11VideoProcessor</code> 硬件预览缩放与 3 槽 DXGI 共享纹理交接，配合实时视频壁纸降采样模糊、后台线程画中画解码与 GPU UV 裁剪，播放与拖动顺滑不卡顿。</p>
-        </article>
-        <article class="card">
-          <h3>自然感 GPU 摄像头美颜</h3>
-          <p>单通道 D3D11 HLSL 自然感美颜搭配异步 WinRT <code>FaceDetector</code> 人脸区域蒙版，保留皮肤自然纹理，无过度磨皮感且不拖慢采集帧率。</p>
-        </article>
-        <article class="card">
-          <h3>画面光学、镜头质感与交互音效</h3>
-          <p>支持景深、暗角、运动模糊、6 种镜头质感（CRT/VHS/鱼眼/胶片/微距/棱镜）、6 套单段调色、4 层作用域控制，以及打字/点击/运镜音效与内置 Mono 原声配乐。</p>
-        </article>
-        <article class="card">
-          <h3>专业多轨时间线与范围标记</h3>
-          <p>提供点状与区间范围标记（<code>point</code> / <code>note</code> / <code>done</code>）、轨道锁、多选批量检查器、选择性属性粘贴、跟播补录旁白、自定义快捷键页与统一 Mono 风格右键菜单。</p>
-        </article>
-        <article class="card">
-          <h3>AI 助手、口播精剪与 CLI / MCP</h3>
-          <p>内置 SSE 流式 AI 助手并可托管 <code>Claude Code</code> / <code>Codex</code> / <code>Antigravity</code> CLI；纯本地声学停顿与重复句精剪，支持 Whisper API / <code>whisper-cli</code> / SRT 字幕与 <code>dogsc-cli.exe mcp</code>。</p>
-        </article>
-      </div>
-    </section>
-
-    <section id="download">
-      <h2>下载 DogSC for Windows v0.4.3</h2>
-      <div class="download-box">
-        <p style="margin:0;color:var(--muted);font-size:14px;">
-          所有正式构建均由 GitHub Actions 在干净的 <code>windows-2022</code> 环境中编译、通过 25 组单元测试并自动生成校验和。
+      <div class="container">
+        <div class="hero-eyebrow">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>v0.4.3 现已发布 · 同步上游 laogou717/dogsc · MIT 开源</span>
+        </div>
+        <h1>录屏与剪辑，<br><span class="grad">原生如丝，快至 165fps。</span></h1>
+        <p class="hero-sub">
+          专为 Windows x64 打造的 C++20 / Qt 6 / Direct3D 11 录屏剪辑工作室。自动鼠标缩放、自然感 GPU 美颜、DXGI 零拷贝实时预览与 AI 口播精剪，一气呵成。
         </p>
-        <div class="dl-list">
-          <div class="dl-item">
-            <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">DogSC-v0.4.3-win64-setup.exe</a>
-            <p>推荐安装包（24.3 MB）：免管理员用户级安装，支持 <code>.dogsc</code> 关联与 <code>dogsc-cli.exe</code> PATH 选项。</p>
+        <div class="hero-ctas">
+          <a class="pill-btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版 v0.4.3</a>
+          <a class="pill-btn secondary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">免安装便携版 (.zip)</a>
+        </div>
+        <p class="hero-footnote">支持 Windows 10 (2004+) 与 Windows 11 x64 · 免管理员安装 · 完整中英双语 · 无水印</p>
+
+        <!-- Interactive Studio Stage -->
+        <div class="stage-shell reveal">
+          <div class="stage-topbar">
+            <div class="stage-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="stage-tabs" role="tablist" aria-label="演示视图切换">
+              <button class="stage-tab active" type="button" data-mode="studio" data-badge="DXGI 零拷贝 · 0.0021 ms/帧">自动缩放工作室</button>
+              <button class="stage-tab" type="button" data-mode="wallpaper" data-badge="视频壁纸降采样模糊 · 0.97 ms/帧">动态视频壁纸</button>
+            </div>
+            <div id="stageFpsBadge" class="stage-fps-badge">DXGI 零拷贝 · 0.0021 ms/帧</div>
           </div>
-          <div class="dl-item">
-            <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">DogSC-v0.4.3-win64-portable.zip</a>
-            <p>免安装便携版（34.0 MB）：解压即用，内置 Qt 6 与 VC++ 2022 运行库，含 <code>dogsc.exe</code> 与 <code>dogsc-cli.exe</code>。</p>
+
+          <div class="stage-body">
+            <div id="stageCanvasWrap" class="stage-canvas-wrap">
+              <div class="stage-screen">
+                <div class="mock-code-bar">
+                  <span>DogSC Studio — Demo.dogsc</span>
+                  <span style="margin-left:auto;color:#4ade80;">HEVC · 165 fps</span>
+                </div>
+                <div class="mock-code-body">
+                  <div><span class="cm">// Direct3D 11 Zero-Copy Preview Pipeline</span></div>
+                  <div><span class="kw">const auto</span> gpuFrame = reader.<span class="fn">decodeHardware</span>(<span class="num">1920</span>, <span class="num">1080</span>);</div>
+                  <div><span class="kw">auto</span> surface = pipeline.<span class="fn">importSharedFrame</span>(gpuFrame);</div>
+                  <div>pipeline.<span class="fn">applyCameraBeauty</span>(camera, beauty, faceMask);</div>
+                  <div>pipeline.<span class="fn">applyScreenOptics</span>(surface, lens, colorGrade);</div>
+                </div>
+                <div class="mock-ripple" aria-hidden="true"></div>
+                <svg class="mock-cursor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M5 3l14 9.5-6.4 1.3-3.1 6.2L5 3z" fill="#ffffff" stroke="#0b0c10" stroke-width="1.6" stroke-linejoin="round"/>
+                </svg>
+              </div>
+
+              <div class="mock-keyhint">Ctrl + Shift + V</div>
+
+              <div class="mock-pip" aria-hidden="true">
+                <div class="head"></div>
+                <div class="body"></div>
+                <span class="mock-pip-tag">GPU 美颜</span>
+              </div>
+            </div>
+
+            <aside class="stage-inspector" aria-label="检查器示意">
+              <div class="insp-title">画面与镜头</div>
+              <div class="insp-row">
+                <div class="insp-row-head"><span>自动缩放倍率</span><span>1.60×</span></div>
+                <div class="insp-bar"><i style="width:68%"></i></div>
+              </div>
+              <div class="insp-row">
+                <div class="insp-row-head"><span>背景模糊（降采样）</span><span>28 px</span></div>
+                <div class="insp-bar"><i style="width:74%"></i></div>
+              </div>
+              <div class="insp-row">
+                <div class="insp-row-head"><span>自然感 GPU 美颜</span><span>35%</span></div>
+                <div class="insp-bar"><i style="width:45%"></i></div>
+              </div>
+              <div class="insp-title">镜头质感与音效</div>
+              <div class="insp-chips">
+                <span class="insp-chip on">Film</span>
+                <span class="insp-chip">CRT</span>
+                <span class="insp-chip on">打字声</span>
+                <span class="insp-chip on">人声闪避</span>
+                <span class="insp-chip">Mono 配乐</span>
+              </div>
+            </aside>
           </div>
-          <div class="dl-item">
-            <a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">查看完整发布说明与 SHA256SUMS.txt</a>
-            <p>核对文件哈希、浏览历史版本或向仓库反馈 Issue / PR。</p>
+
+          <div class="stage-timeline" aria-hidden="true">
+            <div class="tl-ruler">
+              <span>00:00</span><span>00:05</span><span>00:10</span><span>00:15</span><span>00:20</span><span>00:25</span>
+            </div>
+            <div class="tl-prerender"></div>
+            <div class="tl-lanes">
+              <div class="tl-lane"><div class="tl-clip primary">主录屏轨 · 165fps H.265 + WASAPI 进程级系统音频</div></div>
+              <div class="tl-lane">
+                <div class="tl-clip zoom">自动缩放 1.6×</div>
+                <div class="tl-clip zoom2">局部特写 2.0×</div>
+              </div>
+              <div class="tl-lane">
+                <div class="tl-clip overlay">HTML 透明动效 (WebView2)</div>
+                <div class="tl-clip marker">区间标记 · 已完成</div>
+              </div>
+            </div>
+            <div class="tl-playhead"></div>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="faq" class="faq">
-      <h2>常见问题</h2>
-      <details open>
-        <summary>DogSC for Windows 与 macOS 原版 DogSC 是什么关系？</summary>
-        <p>本项目是上游开源 macOS 项目 <a href="https://github.com/laogou717/dogsc">laogou717/dogsc</a>（原作者：神烦老狗，MIT 许可）的 Windows x64 原生 C++20 / Qt 6 / Direct3D 11 移植版，持续同步上游功能并针对 Windows 硬件加速与高刷录制做了深度适配。</p>
-      </details>
-      <details>
-        <summary>首次运行出现 Windows SmartScreen 提示怎么办？</summary>
-        <p>由于开源构建未购买商业代码签名证书，首次运行可能弹出 SmartScreen 提示。请在 Releases 页面核对 <code>SHA256SUMS.txt</code> 后，点击「更多信息 → 仍要运行」即可。</p>
-      </details>
-      <details>
-        <summary>未安装 WebView2 Runtime 会影响使用吗？</summary>
-        <p>不会。Windows 11 默认内置 Evergreen WebView2 Runtime；即使系统未安装，也仅影响自定义 HTML/CSS/SVG/JS 动效，录屏、多轨剪辑、字幕、美颜与内置 GPU 动效均可正常使用。</p>
-      </details>
+    <section id="overview" class="section tinted">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">核心能力</div>
+          <h2>从高刷采集到成品导出，<br>每一处细节都为效率打磨。</h2>
+          <p>完整承接上游 DogSC v0.4.3 创作工作流，并针对 Windows 显卡与桌面生态深度原生重构。</p>
+        </div>
+
+        <div class="bento">
+          <article class="tile dark-hero span-7 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></svg>
+              </div>
+              <div class="tile-big">24 – 165 fps</div>
+              <h3>多显卡 D3D11 零回读硬件录屏</h3>
+              <p>WGC 独立线程采集直连 GPU 纹理池与 Media Foundation H.264 / HEVC 硬编，全屏、单窗口、自定义区域与摄像头画中画同步分段录制，意外断电可自动恢复；支持 WASAPI 进程树按 App 隔离录音。</p>
+            </div>
+            <div class="tile-pills">
+              <span class="chip">WGC + D3D11</span>
+              <span class="chip">H.264 / HEVC</span>
+              <span class="chip">单窗口紧凑 HEVC</span>
+              <span class="chip">WASAPI 音频隔离</span>
+            </div>
+          </article>
+
+          <article class="tile span-5 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.3 6.8 19l1-5.8-4.2-4.1 5.8-.8z"/></svg>
+              </div>
+              <h3>自然感 GPU 摄像头美颜</h3>
+              <p>单通道 D3D11 HLSL 皮肤质感保留算法，叠加异步 WinRT <code>FaceDetector</code> 人脸区域蒙版。不磨皮成塑料脸，也绝不阻塞录制与预览线程。</p>
+            </div>
+            <div class="tile-pills">
+              <span class="chip">HLSL 单通道</span>
+              <span class="chip">WinRT FaceDetector</span>
+            </div>
+          </article>
+
+          <article class="tile span-5 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 10h18M9 4v16"/></svg>
+              </div>
+              <h3>专业多轨时间线与范围标记</h3>
+              <p>点状与区间范围标记（<code>point</code> / <code>note</code> / <code>done</code>）、两端磁吸、轨道锁、多选批量检查器、选择性属性粘贴（<code>Ctrl+Shift+V</code>）、跟播补录旁白与全套统一 Mono 右键菜单。</p>
+            </div>
+            <div class="tile-pills">
+              <span class="chip">范围标记</span>
+              <span class="chip">批量检查器</span>
+              <span class="chip">自定义快捷键</span>
+            </div>
+          </article>
+
+          <article class="tile span-7 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+              </div>
+              <h3>画面光学、镜头质感与交互音效</h3>
+              <p>内置景深、暗角、运动模糊、6 种镜头质感（CRT / VHS / 鱼眼 / 胶片 / 微距 / 棱镜）与 6 套单段调色；配合 4 种打字声、3 种点击声、2 种运镜音效、内置 Mono 原声配乐及真实波形 VAD 人声闪避，一键出片。</p>
+            </div>
+            <div class="tile-pills">
+              <span class="chip">6 种镜头质感</span>
+              <span class="chip">4 层作用域</span>
+              <span class="chip">VAD 人声闪避</span>
+              <span class="chip">Mono 配乐</span>
+            </div>
+          </article>
+
+          <article class="tile span-4 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              </div>
+              <h3>HTML 透明动效</h3>
+              <p>直连系统 WebView2 Runtime 驱动 CSS / SVG / JS 透明动效，支持 <code>DogSCMotion.js</code> 与 96 MB LRU + 磁盘帧缓存，播放期异步预热不卡顿。</p>
+            </div>
+          </article>
+
+          <article class="tile span-4 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 1 4 4v5a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8"/></svg>
+              </div>
+              <h3>AI 助手与口播精剪</h3>
+              <p>内置 SSE 流式 AI 助手并托管 Claude Code / Codex / Antigravity CLI；本地声学停顿与重复句精剪支持分析缓存复用，兼容 Whisper API / <code>whisper-cli</code> / SRT。</p>
+            </div>
+          </article>
+
+          <article class="tile span-4 reveal">
+            <div>
+              <div class="tile-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+              </div>
+              <h3>预渲染与分段导出缓存</h3>
+              <p>时间轴绿色选择性预渲染缓存 + 10 秒 GOP SHA-256 分段导出缓存，支持显示复用率、取消导出保留已完成分片及一键清理其他项目缓存。</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="performance" class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">实测性能工程</div>
+          <h2>告别软解卡顿，<br>全程留在显存里完成。</h2>
+          <p>v0.4.3 彻底消除了预览期 GPU→CPU 读回、视频壁纸每帧重建纹理、主线程画中画解码与 60Hz 时间轴信号风暴。</p>
+        </div>
+
+        <div class="perf-panel reveal">
+          <div class="perf-flow">
+            <div class="flow-step">
+              <small>STEP 01</small>
+              <strong>DXVA / D3D11 硬解</strong>
+              <span><code>ID3D11VideoProcessor</code> 单 pass 硬件等比预览缩放</span>
+            </div>
+            <div class="flow-step">
+              <small>STEP 02</small>
+              <strong>DXGI 共享纹理环</strong>
+              <span>3 槽显存环直交 Qt Quick D3D11 设备，零 CPU 拷贝</span>
+            </div>
+            <div class="flow-step">
+              <small>STEP 03</small>
+              <strong>降采样视频壁纸模糊</strong>
+              <span>大半径模糊自动 1/2–1/4 降采样，着色器负载降 4×–16×</span>
+            </div>
+            <div class="flow-step">
+              <small>STEP 04</small>
+              <strong>全异步非阻塞管线</strong>
+              <span>PiP 后台线程解码、GPU UV 裁剪、HTML 动效异步预热</span>
+            </div>
+          </div>
+
+          <div class="bench-list">
+            <div>
+              <div class="bench-row-head">
+                <span>DXGI 共享纹理零拷贝导入（1080p 实测均值）</span>
+                <strong>0.0021 ms / 帧</strong>
+              </div>
+              <div class="bench-track"><div class="bench-fill fast" style="width:2.5%"></div></div>
+            </div>
+            <div>
+              <div class="bench-row-head">
+                <span>DYNAMIC 纹理池 CPU→GPU 回退上传（1080p 实测均值）</span>
+                <strong>0.940 ms / 帧</strong>
+              </div>
+              <div class="bench-track"><div class="bench-fill" style="width:48%"></div></div>
+            </div>
+            <div>
+              <div class="bench-row-head">
+                <span>动态视频壁纸大半径高斯模糊（1080p, blur=28 实测均值）</span>
+                <strong>0.974 ms / 帧</strong>
+              </div>
+              <div class="bench-track"><div class="bench-fill" style="width:50%"></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="section tinted">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">获取 DogSC for Windows</div>
+          <h2>v0.4.3 现已开放下载。</h2>
+          <p>由 GitHub Actions 在干净的 Windows x64 环境自动构建、通过 25 组单元测试并附带 SHA-256 校验。</p>
+        </div>
+
+        <div class="dl-grid reveal">
+          <div class="dl-card">
+            <div>
+              <h3>Windows 安装版（推荐）</h3>
+              <p>免管理员用户级安装，自动创建桌面/开始菜单快捷方式，关联 <span class="code-inline">.dogsc</span> 项目文件，并可勾选将 <span class="code-inline">dogsc-cli.exe</span> 加入 PATH。</p>
+            </div>
+            <div>
+              <div class="dl-meta" style="margin-bottom:14px;">DogSC-v0.4.3-win64-setup.exe · 24.3 MB · Windows 10/11 x64</div>
+              <a class="pill-btn primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版 (.exe)</a>
+            </div>
+          </div>
+
+          <div class="dl-card">
+            <div>
+              <h3>免安装便携版</h3>
+              <p>解压即用，不写系统注册表。已完整打包精简后的 Qt 6 与 VC++ 2022 运行库，内含主程序 <span class="code-inline">dogsc.exe</span> 与支持 MCP 的 <span class="code-inline">dogsc-cli.exe</span>。</p>
+            </div>
+            <div>
+              <div class="dl-meta" style="margin-bottom:14px;">DogSC-v0.4.3-win64-portable.zip · 34.0 MB · Windows 10/11 x64</div>
+              <a class="pill-btn secondary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">下载便携版 (.zip)</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="dl-extra reveal">
+          <span>所有版本与更新日志：<a href="https://github.com/document97/DogSC-Windows/releases/tag/v0.4.3">GitHub Releases (v0.4.3)</a> · <a href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/SHA256SUMS.txt">SHA256SUMS.txt</a></span>
+          <span>开源仓库：<a href="https://github.com/document97/DogSC-Windows">document97/DogSC-Windows</a></span>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="section-kicker">常见问题</div>
+          <h2>快速了解。</h2>
+        </div>
+        <div class="faq-list reveal">
+          <details open>
+            <summary>DogSC for Windows 与 macOS 原版是什么关系？</summary>
+            <p>本项目是上游开源 macOS 项目 <a href="https://github.com/laogou717/dogsc">laogou717/dogsc</a>（原作者：神烦老狗，MIT 协议）的 Windows x64 原生 C++20 / Qt 6 / Direct3D 11 移植版，持续同步上游主线版本并针对 Windows 多显卡硬编与高刷录屏做了深度扩展。</p>
+          </details>
+          <details>
+            <summary>首次运行弹出 Windows SmartScreen 提示安全吗？</summary>
+            <p>因为开源项目暂未购买商业代码签名证书，首次运行可能出现 SmartScreen 提示。构建产物全部由公开透明的 GitHub Actions 流水线生成，核对 <span class="code-inline">SHA256SUMS.txt</span> 后点击「更多信息 → 仍要运行」即可。</p>
+          </details>
+          <details>
+            <summary>没有安装 WebView2 Runtime 或本地语音模型能正常使用吗？</summary>
+            <p>完全可以。Windows 11 默认自带 WebView2 Runtime，即便未安装也仅影响自定义 HTML 动效；口播字幕支持直接导入 SRT、连接 Whisper 兼容 API 或自动调用本机 <span class="code-inline">whisper-cli</span>，不会让安装包无谓膨胀。</p>
+          </details>
+        </div>
+      </div>
     </section>
   </main>
 
-  <footer>
-    <div class="wrap foot">
+  <footer class="apple-footer">
+    <div class="container foot-row">
       <span>DogSC for Windows · MIT License · 上游版权 Copyright (c) 2026 神烦老狗</span>
       <span>
-        <a href="https://github.com/document97/DogSC-Windows">GitHub</a> ·
-        <a href="https://github.com/document97/DogSC-Windows/releases">Releases</a> ·
-        <a href="https://github.com/laogou717/dogsc">上游原版仓库</a> ·
-        <a href="./en/">English</a>
+        <a href="https://github.com/document97/DogSC-Windows">GitHub 仓库</a> ·
+        <a href="https://github.com/document97/DogSC-Windows/releases">全部版本</a> ·
+        <a href="https://github.com/laogou717/dogsc">上游 macOS 原版</a> ·
+        <a href="./en/" hreflang="en">English</a>
       </span>
     </div>
   </footer>
+
+  <script src="./app.js" defer></script>
 </body>
 </html>
