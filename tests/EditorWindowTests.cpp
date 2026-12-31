@@ -2242,6 +2242,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         auto *canvas = editor.canvasOverlay();
@@ -2482,6 +2483,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *ai = editor.aiAssistant();
         auto *bridge = ai ? ai->bridge() : nullptr;
@@ -2639,6 +2641,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *ai = editor.aiAssistant();
         auto *bridge = ai ? ai->bridge() : nullptr;
@@ -2793,6 +2796,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         auto *insp = editor.inspector();
@@ -2946,6 +2950,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         auto *ai = editor.aiAssistant();
@@ -3098,6 +3103,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         QVERIFY(tl != nullptr);
