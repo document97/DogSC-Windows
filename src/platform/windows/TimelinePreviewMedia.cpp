@@ -8,7 +8,11 @@
 #include <QFileInfo>
 #include <QTransform>
 #include <cmath>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <objbase.h>
+#include <winrt/base.h>
 namespace dogsc {
 namespace {
 // The analysis runs on its own worker; balance only an apartment we created.
@@ -97,14 +101,26 @@ TimelinePreviewMediaError::TimelinePreviewMediaError(Kind kind, const QString &r
     : std::runtime_error(errorMessage(kind, role).toStdString()), m_kind(kind), m_role(role) {}
 
 CameraLetterboxAnalysisCache::CameraLetterboxAnalysisCache(Analyzer analyzer, int limit)
+    : m_analyzer([fn = std::move(analyzer)](const QString &path, const std::function<bool()> &) {
+          return fn ? fn(path) : std::nullopt;
+      }),
+      m_limit(std::max(limit, 1)) {}
+
+CameraLetterboxAnalysisCache::CameraLetterboxAnalysisCache(CancellableAnalyzer analyzer, int limit)
     : m_analyzer(std::move(analyzer)), m_limit(std::max(limit, 1)) {}
 
 CameraLetterboxAnalysisCache &CameraLetterboxAnalysisCache::shared() {
-    static CameraLetterboxAnalysisCache cache(analyzeCameraLetterbox);
+    static CameraLetterboxAnalysisCache cache(
+        CancellableAnalyzer{[](const QString &path, const std::function<bool()> &cancelled) {
+            return analyzeCameraLetterbox(path, cancelled);
+        }});
     return cache;
 }
 
-std::optional<NormalizedCrop> CameraLetterboxAnalysisCache::value(const QString &path) {
+std::optional<NormalizedCrop>
+CameraLetterboxAnalysisCache::value(const QString &path, const std::function<bool()> &cancelled) {
+    if (cancelled && cancelled())
+        return std::nullopt;
     const QString key = versionKey(path);
     std::shared_future<std::optional<NormalizedCrop>> task;
     std::promise<std::optional<NormalizedCrop>> promise;
@@ -122,32 +138,47 @@ std::optional<NormalizedCrop> CameraLetterboxAnalysisCache::value(const QString 
             owner = true;
         }
     }
-    // The first caller runs the detached analysis outside the lock; it is not
-    // cancelled with that caller, exactly like the Swift Task.detached.
     if (owner) {
+        std::optional<NormalizedCrop> result;
+        bool wasCancelled = false;
         try {
-            promise.set_value(m_analyzer(path));
+            result = m_analyzer ? m_analyzer(path, cancelled) : std::nullopt;
+            wasCancelled = cancelled && cancelled();
         } catch (...) {
-            promise.set_value(std::nullopt);
+            result = std::nullopt;
+            wasCancelled = cancelled && cancelled();
         }
+        if (wasCancelled) {
+            std::lock_guard lock(m_mutex);
+            m_tasks.erase(key);
+            m_order.removeAll(key);
+            promise.set_value(std::nullopt);
+            return std::nullopt;
+        }
+        promise.set_value(std::move(result));
     }
     return task.get();
 }
 
-std::optional<NormalizedCrop> analyzeCameraLetterbox(const QString &path) {
-    if (!QFileInfo(path).isFile())
+std::optional<NormalizedCrop> analyzeCameraLetterbox(const QString &path,
+                                                     const std::function<bool()> &cancelled) {
+    if ((cancelled && cancelled()) || !QFileInfo(path).isFile())
         return std::nullopt;
     ComApartment apartment;
     const auto probe = MediaAnalyzer::probe(path);
     const double duration = probe.assetDuration;
-    if (!std::isfinite(duration) || duration <= .2 || !probe.video)
+    if ((cancelled && cancelled()) || !std::isfinite(duration) || duration <= .2 || !probe.video)
         return std::nullopt;
     const auto &m = probe.video->transform;
     const QTransform transform(m[0], m[1], m[2], m[3], 0, 0);
     QVector<NormalizedCrop> candidates;
     try {
         VideoReader reader(path);
+        if (cancelled)
+            reader.setInterruption(cancelled);
         for (const double fraction : CameraLetterboxAnalysis::samplingFractions()) {
+            if (cancelled && cancelled())
+                return std::nullopt;
             const auto frame = reader.frameAt(duration * fraction);
             if (!frame)
                 continue;
@@ -160,14 +191,22 @@ std::optional<NormalizedCrop> analyzeCameraLetterbox(const QString &path) {
             if (const auto bounds = CameraLetterboxAnalysis::contentBounds(image))
                 candidates.push_back(*bounds);
         }
+    } catch (const VideoReaderInterrupted &) {
+        return std::nullopt;
+    } catch (const winrt::hresult_error &) {
+        // An undecodable camera keeps its full frame, as a failed image request does.
     } catch (const std::exception &) {
         // An undecodable camera keeps its full frame, as a failed image request does.
+    } catch (...) {
+        // An undecodable camera keeps its full frame, as a failed image request does.
     }
+    if (cancelled && cancelled())
+        return std::nullopt;
     return CameraLetterboxAnalysis::stableCrop(candidates);
 }
 
 MicrophoneLoudnessCache::MicrophoneLoudnessCache(Analyzer analyzer, int limit)
-    : m_analyzer([fn = std::move(analyzer)](const QString &path) {
+    : m_analyzer([fn = std::move(analyzer)](const QString &path, const std::function<bool()> &) {
           MicrophoneAudioAnalysis r;
           r.calibrationGain = fn ? fn(path) : 1.0f;
           return r;
@@ -175,14 +214,26 @@ MicrophoneLoudnessCache::MicrophoneLoudnessCache(Analyzer analyzer, int limit)
       m_limit(std::max(limit, 1)) {}
 
 MicrophoneLoudnessCache::MicrophoneLoudnessCache(FullAnalyzer analyzer, int limit)
+    : m_analyzer([fn = std::move(analyzer)](const QString &path, const std::function<bool()> &) {
+          return fn ? fn(path) : MicrophoneAudioAnalysis{};
+      }),
+      m_limit(std::max(limit, 1)) {}
+
+MicrophoneLoudnessCache::MicrophoneLoudnessCache(CancellableFullAnalyzer analyzer, int limit)
     : m_analyzer(std::move(analyzer)), m_limit(std::max(limit, 1)) {}
 
 MicrophoneLoudnessCache &MicrophoneLoudnessCache::shared() {
-    static MicrophoneLoudnessCache cache{FullAnalyzer{&analyzeMicrophoneAudio}};
+    static MicrophoneLoudnessCache cache{CancellableFullAnalyzer{
+        [](const QString &path, const std::function<bool()> &cancelled) {
+            return analyzeMicrophoneAudio(path, cancelled);
+        }}};
     return cache;
 }
 
-MicrophoneAudioAnalysis MicrophoneLoudnessCache::analysis(const QString &path) {
+MicrophoneAudioAnalysis
+MicrophoneLoudnessCache::analysis(const QString &path, const std::function<bool()> &cancelled) {
+    if (cancelled && cancelled())
+        return MicrophoneAudioAnalysis{};
     const QString key = versionKey(path);
     std::shared_future<MicrophoneAudioAnalysis> task;
     std::promise<MicrophoneAudioAnalysis> promise;
@@ -201,29 +252,42 @@ MicrophoneAudioAnalysis MicrophoneLoudnessCache::analysis(const QString &path) {
         }
     }
     if (owner) {
+        MicrophoneAudioAnalysis value;
+        bool wasCancelled = false;
         try {
-            MicrophoneAudioAnalysis value = m_analyzer ? m_analyzer(path) : MicrophoneAudioAnalysis{};
+            value = m_analyzer ? m_analyzer(path, cancelled) : MicrophoneAudioAnalysis{};
             if (!std::isfinite(value.calibrationGain) || value.calibrationGain < 1.0f)
                 value.calibrationGain = 1.0f;
-            promise.set_value(std::move(value));
+            wasCancelled = cancelled && cancelled();
         } catch (...) {
-            promise.set_value(MicrophoneAudioAnalysis{});
+            value = MicrophoneAudioAnalysis{};
+            wasCancelled = cancelled && cancelled();
         }
+        if (wasCancelled) {
+            std::lock_guard lock(m_mutex);
+            m_tasks.erase(key);
+            m_order.removeAll(key);
+            promise.set_value(MicrophoneAudioAnalysis{});
+            return MicrophoneAudioAnalysis{};
+        }
+        promise.set_value(std::move(value));
     }
     return task.get();
 }
 
-float MicrophoneLoudnessCache::gain(const QString &path) {
-    return analysis(path).calibrationGain;
+float MicrophoneLoudnessCache::gain(const QString &path, const std::function<bool()> &cancelled) {
+    return analysis(path, cancelled).calibrationGain;
 }
 
-QVector<std::pair<double, double>> MicrophoneLoudnessCache::speechRanges(const QString &path) {
-    return analysis(path).speechRanges;
+QVector<std::pair<double, double>>
+MicrophoneLoudnessCache::speechRanges(const QString &path, const std::function<bool()> &cancelled) {
+    return analysis(path, cancelled).speechRanges;
 }
 
-MicrophoneAudioAnalysis analyzeMicrophoneAudio(const QString &path) {
+MicrophoneAudioAnalysis analyzeMicrophoneAudio(const QString &path,
+                                               const std::function<bool()> &cancelled) {
     MicrophoneAudioAnalysis out;
-    if (!QFileInfo(path).isFile())
+    if ((cancelled && cancelled()) || !QFileInfo(path).isFile())
         return out;
     ComApartment apartment;
     try {
@@ -232,23 +296,32 @@ MicrophoneAudioAnalysis analyzeMicrophoneAudio(const QString &path) {
         AudioLoudnessAnalyzer::Meter meter;
         std::vector<float> chunk(size_t(AudioLoudnessAnalyzer::hopFrames) * 2);
         while (true) {
+            if (cancelled && cancelled())
+                return MicrophoneAudioAnalysis{};
             const int frames = source.read(chunk.data(), AudioLoudnessAnalyzer::hopFrames);
             if (frames <= 0)
                 break;
             meter.consumeInterleavedStereo(chunk.data(), frames);
         }
+        if (cancelled && cancelled())
+            return MicrophoneAudioAnalysis{};
         out.calibrationGain = meter.profile().calibrationGain;
         out.speechRanges = SpeechActivityDetector::detectFromHopEnergies(
             meter.hopEnergies(),
             double(AudioLoudnessAnalyzer::hopFrames) / double(AudioLoudnessAnalyzer::analysisSampleRate));
         return out;
+    } catch (const winrt::hresult_error &) {
+        return out;
     } catch (const std::exception &) {
+        return out;
+    } catch (...) {
         return out;
     }
 }
 
-float analyzeMicrophoneCalibrationGain(const QString &path) {
-    return analyzeMicrophoneAudio(path).calibrationGain;
+float analyzeMicrophoneCalibrationGain(const QString &path,
+                                       const std::function<bool()> &cancelled) {
+    return analyzeMicrophoneAudio(path, cancelled).calibrationGain;
 }
 
 EditorPreparedMediaPayload prepareTimelinePreviewMedia(const EditorMediaRequest &request,
@@ -277,12 +350,15 @@ EditorPreparedMediaPayload prepareTimelinePreviewMedia(const EditorMediaRequest 
     // run both beside the metadata reads so opening waits for the slowest branch.
     std::future<std::optional<NormalizedCrop>> crop;
     if (cameraPath)
-        crop = std::async(std::launch::async,
-                          [&letterbox, path = *cameraPath] { return letterbox.value(path); });
+        crop = std::async(std::launch::async, [&letterbox, path = *cameraPath, cancelled] {
+            return letterbox.value(path, cancelled);
+        });
     std::future<float> micCalibration;
     if (microphonePath)
-        micCalibration = std::async(
-            std::launch::async, [&loudness, path = *microphonePath] { return loudness.gain(path); });
+        micCalibration =
+            std::async(std::launch::async, [&loudness, path = *microphonePath, cancelled] {
+                return loudness.gain(path, cancelled);
+            });
     const auto sourceAudio = optionalTrack(sourceProbe, false, "系统声音");
     std::optional<MediaFileProbe> cameraProbe, microphoneProbe;
     std::optional<LoadedTrack> camera, microphone;

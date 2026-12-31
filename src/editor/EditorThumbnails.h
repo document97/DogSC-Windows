@@ -65,6 +65,8 @@ class EditorMediaThumbnailDecoder {
                  QSizeF maximumSize, double tolerance = 0,
                  const std::function<bool()> &cancelled = {});
     void invalidate();
+    void waitForIdle();
+    void invalidateAndWait();
     int idleDecoderCount() const;
     int cachedImageCount() const;
 
@@ -95,6 +97,8 @@ class EditorMediaThumbnailDecoder {
     std::optional<std::chrono::milliseconds> m_timeout;
     EditorThumbnailPermits m_permits{2};
     mutable std::mutex m_mutex;
+    std::condition_variable m_drained;
+    int m_activeCalls = 0;
     std::optional<quint64> m_sourceGeneration;
     QVector<IdleDecoder> m_idle;
     QHash<quint64, std::shared_ptr<Lease>> m_inFlight;

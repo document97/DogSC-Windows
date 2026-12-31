@@ -1,6 +1,9 @@
 #pragma once
 #include <QByteArray>
 #include <QString>
+#include <functional>
+
+class QNetworkAccessManager;
 
 namespace dogsc {
 
@@ -28,6 +31,12 @@ class AgentMediaDownloader {
     static DownloadResult downloadToPackage(const QString &urlString, const QString &packageDir,
                                             MediaKind kind, const QString &preferredName = {},
                                             int timeoutMs = kDefaultTimeoutMs);
+
+    // Non-blocking variant using caller-owned QNetworkAccessManager (no nested QEventLoop).
+    static void downloadToPackageAsync(QNetworkAccessManager *nam, const QString &urlString,
+                                       const QString &packageDir, MediaKind kind,
+                                       const QString &preferredName, int timeoutMs,
+                                       std::function<void(DownloadResult)> onDone);
 };
 
 } // namespace dogsc

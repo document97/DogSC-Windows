@@ -4,6 +4,7 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -12,8 +13,13 @@
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QUrl>
+#include <algorithm>
 #include <iostream>
 #include <string>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace {
 
@@ -95,26 +101,83 @@ HttpResult requestBridge(const BridgeEndpoint &ep, const QByteArray &method,
     req += "\r\n";
     req += body;
     sock.write(req);
-    sock.flush();
+    while (sock.bytesToWrite() > 0) {
+        if (!sock.waitForBytesWritten(10000)) {
+            res.error = QStringLiteral("向 DogSC Agent Bridge 发送请求超时或失败：%1")
+                            .arg(sock.errorString());
+            return res;
+        }
+    }
 
+    constexpr qint64 kOverallTimeoutMs = 120000;
+    QElapsedTimer timer;
+    timer.start();
     QByteArray raw;
-    while (sock.waitForReadyRead(8000))
-        raw.append(sock.readAll());
-    raw.append(sock.readAll());
+    qsizetype sep = -1;
+    qint64 contentLength = -1;
+    bool headersParsed = false;
 
-    const qsizetype sep = raw.indexOf("\r\n\r\n");
+    auto parseHeadersIfReady = [&] {
+        if (headersParsed)
+            return;
+        sep = raw.indexOf("\r\n\r\n");
+        if (sep < 0)
+            return;
+        headersParsed = true;
+        const QByteArray headerBlock = raw.left(sep);
+        const QList<QByteArray> lines = headerBlock.split('\n');
+        if (!lines.isEmpty()) {
+            const QList<QByteArray> parts = lines.first().trimmed().split(' ');
+            if (parts.size() >= 2)
+                res.statusCode = parts[1].toInt();
+        }
+        for (qsizetype i = 1; i < lines.size(); ++i) {
+            const QByteArray line = lines[i].trimmed();
+            const qsizetype colon = line.indexOf(':');
+            if (colon > 0 && line.left(colon).trimmed().toLower() == "content-length") {
+                bool okLen = false;
+                const qint64 parsed = line.mid(colon + 1).trimmed().toLongLong(&okLen);
+                if (okLen && parsed >= 0)
+                    contentLength = parsed;
+            }
+        }
+    };
+
+    while (true) {
+        raw.append(sock.readAll());
+        parseHeadersIfReady();
+        if (headersParsed && contentLength >= 0 && raw.size() >= sep + 4 + contentLength)
+            break;
+        if (sock.state() == QAbstractSocket::UnconnectedState)
+            break;
+        const qint64 remainingMs = kOverallTimeoutMs - timer.elapsed();
+        if (remainingMs <= 0) {
+            res.error = QStringLiteral("等待 DogSC Agent Bridge 响应超时（120s）");
+            return res;
+        }
+        const int waitChunk = int(std::min<qint64>(5000, remainingMs));
+        if (!sock.waitForReadyRead(waitChunk)) {
+            raw.append(sock.readAll());
+            parseHeadersIfReady();
+            if (sock.state() == QAbstractSocket::UnconnectedState)
+                break;
+            if (sock.error() != QAbstractSocket::SocketTimeoutError) {
+                if (headersParsed)
+                    break;
+                res.error = QStringLiteral("读取 DogSC Agent Bridge 响应失败：%1")
+                                .arg(sock.errorString());
+                return res;
+            }
+        }
+    }
+    raw.append(sock.readAll());
+    parseHeadersIfReady();
+
     if (sep < 0) {
         res.error = QStringLiteral("Bridge 返回了不完整的 HTTP 响应");
         return res;
     }
-    const QByteArray headerBlock = raw.left(sep);
-    const QList<QByteArray> lines = headerBlock.split('\n');
-    if (!lines.isEmpty()) {
-        const QList<QByteArray> parts = lines.first().trimmed().split(' ');
-        if (parts.size() >= 2)
-            res.statusCode = parts[1].toInt();
-    }
-    res.body = raw.mid(sep + 4);
+    res.body = (contentLength >= 0) ? raw.mid(sep + 4, qsizetype(contentLength)) : raw.mid(sep + 4);
     return res;
 }
 
@@ -272,6 +335,10 @@ QJsonObject mcpToolsList() {
 }
 
 int runMcpServer() {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     std::string line;
     while (std::getline(std::cin, line)) {
         if (!line.empty() && line.back() == '\r')
@@ -436,6 +503,10 @@ int main(int argc, char *argv[]) {
                 payload = arg.toUtf8();
             }
         } else {
+#ifdef _WIN32
+            _setmode(_fileno(stdin), _O_BINARY);
+            _setmode(_fileno(stdout), _O_BINARY);
+#endif
             std::string all((std::istreambuf_iterator<char>(std::cin)),
                             std::istreambuf_iterator<char>());
             payload = QByteArray::fromStdString(all);

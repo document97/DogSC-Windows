@@ -2,11 +2,13 @@
 #include "TimelinePresentation.h"
 #include "core/JsonContract.h"
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QThread>
+#include <QUuid>
 #include <cmath>
 namespace dogsc {
 namespace {
@@ -292,9 +294,32 @@ SystemAudioScope AppPreferences::defaultSystemAudioScope() const {
                ? SystemAudioScope::selectedApplication
                : SystemAudioScope::all;
 }
+namespace {
+QString ensureWritableDirectory(const QString &rawPath, const QString &label) {
+    const QString trimmed = rawPath.trimmed();
+    if (trimmed.isEmpty())
+        throw std::runtime_error((label + "路径不能为空").toStdString());
+    const QString folder = QDir::cleanPath(QFileInfo(trimmed).absoluteFilePath());
+    const QFileInfo fi(folder);
+    if (fi.exists() && !fi.isDir())
+        throw std::runtime_error((label + "路径已被文件占用：" + folder).toStdString());
+    if (!fi.exists() && !QDir().mkpath(folder))
+        throw std::runtime_error(("无法创建" + label + "：" + folder).toStdString());
+    const QString probe = QDir(folder).filePath(
+        QStringLiteral(".dogsc-write-probe-%1.tmp")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
+    QFile f(probe);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        throw std::runtime_error((label + "不可写：" + folder).toStdString());
+    }
+    f.close();
+    QFile::remove(probe);
+    return folder;
+}
+} // namespace
 QString AppPreferences::savedProjectsFolder() const {
     const auto stored = value("cn.laogou.dogsc.projects-folder").toString();
-    if (!stored.isEmpty() && QFileInfo::exists(stored))
+    if (!stored.isEmpty() && QFileInfo(stored).isDir())
         return stored;
     auto movies = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (movies.isEmpty())
@@ -302,9 +327,7 @@ QString AppPreferences::savedProjectsFolder() const {
     return QDir(movies).filePath("DogSC/项目");
 }
 void AppPreferences::setSavedProjectsFolder(const QString &path) {
-    const auto folder = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    if (!QDir().mkpath(folder))
-        throw std::runtime_error(("无法创建项目目录：" + folder).toStdString());
+    const auto folder = ensureWritableDirectory(path, QStringLiteral("项目目录"));
     setValue("cn.laogou.dogsc.projects-folder", folder);
 }
 QString AppPreferences::workingProjectsFolder() {
@@ -315,7 +338,7 @@ QString AppPreferences::workingProjectsFolder() {
 }
 QString AppPreferences::exportDirectory() const {
     const auto stored = value(exportKey).toString();
-    if (!stored.isEmpty() && QFileInfo::exists(stored))
+    if (!stored.isEmpty() && QFileInfo(stored).isDir())
         return stored;
     auto movies = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (movies.isEmpty())
@@ -323,12 +346,12 @@ QString AppPreferences::exportDirectory() const {
     return QDir(movies).filePath("DogSC/导出");
 }
 void AppPreferences::rememberExportDirectory(const QString &path) {
+    if (path.trimmed().isEmpty())
+        return;
     setValue(exportKey, QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
 }
 void AppPreferences::setExportDirectory(const QString &path) {
-    const auto folder = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-    if (!QDir().mkpath(folder))
-        throw std::runtime_error(("无法创建导出目录：" + folder).toStdString());
+    const auto folder = ensureWritableDirectory(path, QStringLiteral("导出目录"));
     rememberExportDirectory(folder);
 }
 QString AppPreferences::projectPresentationIdentity(const RecorderProject &p) {

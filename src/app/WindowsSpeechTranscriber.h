@@ -3,6 +3,9 @@
 #include <QJsonObject>
 #include <QString>
 #include <QVector>
+#include <functional>
+
+class QNetworkAccessManager;
 
 namespace dogsc {
 
@@ -46,6 +49,12 @@ class WindowsSpeechTranscriber {
                                                          const QString &language = {},
                                                          QString *errorOut = nullptr,
                                                          int timeoutMs = 45000);
+
+    // Non-blocking async variant using caller-owned QNetworkAccessManager (zero nested QEventLoop).
+    static void transcribeWithWhisperApiAsync(
+        QNetworkAccessManager *nam, const QString &audioPath, const QString &baseUrl,
+        const QString &apiKey, const QString &model, const QString &language,
+        std::function<void(QVector<SubtitleCue>, QString)> callback, int timeoutMs = 45000);
 };
 
 } // namespace dogsc

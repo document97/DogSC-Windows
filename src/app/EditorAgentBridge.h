@@ -10,6 +10,7 @@
 #include "editor/EditorStore.h"
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
 #include <QTcpServer>
@@ -87,6 +88,8 @@ class EditorAgentBridge : public QObject {
     QString m_discoveryOverride;
     QString m_token;
     std::unique_ptr<QTcpServer> m_server;
+    QNetworkAccessManager m_nam;
+    quint64 m_bindGeneration = 0;
 };
 
 } // namespace dogsc

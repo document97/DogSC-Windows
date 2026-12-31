@@ -196,6 +196,8 @@ struct WindowsCameraPreview::State {
                                                      : QString::fromStdWString(std::wstring(e.message()));
             } catch (const std::exception &e) {
                 message = QString::fromUtf8(e.what());
+            } catch (...) {
+                message = QStringLiteral("摄像头预览发生未知错误。");
             }
             callbacks.failed(message);
         }

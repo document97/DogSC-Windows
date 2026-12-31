@@ -15,6 +15,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
+#include "storage/ProjectMediaExchange.h"
+#include "storage/ProjectStore.h"
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QImage>
@@ -23,10 +26,13 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace dogsc {
 namespace {
@@ -217,6 +223,7 @@ EditorAgentBridge::~EditorAgentBridge() {
 void EditorAgentBridge::bind(EditorStore *store, EditorMediaSession *media,
                              EditorPlaybackController *playback,
                              EditorTimelineController *timeline, const QString &packagePath) {
+    ++m_bindGeneration;
     m_store = store;
     m_media = media;
     m_playback = playback;
@@ -228,6 +235,7 @@ void EditorAgentBridge::bind(EditorStore *store, EditorMediaSession *media,
 }
 
 void EditorAgentBridge::unbind() {
+    ++m_bindGeneration;
     m_store = nullptr;
     m_media = nullptr;
     m_playback = nullptr;
@@ -283,38 +291,56 @@ void EditorAgentBridge::writeDiscoveryFile() {
         {QStringLiteral("projectTitle"), m_store ? m_store->project().title : QString{}},
         {QStringLiteral("packagePath"), m_packagePath},
     };
-    QFile f(path);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(doc).toJson(QJsonDocument::Indented));
+    const QByteArray payload = QJsonDocument(doc).toJson(QJsonDocument::Indented);
+    QSaveFile f(path);
+    f.setDirectWriteFallback(false);
+    if (f.open(QIODevice::WriteOnly) && f.write(payload) == payload.size())
+        f.commit();
+    else
+        f.cancelWriting();
 }
 
 void EditorAgentBridge::removeDiscoveryFile() {
     const QString path = discoveryFilePath();
     QFile f(path);
-    if (!f.exists())
+    if (!f.open(QIODevice::ReadOnly))
         return;
-    if (f.open(QIODevice::ReadOnly)) {
-        const auto parsed = QJsonDocument::fromJson(f.readAll()).object();
-        f.close();
-        if (parsed.value(QStringLiteral("token")).toString() == m_token)
-            QFile::remove(path);
+    const auto parsed = QJsonDocument::fromJson(f.readAll()).object();
+    f.close();
+    if (parsed.value(QStringLiteral("token")).toString() == m_token &&
+        parsed.value(QStringLiteral("pid")).toInteger() ==
+            qint64(QCoreApplication::applicationPid())) {
+        QFile::remove(path);
     }
 }
 
 void EditorAgentBridge::handleIncomingConnection() {
     while (m_server && m_server->hasPendingConnections()) {
         QTcpSocket *socket = m_server->nextPendingConnection();
+        QPointer<EditorAgentBridge> weakBridge(this);
+        QPointer<QTcpSocket> weakSocket(socket);
         auto buffer = std::make_shared<QByteArray>();
-        connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer]() {
+        auto *idleTimer = new QTimer(socket);
+        idleTimer->setSingleShot(true);
+        connect(idleTimer, &QTimer::timeout, socket, [weakSocket]() {
+            if (weakSocket)
+                weakSocket->abort();
+        });
+        idleTimer->start(30000);
+
+        connect(socket, &QTcpSocket::readyRead, this, [weakBridge, weakSocket, buffer, idleTimer]() {
+            if (!weakBridge || !weakSocket)
+                return;
             constexpr qsizetype kMaxRequestBytes = 16 * 1024 * 1024;
             constexpr qsizetype kMaxHeaderBytes = 64 * 1024;
-            buffer->append(socket->readAll());
+            buffer->append(weakSocket->readAll());
             const qsizetype headerEnd = buffer->indexOf("\r\n\r\n");
             if (headerEnd < 0) {
                 if (buffer->size() > kMaxHeaderBytes) {
+                    idleTimer->stop();
                     buffer->clear();
-                    writeJsonResponse(
-                        socket, 431, QStringLiteral("Request Header Fields Too Large"),
+                    weakBridge->writeJsonResponse(
+                        weakSocket, 431, QStringLiteral("Request Header Fields Too Large"),
                         {{QStringLiteral("error"), QStringLiteral("HTTP 请求头过大")}});
                 }
                 return;
@@ -327,16 +353,18 @@ void EditorAgentBridge::handleIncomingConnection() {
                     bool okLen = false;
                     const qint64 parsed = trimmed.mid(15).trimmed().toLongLong(&okLen);
                     if (!okLen || parsed < 0) {
+                        idleTimer->stop();
                         buffer->clear();
-                        writeJsonResponse(
-                            socket, 400, QStringLiteral("Bad Request"),
+                        weakBridge->writeJsonResponse(
+                            weakSocket, 400, QStringLiteral("Bad Request"),
                             {{QStringLiteral("error"), QStringLiteral("无效的 Content-Length")}});
                         return;
                     }
                     if (parsed > kMaxRequestBytes) {
+                        idleTimer->stop();
                         buffer->clear();
-                        writeJsonResponse(
-                            socket, 413, QStringLiteral("Payload Too Large"),
+                        weakBridge->writeJsonResponse(
+                            weakSocket, 413, QStringLiteral("Payload Too Large"),
                             {{QStringLiteral("error"), QStringLiteral("请求体超过 16 MiB 限制")}});
                         return;
                     }
@@ -344,17 +372,19 @@ void EditorAgentBridge::handleIncomingConnection() {
                 }
             }
             if (buffer->size() > headerEnd + 4 + kMaxRequestBytes) {
+                idleTimer->stop();
                 buffer->clear();
-                writeJsonResponse(
-                    socket, 413, QStringLiteral("Payload Too Large"),
+                weakBridge->writeJsonResponse(
+                    weakSocket, 413, QStringLiteral("Payload Too Large"),
                     {{QStringLiteral("error"), QStringLiteral("请求体超过 16 MiB 限制")}});
                 return;
             }
             if (buffer->size() < headerEnd + 4 + contentLength)
                 return;
+            idleTimer->stop();
             const QByteArray fullReq = *buffer;
             buffer->clear();
-            processHttpRequest(socket, fullReq);
+            weakBridge->processHttpRequest(weakSocket, fullReq);
         });
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     }
@@ -362,7 +392,7 @@ void EditorAgentBridge::handleIncomingConnection() {
 
 void EditorAgentBridge::writeJsonResponse(QTcpSocket *socket, int statusCode,
                                           const QString &statusText, const QJsonObject &body) {
-    if (!socket)
+    if (!socket || socket->state() == QAbstractSocket::UnconnectedState)
         return;
     const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
     const QByteArray resp =
@@ -479,6 +509,115 @@ void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray 
         else if (obj.contains(QStringLiteral("type")))
             actions.append(obj);
         const QString label = obj.value(QStringLiteral("undoLabel")).toString(QStringLiteral("AI 编辑"));
+
+        bool hasAsyncDownload = false;
+        for (const QJsonValue &v : actions) {
+            const QString t = v.toObject().value(QStringLiteral("type")).toString();
+            if (t == QLatin1String("image_download") || t == QLatin1String("sound_download")) {
+                hasAsyncDownload = true;
+                break;
+            }
+        }
+        if (hasAsyncDownload) {
+            struct AsyncBatchState {
+                QJsonArray actions;
+                QString label;
+                quint64 expectedGen = 0;
+                QString expectedPkg;
+                QStringList downloadedPaths;
+            };
+            auto batch = std::make_shared<AsyncBatchState>();
+            batch->actions = actions;
+            batch->label = label;
+            batch->expectedGen = m_bindGeneration;
+            batch->expectedPkg = m_packagePath;
+
+            QPointer<EditorAgentBridge> weakBridge(this);
+            QPointer<QTcpSocket> weakSocket(socket);
+
+            auto stepFn = std::make_shared<std::function<void(int)>>();
+            *stepFn = [weakBridge, weakSocket, batch, stepFn](int idx) {
+                auto cleanupDownloads = [&]() {
+                    for (const QString &p : batch->downloadedPaths)
+                        if (!p.isEmpty())
+                            QFile::remove(p);
+                    batch->downloadedPaths.clear();
+                };
+                if (!weakBridge || weakBridge->m_bindGeneration != batch->expectedGen ||
+                    !weakBridge->m_store || weakBridge->m_packagePath != batch->expectedPkg) {
+                    cleanupDownloads();
+                    if (weakBridge && weakSocket) {
+                        weakBridge->writeJsonResponse(
+                            weakSocket, 409, QStringLiteral("Conflict"),
+                            {{QStringLiteral("ok"), false},
+                             {QStringLiteral("error"),
+                              QStringLiteral("工程已切换或关闭，下载操作已取消")}});
+                    } else if (weakSocket) {
+                        weakSocket->abort();
+                    }
+                    return;
+                }
+                while (idx < batch->actions.size()) {
+                    QJsonObject act = batch->actions[idx].toObject();
+                    const QString t = act.value(QStringLiteral("type")).toString();
+                    if (t == QLatin1String("image_download") || t == QLatin1String("sound_download")) {
+                        const QString url = act.value(QStringLiteral("url")).toString().trimmed();
+                        const QString prefName = act.value(QStringLiteral("name")).toString().trimmed();
+                        const auto kind = (t == QLatin1String("image_download"))
+                                              ? AgentMediaDownloader::MediaKind::image
+                                              : AgentMediaDownloader::MediaKind::audio;
+                        AgentMediaDownloader::downloadToPackageAsync(
+                            &weakBridge->m_nam, url, batch->expectedPkg, kind, prefName,
+                            AgentMediaDownloader::kDefaultTimeoutMs,
+                            [weakBridge, weakSocket, batch, stepFn, idx,
+                             act](AgentMediaDownloader::DownloadResult res) mutable {
+                                if (res.ok && !res.localPath.isEmpty())
+                                    batch->downloadedPaths.push_back(res.localPath);
+                                if (!weakBridge ||
+                                    weakBridge->m_bindGeneration != batch->expectedGen ||
+                                    !weakBridge->m_store ||
+                                    weakBridge->m_packagePath != batch->expectedPkg) {
+                                    for (const QString &p : batch->downloadedPaths)
+                                        if (!p.isEmpty())
+                                            QFile::remove(p);
+                                    batch->downloadedPaths.clear();
+                                    if (weakBridge && weakSocket) {
+                                        weakBridge->writeJsonResponse(
+                                            weakSocket, 409, QStringLiteral("Conflict"),
+                                            {{QStringLiteral("ok"), false},
+                                             {QStringLiteral("error"),
+                                              QStringLiteral("工程已切换或关闭，下载操作已取消")}});
+                                    } else if (weakSocket) {
+                                        weakSocket->abort();
+                                    }
+                                    return;
+                                }
+                                act.insert(QStringLiteral("_preDownloaded"), true);
+                                act.insert(QStringLiteral("_preDownloadedOk"), res.ok);
+                                act.insert(QStringLiteral("_preDownloadedLocalPath"), res.localPath);
+                                act.insert(QStringLiteral("_preDownloadedRelativePath"),
+                                           res.relativePath);
+                                act.insert(QStringLiteral("_preDownloadedError"), res.error);
+                                batch->actions[idx] = act;
+                                (*stepFn)(idx + 1);
+                            });
+                        return;
+                    }
+                    ++idx;
+                }
+                const QJsonObject result = weakBridge->executeActions(batch->actions, batch->label);
+                if (weakSocket) {
+                    weakBridge->writeJsonResponse(
+                        weakSocket, result.value(QStringLiteral("ok")).toBool() ? 200 : 400,
+                        result.value(QStringLiteral("ok")).toBool() ? QStringLiteral("OK")
+                                                                    : QStringLiteral("Bad Request"),
+                        result);
+                }
+            };
+            (*stepFn)(0);
+            return;
+        }
+
         const QJsonObject result = executeActions(actions, label);
         writeJsonResponse(socket, result.value(QStringLiteral("ok")).toBool() ? 200 : 400,
                           result.value(QStringLiteral("ok")).toBool() ? QStringLiteral("OK")
@@ -1076,25 +1215,62 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
                 {QStringLiteral("builtInSoundtracks"), soundtracksArr}};
     }
     if (type == QLatin1String("media_import")) {
-        const QString srcPath = action.value(QStringLiteral("path")).toString().trimmed();
-        if (srcPath.isEmpty() || !QFileInfo::exists(srcPath)) {
+        if (m_packagePath.trimmed().isEmpty()) {
             return {{QStringLiteral("type"), type},
                     {QStringLiteral("ok"), false},
-                    {QStringLiteral("error"), QStringLiteral("待导入文件不存在")}};
+                    {QStringLiteral("error"), QStringLiteral("当前未打开有效项目包")}};
+        }
+        const QString srcPath = action.value(QStringLiteral("path")).toString().trimmed();
+        const QFileInfo fi(srcPath);
+        if (srcPath.isEmpty() || !fi.exists() || !fi.isFile()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("待导入文件不存在或不是有效文件")}};
         }
         const QString relDir = QStringLiteral("media/imported");
         const QString absDir = QDir(m_packagePath).filePath(relDir);
-        QDir().mkpath(absDir);
-        const QFileInfo fi(srcPath);
-        const QString assetId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
-        const QString dstName =
-            fi.completeBaseName() + QLatin1Char('_') + assetId.left(6).toLower() +
-            (fi.suffix().isEmpty() ? QString{} : QLatin1Char('.') + fi.suffix());
-        const QString dstPath = QDir(absDir).filePath(dstName);
-        if (!QFile::copy(srcPath, dstPath)) {
+        if (!QDir().mkpath(absDir)) {
             return {{QStringLiteral("type"), type},
                     {QStringLiteral("ok"), false},
-                    {QStringLiteral("error"), QStringLiteral("复制素材文件失败")}};
+                    {QStringLiteral("error"), QStringLiteral("无法创建项目导入目录")}};
+        }
+        const QString assetId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+        const QString safeBase = ProjectMediaExchange::sanitizedFilename(fi.completeBaseName());
+        QString safeSuffix;
+        for (const QChar ch : fi.suffix()) {
+            if ((ch >= QLatin1Char('A') && ch <= QLatin1Char('Z')) ||
+                (ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ||
+                (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))) {
+                safeSuffix.append(ch.toLower());
+                if (safeSuffix.size() >= 12)
+                    break;
+            }
+        }
+        const QString dstName =
+            safeBase + QLatin1Char('_') + assetId.left(6).toLower() +
+            (safeSuffix.isEmpty() ? QString{} : QLatin1Char('.') + safeSuffix);
+        const QString dstPath = QDir(absDir).filePath(dstName);
+        const auto canonicalKey = [](const QString &p) {
+            const QString canon = QFileInfo(p).canonicalFilePath();
+            return QDir::cleanPath(canon.isEmpty() ? QFileInfo(p).absoluteFilePath() : canon);
+        };
+        if (canonicalKey(srcPath).compare(canonicalKey(dstPath), Qt::CaseInsensitive) != 0) {
+            const QStorageInfo storage(absDir);
+            if (storage.isValid() && storage.bytesAvailable() >= 0 &&
+                storage.bytesAvailable() < fi.size() + (1024LL * 1024)) {
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("磁盘可用空间不足，无法导入素材")}};
+            }
+            const QString tempPath = QDir(absDir).filePath(
+                QStringLiteral(".import-%1.tmp").arg(assetId.left(12).toLower()));
+            if (!QFile::copy(srcPath, tempPath) ||
+                !ProjectStore::replaceFileAtomically(tempPath, dstPath)) {
+                QFile::remove(tempPath);
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("复制素材文件失败")}};
+            }
         }
         ProjectMediaAsset asset;
         asset.id = assetId;
@@ -1118,8 +1294,16 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
     if (type == QLatin1String("image_download")) {
         const QString url = action.value(QStringLiteral("url")).toString().trimmed();
         const QString prefName = action.value(QStringLiteral("name")).toString().trimmed();
-        const auto dl = AgentMediaDownloader::downloadToPackage(
-            url, m_packagePath, AgentMediaDownloader::MediaKind::image, prefName);
+        AgentMediaDownloader::DownloadResult dl;
+        if (action.value(QStringLiteral("_preDownloaded")).toBool(false)) {
+            dl.ok = action.value(QStringLiteral("_preDownloadedOk")).toBool(false);
+            dl.localPath = action.value(QStringLiteral("_preDownloadedLocalPath")).toString();
+            dl.relativePath = action.value(QStringLiteral("_preDownloadedRelativePath")).toString();
+            dl.error = action.value(QStringLiteral("_preDownloadedError")).toString();
+        } else {
+            dl = AgentMediaDownloader::downloadToPackage(
+                url, m_packagePath, AgentMediaDownloader::MediaKind::image, prefName);
+        }
         if (!dl.ok) {
             return {{QStringLiteral("type"), type},
                     {QStringLiteral("ok"), false},
@@ -1160,8 +1344,16 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
     if (type == QLatin1String("sound_download")) {
         const QString url = action.value(QStringLiteral("url")).toString().trimmed();
         const QString prefName = action.value(QStringLiteral("name")).toString().trimmed();
-        const auto dl = AgentMediaDownloader::downloadToPackage(
-            url, m_packagePath, AgentMediaDownloader::MediaKind::audio, prefName);
+        AgentMediaDownloader::DownloadResult dl;
+        if (action.value(QStringLiteral("_preDownloaded")).toBool(false)) {
+            dl.ok = action.value(QStringLiteral("_preDownloadedOk")).toBool(false);
+            dl.localPath = action.value(QStringLiteral("_preDownloadedLocalPath")).toString();
+            dl.relativePath = action.value(QStringLiteral("_preDownloadedRelativePath")).toString();
+            dl.error = action.value(QStringLiteral("_preDownloadedError")).toString();
+        } else {
+            dl = AgentMediaDownloader::downloadToPackage(
+                url, m_packagePath, AgentMediaDownloader::MediaKind::audio, prefName);
+        }
         if (!dl.ok) {
             return {{QStringLiteral("type"), type},
                     {QStringLiteral("ok"), false},
@@ -1550,10 +1742,19 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
             seekTarget = snapTime;
             needsSeek = true;
         }
+        if (m_packagePath.trimmed().isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("当前未打开有效项目包")}};
+        }
         inspectionTime = snapTime;
         const QString snapPath =
             QDir(m_packagePath).filePath(QStringLiteral("recovery/agent-snapshot.png"));
-        QDir().mkpath(QFileInfo(snapPath).dir().absolutePath());
+        if (!QDir().mkpath(QFileInfo(snapPath).dir().absolutePath())) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("无法创建快照目录")}};
+        }
 
         QImage frame(640, 360, QImage::Format_ARGB32_Premultiplied);
         frame.fill(QColor(0x0F, 0x17, 0x2A));
@@ -1566,7 +1767,11 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
                        .arg(working.timeline.animationClips.size() +
                             working.timeline.stickerClips.size()));
         p.end();
-        if (!frame.save(snapPath, "PNG")) {
+        QSaveFile snapOut(snapPath);
+        snapOut.setDirectWriteFallback(false);
+        if (!snapOut.open(QIODevice::WriteOnly) || !frame.save(&snapOut, "PNG") ||
+            !snapOut.commit()) {
+            snapOut.cancelWriting();
             return {{QStringLiteral("type"), type},
                     {QStringLiteral("ok"), false},
                     {QStringLiteral("error"), QStringLiteral("保存画布快照失败")}};

@@ -8,10 +8,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QtGui/qscreen_platform.h>
 #include <windows.h>
 namespace dogsc {
@@ -1816,21 +1818,42 @@ void RecorderModel::finishCompletedRecording() {
 void RecorderModel::discardCompletedRecording() {
     if (m_phase != Phase::recordingComplete || !m_completed || m_resolvingCompleted)
         return;
-    bool trashed = false;
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        if (QFile::moveToTrash(m_completed->session.packagePath)) {
-            trashed = true;
-            break;
+    m_resolvingCompleted = true;
+    emit changed();
+    const QString pkgPath = m_completed->session.packagePath;
+    const auto previewGate = m_completionPreviewGate;
+    QPointer<RecorderModel> weak(this);
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [weak, watcher] {
+        const bool trashed = watcher->result();
+        watcher->deleteLater();
+        if (!weak)
+            return;
+        if (!trashed) {
+            weak->m_resolvingCompleted = false;
+            weak->appendCompletedError(appFormat(appLocalized(QStringLiteral("无法删除项目：%@")),
+                                                 {appLocalized(QStringLiteral("无法将录制移到回收站。"))}));
+            emit weak->changed();
+            return;
         }
-        QThread::msleep(50);
-    }
-    if (!trashed)
-        return appendCompletedError(appFormat(appLocalized(QStringLiteral("无法删除项目：%@")),
-                                              {appLocalized(QStringLiteral("无法将录制移到回收站。"))}));
-    m_completedPath.clear();
-    // Warnings were on the card; they do not follow the user back to setup.
-    setErrorMessage({});
-    finishCompletedRecording();
+        weak->m_completedPath.clear();
+        // Warnings were on the card; they do not follow the user back to setup.
+        weak->setErrorMessage({});
+        weak->finishCompletedRecording();
+    });
+    watcher->setFuture(QtConcurrent::run([pkgPath, previewGate]() -> bool {
+        if (previewGate) {
+            std::unique_lock lock(previewGate->mutex);
+            previewGate->cv.wait_for(lock, std::chrono::milliseconds(1500),
+                                     [&] { return previewGate->inFlight == 0; });
+        }
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            if (QFile::moveToTrash(pkgPath))
+                return true;
+            QThread::msleep(50);
+        }
+        return false;
+    }));
 }
 
 void RecorderModel::saveCompletedRecording() {
@@ -1921,8 +1944,14 @@ void RecorderModel::persistCompletedRecording(bool thenEdit) {
     const auto session = m_completed->session;
     const QString working = m_workingFolder;
     const QString saved = m_preferences ? m_preferences->savedProjectsFolder() : QString();
+    const auto previewGate = m_completionPreviewGate;
     QPointer<RecorderModel> self(this);
-    m_pool.start([self, project, session, working, saved, thenEdit] {
+    m_pool.start([self, project, session, working, saved, thenEdit, previewGate] {
+        if (previewGate) {
+            std::unique_lock lock(previewGate->mutex);
+            previewGate->cv.wait_for(lock, std::chrono::milliseconds(1500),
+                                     [&] { return previewGate->inFlight == 0; });
+        }
         std::optional<RecordingSession> kept;
         QString error;
         try {
@@ -1983,6 +2012,14 @@ QString RecorderModel::completedMetadata() const {
     return m_completionPreview.metadata();
 }
 
+void RecorderModel::waitForCompletionPreview(int timeoutMs) {
+    if (!m_completionPreviewGate)
+        return;
+    std::unique_lock lock(m_completionPreviewGate->mutex);
+    m_completionPreviewGate->cv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                                         [&] { return m_completionPreviewGate->inFlight == 0; });
+}
+
 void RecorderModel::loadCompletionPreview() {
     const quint64 serial = ++m_completionPreviewSerial;
     m_completionPreview = {};
@@ -1990,14 +2027,33 @@ void RecorderModel::loadCompletionPreview() {
     emit completionPreviewChanged();
     if (!m_completionPreviewLoading)
         return;
+    const auto previewGate = m_completionPreviewGate;
+    {
+        std::lock_guard lock(previewGate->mutex);
+        ++previewGate->inFlight;
+    }
     QPointer<RecorderModel> self(this);
     QThreadPool::globalInstance()->start(
-        [self, serial, load = m_dependencies.completionPreview, path = *m_completed->recordingPath] {
+        [self, serial, previewGate, load = m_dependencies.completionPreview,
+         path = *m_completed->recordingPath] {
             CompletionPreview preview;
-            try {
-                preview = load(path);
-            } catch (...) {
-                // A missing thumbnail never blocks saving or editing.
+            {
+                struct GateGuard {
+                    std::shared_ptr<CompletionPreviewGate> g;
+                    ~GateGuard() {
+                        if (!g) return;
+                        {
+                            std::lock_guard lock(g->mutex);
+                            if (g->inFlight > 0) --g->inFlight;
+                        }
+                        g->cv.notify_all();
+                    }
+                } guard{previewGate};
+                try {
+                    preview = load(path);
+                } catch (...) {
+                    // A missing thumbnail never blocks saving or editing.
+                }
             }
             QMetaObject::invokeMethod(
                 QCoreApplication::instance(),

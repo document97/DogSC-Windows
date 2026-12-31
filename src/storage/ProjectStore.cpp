@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QStorageInfo>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -40,7 +42,9 @@ QString joined(const QString &root, const QString &child) {
     return QDir(root).filePath(child);
 }
 bool inside(const QString &child, const QString &root) {
-    return pathKey(child).startsWith(pathKey(root) + "/");
+    const QString r = pathKey(root);
+    const QString prefix = r.endsWith(QLatin1Char('/')) ? r : (r + QLatin1Char('/'));
+    return pathKey(child).startsWith(prefix);
 }
 void mkdir(const QString &path) {
     if (!QDir().mkpath(path))
@@ -56,10 +60,18 @@ QByteArray read(const QString &path) {
     return bytes;
 }
 void atomicWrite(const QString &path, const QByteArray &bytes) {
-    QSaveFile file(path);
-    file.setDirectWriteFallback(false);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-        fail(file.errorString() + "：" + path);
+    QString lastError;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        QSaveFile file(path);
+        file.setDirectWriteFallback(false);
+        if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() &&
+            file.commit()) {
+            return;
+        }
+        lastError = file.errorString();
+        QThread::msleep(25u * static_cast<unsigned long>(attempt + 1));
+    }
+    fail(lastError + "：" + path);
 }
 QJsonObject object(const QByteArray &bytes) {
     QJsonParseError error;
@@ -83,21 +95,111 @@ bool validRelative(const QString &path) {
     return true;
 }
 void publish(const QString &staged, const QString &destination, bool replace = true) {
+    if (!replace && QFileInfo::exists(destination))
+        fail("目标文件已存在：" + destination);
+    QString err;
+    if (!ProjectStore::replaceFileAtomically(staged, destination, &err))
+        fail(err.isEmpty() ? ("无法原子发布文件：" + destination) : err);
+}
+std::mutex g_pendingStagingMutex;
+std::condition_variable g_pendingStagingCv;
+int g_pendingStagingCount = 0;
+
+qint64 directorySizeBytes(const QString &dirPath) {
+    qint64 total = 0;
+    QDirIterator it(dirPath, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        total += it.fileInfo().size();
+    }
+    return total;
+}
+
+bool copyDirectoryRecursively(const QString &srcDir, const QString &dstDir, QString *errOut) {
+    if (!QDir().mkpath(dstDir)) {
+        if (errOut) *errOut = QStringLiteral("无法创建目录：") + dstDir;
+        return false;
+    }
+    QDir dir(srcDir);
+    const auto entries = dir.entryInfoList(
+        QDir::Dirs | QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const auto &entry : entries) {
+        if (entry.isSymLink())
+            continue;
+        const QString name = entry.fileName();
+        if (name.compare(QStringLiteral(".dogsc.lock"), Qt::CaseInsensitive) == 0)
+            continue;
+        const QString target = QDir(dstDir).filePath(name);
+        if (entry.isDir()) {
+            if (!copyDirectoryRecursively(entry.absoluteFilePath(), target, errOut))
+                return false;
+        } else {
+            if (!QFile::copy(entry.absoluteFilePath(), target)) {
+                if (errOut) *errOut = QStringLiteral("无法复制文件：") + entry.absoluteFilePath();
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool renameDirWithRetry(const QString &from, const QString &to, bool *crossDevice = nullptr,
+                        unsigned long *winErrOut = nullptr) {
+    if (crossDevice)
+        *crossDevice = false;
+    if (winErrOut)
+        *winErrOut = 0;
 #ifdef Q_OS_WIN
-    const auto from = QDir::toNativeSeparators(staged), to = QDir::toNativeSeparators(destination);
-    if (!MoveFileExW(reinterpret_cast<LPCWSTR>(from.utf16()), reinterpret_cast<LPCWSTR>(to.utf16()),
-                     MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
-        fail(QString("无法原子发布文件（Windows 错误 %1）：%2")
-                 .arg(GetLastError())
-                 .arg(destination));
+    const auto srcW = QDir::toNativeSeparators(from).toStdWString();
+    const auto dstW = QDir::toNativeSeparators(to).toStdWString();
+    DWORD lastErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (MoveFileExW(srcW.c_str(), dstW.c_str(), MOVEFILE_WRITE_THROUGH))
+            return true;
+        lastErr = GetLastError();
+        if (lastErr == ERROR_NOT_SAME_DEVICE) {
+            if (crossDevice)
+                *crossDevice = true;
+            if (winErrOut)
+                *winErrOut = lastErr;
+            return false;
+        }
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED &&
+            lastErr != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        QThread::msleep(std::min<unsigned long>(200u, 40u * static_cast<unsigned long>(attempt + 1)));
+    }
+    if (winErrOut)
+        *winErrOut = lastErr;
+    return false;
 #else
-    if (replace && QFileInfo::exists(destination))
-        atomicWrite(destination, read(staged));
-    else if (!QFile::rename(staged, destination))
-        fail("无法发布文件：" + destination);
-    if (QFileInfo::exists(staged))
-        QFile::remove(staged);
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (QDir().rename(from, to))
+            return true;
+        QThread::msleep(40u * static_cast<unsigned long>(attempt + 1));
+    }
+    if (crossDevice)
+        *crossDevice = true;
+    return false;
 #endif
+}
+
+bool moveToTrashWithRetry(const QString &path) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (!QFileInfo::exists(path) || QFile::moveToTrash(path))
+            return true;
+        QThread::msleep(40u * static_cast<unsigned long>(attempt + 1));
+    }
+    return false;
+}
+
+void removeDirBestEffortWithRetry(const QString &path) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (!QFileInfo::exists(path) || QDir(path).removeRecursively())
+            return;
+        QThread::msleep(40u * static_cast<unsigned long>(attempt + 1));
+    }
 }
 QString uniquePackage(const QString &folder, const QString &base) {
     auto path = joined(folder, base + ".dogscproject");
@@ -138,27 +240,37 @@ QVector<PointerEvent> readPointers(const QString &path) {
         fail(file.errorString());
     QVector<PointerEvent> events;
     while (!file.atEnd()) {
-        auto line = file.readLine();
-        if (line.isEmpty() || line == "\n")
+        const auto rawLine = file.readLine();
+        const bool hasNewline = rawLine.endsWith('\n');
+        const auto line = rawLine.trimmed();
+        if (line.isEmpty())
             continue;
-        const auto o = object(line);
-        PointerEvent event;
-        event.time = json::requiredNumber(o, "time");
-        const auto point = json::object(o, "location");
-        event.location = {json::requiredNumber(point, "x"), json::requiredNumber(point, "y")};
-        event.kind = json::requiredString(o, "kind");
-        if (json::present(o, "modifiers"))
-            for (const auto &m : json::array(o, "modifiers")) {
-                if (!m.isString())
-                    fail("光标修饰键类型无效。");
-                event.modifiers.push_back(m.toString());
-            }
-        if (json::present(o, "cursorAssetID"))
-            event.cursorAsset = json::requiredString(o, "cursorAssetID");
-        if (event.kind == QLatin1String("key_shortcut") && json::present(o, "keyboardShortcut"))
-            event.keyboardShortcut = json::requiredString(o, "keyboardShortcut").trimmed();
-        (void)encodePointer(event);
-        events.push_back(event);
+        try {
+            const auto o = object(line);
+            PointerEvent event;
+            event.time = json::requiredNumber(o, "time");
+            const auto point = json::object(o, "location");
+            event.location = {json::requiredNumber(point, "x"), json::requiredNumber(point, "y")};
+            event.kind = json::requiredString(o, "kind");
+            if (json::present(o, "modifiers"))
+                for (const auto &m : json::array(o, "modifiers")) {
+                    if (!m.isString())
+                        fail("光标修饰键类型无效。");
+                    event.modifiers.push_back(m.toString());
+                }
+            if (json::present(o, "cursorAssetID"))
+                event.cursorAsset = json::requiredString(o, "cursorAssetID");
+            if (event.kind == QLatin1String("key_shortcut") && json::present(o, "keyboardShortcut"))
+                event.keyboardShortcut = json::requiredString(o, "keyboardShortcut").trimmed();
+            (void)encodePointer(event);
+            events.push_back(event);
+        } catch (const std::exception &) {
+            // Only tolerate an unterminated partial JSONL line left at EOF by a mid-write crash;
+            // complete newline-terminated corrupt or schema-invalid lines must still report errors.
+            if (!hasNewline && file.atEnd())
+                break;
+            throw;
+        }
     }
     if (file.error() != QFileDevice::NoError)
         fail(file.errorString());
@@ -175,8 +287,21 @@ QString stageWithTimeout(ProjectRepository::Stage stage, RecorderProject project
         std::exception_ptr error;
     };
     auto gate = std::make_shared<Gate>();
+    {
+        std::lock_guard pendingLock(g_pendingStagingMutex);
+        ++g_pendingStagingCount;
+    }
     std::thread([gate, cleanup = std::move(cleanup), stage = std::move(stage),
                  project = std::move(project), session = std::move(session)] {
+        struct PendingGuard {
+            ~PendingGuard() {
+                {
+                    std::lock_guard pendingLock(g_pendingStagingMutex);
+                    --g_pendingStagingCount;
+                }
+                g_pendingStagingCv.notify_all();
+            }
+        } pendingGuard;
         QString path;
         std::exception_ptr error;
         try {
@@ -233,12 +358,82 @@ QString RecordingSession::recoveryManifestPath() const {
 QString RecordingSession::recordingDiagnosticsPath() const {
     return recordingPath("recovery/recording-performance.jsonl");
 }
+bool ProjectStore::replaceFileAtomically(const QString &sourcePath, const QString &destinationPath,
+                                         QString *errorMessage) {
+#ifdef Q_OS_WIN
+    const auto from = QDir::toNativeSeparators(sourcePath).toStdWString();
+    const auto to = QDir::toNativeSeparators(destinationPath).toStdWString();
+    DWORD lastErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const BOOL ok = MoveFileExW(from.c_str(), to.c_str(),
+                                    MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING);
+        if (ok)
+            return true;
+        lastErr = GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED &&
+            lastErr != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        QThread::msleep(25u * static_cast<unsigned long>(attempt + 1));
+    }
+    if (errorMessage)
+        *errorMessage = QStringLiteral("无法原子发布文件（Windows 错误 %1）：%2")
+                            .arg(lastErr)
+                            .arg(destinationPath);
+    return false;
+#else
+    if (QFileInfo::exists(destinationPath)) {
+        QFile src(sourcePath);
+        if (!src.open(QIODevice::ReadOnly)) {
+            if (errorMessage) *errorMessage = src.errorString();
+            return false;
+        }
+        const QByteArray bytes = src.readAll();
+        src.close();
+        QSaveFile dst(destinationPath);
+        dst.setDirectWriteFallback(false);
+        if (!dst.open(QIODevice::WriteOnly) || dst.write(bytes) != bytes.size() || !dst.commit()) {
+            if (errorMessage) *errorMessage = dst.errorString();
+            return false;
+        }
+        QFile::remove(sourcePath);
+        return true;
+    }
+    if (!QFile::rename(sourcePath, destinationPath)) {
+        if (errorMessage) *errorMessage = QStringLiteral("无法发布文件：") + destinationPath;
+        return false;
+    }
+    return true;
+#endif
+}
+
+std::unique_ptr<QLockFile> ProjectStore::acquirePackageLock(const QString &packagePath,
+                                                            int timeoutMs, QString *errorMessage) {
+    if (packagePath.isEmpty() || !QFileInfo(packagePath).isDir())
+        return nullptr;
+    auto lock = std::make_unique<QLockFile>(joined(packagePath, QStringLiteral(".dogsc.lock")));
+    lock->setStaleLockTime(60 * 60 * 1000);
+    if (!lock->tryLock(timeoutMs)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("项目正被其他窗口或进程占用：%1").arg(packagePath);
+        return nullptr;
+    }
+    return lock;
+}
+
+void ProjectStore::waitForPendingStaging(std::chrono::milliseconds timeout) {
+    std::unique_lock lock(g_pendingStagingMutex);
+    g_pendingStagingCv.wait_for(lock, timeout, [] { return g_pendingStagingCount == 0; });
+}
+
 QString ProjectStore::sanitizedPackageBaseName(QString title) {
     const QString invalid = "/:\\?%*|\"<>";
     for (auto &ch : title)
         if (invalid.contains(ch) || ch.unicode() < 32)
             ch = '-';
     title = title.trimmed();
+    if (title.size() > 80)
+        title = title.left(80).trimmed();
     while (title.endsWith('.') || title.endsWith(' '))
         title.chop(1);
     const auto first = title.section('.', 0, 0).toUpper();
@@ -277,11 +472,72 @@ RecordingSession ProjectStore::moveSession(const RecordingSession &s, QString de
         return s;
     if (inside(destination, s.packagePath) || inside(s.packagePath, destination))
         fail("项目移动路径不能互相包含。");
-    mkdir(QFileInfo(destination).absolutePath());
-    if (QFileInfo::exists(destination) && !QFile::moveToTrash(destination))
-        fail("无法将现有目标项目移到回收站。");
-    if (!QDir().rename(s.packagePath, destination))
+    waitForPendingStaging(std::chrono::milliseconds(1500));
+    const QString destParent = QFileInfo(destination).absolutePath();
+    mkdir(destParent);
+
+    const auto failSameVolumeRename = [&](unsigned long winErr) {
+#ifdef Q_OS_WIN
+        if (winErr == ERROR_SHARING_VIOLATION || winErr == ERROR_ACCESS_DENIED ||
+            winErr == ERROR_LOCK_VIOLATION) {
+            fail("项目目录正被其他程序占用，无法移动。");
+        }
+#else
+        Q_UNUSED(winErr);
+#endif
         fail("无法移动项目包：" + destination);
+    };
+
+    bool crossDevice = false;
+    unsigned long winErr = 0;
+    // Fast path: destination does not exist and same-volume rename succeeds.
+    if (!QFileInfo::exists(destination)) {
+        if (renameDirWithRetry(s.packagePath, destination, &crossDevice, &winErr))
+            return RecordingSession(destination);
+        if (!crossDevice)
+            failSameVolumeRename(winErr);
+    }
+
+    // Stage into destination's parent directory first so existing destination is never deleted before move succeeds.
+    const QString staging =
+        joined(destParent, QStringLiteral(".dogsc-move-%1.tmp")
+                               .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12)));
+    bool movedViaRename = false;
+    if (!crossDevice) {
+        movedViaRename = renameDirWithRetry(s.packagePath, staging, &crossDevice, &winErr);
+        if (!movedViaRename && !crossDevice)
+            failSameVolumeRename(winErr);
+    }
+    if (!movedViaRename) {
+        const qint64 needed = directorySizeBytes(s.packagePath);
+        const QStorageInfo storage(destParent);
+        if (storage.isValid() && storage.bytesAvailable() >= 0 &&
+            storage.bytesAvailable() < needed + (16LL * 1024 * 1024)) {
+            fail("目标磁盘可用空间不足，无法移动项目包。");
+        }
+        QString copyErr;
+        if (!copyDirectoryRecursively(s.packagePath, staging, &copyErr)) {
+            removeDirBestEffortWithRetry(staging);
+            fail(copyErr.isEmpty() ? ("无法跨卷复制项目包：" + destination) : copyErr);
+        }
+    }
+
+    if (QFileInfo::exists(destination) && !moveToTrashWithRetry(destination)) {
+        if (movedViaRename)
+            renameDirWithRetry(staging, s.packagePath);
+        else
+            removeDirBestEffortWithRetry(staging);
+        fail("无法将现有目标项目移到回收站。");
+    }
+    if (!renameDirWithRetry(staging, destination)) {
+        if (movedViaRename)
+            renameDirWithRetry(staging, s.packagePath);
+        else
+            removeDirBestEffortWithRetry(staging);
+        fail("无法移动项目包：" + destination);
+    }
+    if (!movedViaRename)
+        removeDirBestEffortWithRetry(s.packagePath);
     return RecordingSession(destination);
 }
 QString ProjectStore::stageProject(const RecorderProject &p, const RecordingSession &s) {
@@ -394,7 +650,13 @@ QString ProjectStore::relocatedRelativePath(const QString &stale, const Recordin
         while (it.hasNext()) {
             it.next();
             const auto info = it.fileInfo();
-            if (info.fileName() != filename || info.isSymLink() || !info.isFile())
+#ifdef Q_OS_WIN
+            const bool nameMatches =
+                info.fileName().compare(filename, Qt::CaseInsensitive) == 0;
+#else
+            const bool nameMatches = info.fileName() == filename;
+#endif
+            if (!nameMatches || info.isSymLink() || !info.isFile())
                 continue;
             const auto relative = QDir(s.packagePath).relativeFilePath(info.absoluteFilePath());
             if (resolve(relative, s).isEmpty())
@@ -410,16 +672,34 @@ ImportedProjectAsset ProjectStore::importAsset(const QString &source, const QStr
                                                const RecordingSession &s) {
     if (!QStringList{"wallpaper", "background-video", "overlay"}.contains(prefix))
         fail("素材类型无效。");
+    const QFileInfo srcInfo(source);
+    if (!srcInfo.exists() || !srcInfo.isFile())
+        fail("项目素材文件不存在：" + source);
     const auto assets = s.recordingPath("assets");
     mkdir(assets);
-    auto extension = QFileInfo(source).suffix().toLower();
+    const QStorageInfo storage(assets);
+    if (storage.isValid() && storage.bytesAvailable() >= 0 &&
+        storage.bytesAvailable() < srcInfo.size() + (1024LL * 1024)) {
+        fail("目标磁盘可用空间不足，无法导入素材。");
+    }
+    auto extension = srcInfo.suffix().toLower();
     if (extension.isEmpty())
         extension = "png";
     const auto filename =
         prefix + "-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + "." + extension;
     const auto destination = joined(assets, filename);
-    if (!QFile::copy(source, destination))
+    const auto tempDest =
+        joined(assets, QStringLiteral(".asset-%1.tmp")
+                           .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12)));
+    if (!QFile::copy(source, tempDest)) {
+        QFile::remove(tempDest);
         fail("无法复制项目素材：" + source);
+    }
+    QString err;
+    if (!replaceFileAtomically(tempDest, destination, &err)) {
+        QFile::remove(tempDest);
+        fail(err.isEmpty() ? ("无法发布项目素材：" + destination) : err);
+    }
     return {"assets/" + filename, destination};
 }
 ImportedProjectAsset ProjectStore::importOverlay(const QByteArray &bytes, QString extension,

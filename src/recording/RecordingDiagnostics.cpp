@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QThread>
 #include <QStorageInfo>
 #include <cmath>
 #include <stdexcept>
@@ -206,11 +207,21 @@ void writeRecoveryManifest(const RecordingRecoverySnapshot &snapshot,
     }
     const QString path = snapshot.session.recoveryManifestPath();
     QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) ||
-        file.write(QJsonDocument(o).toJson(QJsonDocument::Indented)) < 0 || !file.commit())
-        throw std::runtime_error(
-            QStringLiteral("无法写入恢复清单：%1").arg(file.errorString()).toStdString());
+    const QByteArray payload = QJsonDocument(o).toJson(QJsonDocument::Indented);
+    QString lastErr;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        QSaveFile file(path);
+        file.setDirectWriteFallback(false);
+        if (file.open(QIODevice::WriteOnly) && file.write(payload) == payload.size() &&
+            file.commit()) {
+            return;
+        }
+        lastErr = file.errorString();
+        file.cancelWriting();
+        QThread::msleep(25u * static_cast<unsigned long>(attempt + 1));
+    }
+    throw std::runtime_error(
+        QStringLiteral("无法写入恢复清单：%1").arg(lastErr).toStdString());
 }
 
 void appendRecordingPerformanceSample(const RecordingPerformanceSample &sample,
@@ -219,7 +230,8 @@ void appendRecordingPerformanceSample(const RecordingPerformanceSample &sample,
     QDir().mkpath(QFileInfo(path).absolutePath());
     QFile file(path);
     QByteArray line = QJsonDocument(sample.encode()).toJson(QJsonDocument::Compact) + '\n';
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append) || file.write(line) != line.size())
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append) || file.write(line) != line.size() ||
+        !file.flush() || file.error() != QFileDevice::NoError)
         throw std::runtime_error(
             QStringLiteral("无法写入录制性能诊断：%1").arg(file.errorString()).toStdString());
 }

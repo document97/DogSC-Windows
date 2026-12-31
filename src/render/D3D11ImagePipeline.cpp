@@ -605,6 +605,7 @@ struct D3D11ImagePipeline::Impl {
         void *sharedHandle = nullptr;
         QSize size;
         ComPtr<ID3D11Texture2D> texture;
+        ComPtr<IDXGIKeyedMutex> keyedMutex;
         std::shared_ptr<void> owner;
         quint64 lastUsedFrame = 0;
     };
@@ -1064,12 +1065,14 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
     if (frame.adapterLuid != 0 && d->adapterLuid != 0 && frame.adapterLuid != d->adapterLuid)
         return {};
     ID3D11Texture2D *opened = nullptr;
+    IDXGIKeyedMutex *openedMutex = nullptr;
     for (auto &slot : d->sharedImports) {
         if (slot.surfaceId == frame.surfaceId && slot.sharedHandle == frame.sharedHandle &&
             slot.size == frame.size && slot.texture) {
             slot.lastUsedFrame = d->frameGeneration;
             slot.owner = frame.owner;
             opened = slot.texture.Get();
+            openedMutex = slot.keyedMutex.Get();
             break;
         }
     }
@@ -1079,6 +1082,8 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
             static_cast<HANDLE>(frame.sharedHandle), IID_PPV_ARGS(&tex));
         if (FAILED(hr) || !tex)
             return {};
+        ComPtr<IDXGIKeyedMutex> keyedMutex;
+        (void)tex.As(&keyedMutex);
         constexpr size_t maxSharedImports = 16;
         if (d->sharedImports.size() >= maxSharedImports) {
             auto oldest = std::min_element(
@@ -1089,15 +1094,18 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
             if (oldest != d->sharedImports.end())
                 d->sharedImports.erase(oldest);
         }
-        d->sharedImports.push_back(
-            {frame.surfaceId, frame.sharedHandle, frame.size, tex, frame.owner, d->frameGeneration});
+        d->sharedImports.push_back({frame.surfaceId, frame.sharedHandle, frame.size, tex,
+                                    keyedMutex, frame.owner, d->frameGeneration});
         opened = tex.Get();
+        openedMutex = keyedMutex.Get();
     }
     GpuImage copy;
+    Impl::SharedCopySlot *copySlot = nullptr;
     for (auto &slot : d->sharedCopies) {
         if (!slot.inUse && slot.image.size == frame.size) {
             slot.inUse = true;
             copy = slot.image;
+            copySlot = &slot;
             break;
         }
     }
@@ -1116,8 +1124,21 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
         checked(d->device->CreateShaderResourceView(copy.texture.Get(), nullptr, &copy.view),
                 "SharedCopyView");
         d->sharedCopies.push_back({copy, true});
+        copySlot = &d->sharedCopies.back();
     }
-    d->context->CopyResource(copy.texture.Get(), opened);
+    if (openedMutex) {
+        const HRESULT acquireHr = openedMutex->AcquireSync(0, 100);
+        if (acquireHr != S_OK) {
+            if (copySlot)
+                copySlot->inUse = false;
+            return {};
+        }
+        d->context->CopyResource(copy.texture.Get(), opened);
+        d->context->Flush();
+        openedMutex->ReleaseSync(0);
+    } else {
+        d->context->CopyResource(copy.texture.Get(), opened);
+    }
     auto target = d->pooled(copy.size, {});
     auto p = params(target);
     rect(p.rect, {0, 0, double(copy.size.width()), double(copy.size.height())});

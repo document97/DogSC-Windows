@@ -1,5 +1,11 @@
 #include "TimelineWaveform.h"
 #include <QCryptographicHash>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
@@ -94,11 +100,20 @@ std::optional<QVector<double>> EditorTimelineWaveformCache::samples(const Editor
         QFile::remove(path);
         return std::nullopt;
     }
-    // Recency for the overflow sweep; a failed touch is harmless.
-    if (file.open(QIODevice::ReadWrite)) {
-        file.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
-        file.close();
+    // Update modification time for LRU recency without opening write data access
+    // (FILE_WRITE_ATTRIBUTES + full sharing avoids Windows ReadWrite share locks).
+#ifdef Q_OS_WIN
+    const auto nativePath = QDir::toNativeSeparators(path).toStdWString();
+    HANDLE h = CreateFileW(nativePath.c_str(), FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        FILETIME ft{};
+        GetSystemTimeAsFileTime(&ft);
+        SetFileTime(h, nullptr, nullptr, &ft);
+        CloseHandle(h);
     }
+#endif
     return samples;
 }
 
@@ -113,14 +128,17 @@ void EditorTimelineWaveformCache::store(const QVector<double> &samples,
     if (!QDir().mkpath(m_directory))
         return;
     QSaveFile file(cachePath(input, range, count));
+    file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly))
         return;
     QDataStream out(&file);
     out.setVersion(QDataStream::Qt_6_8);
     out.writeRawData(envelopeMagic, 4);
     out << envelopeSchemaVersion << samples;
-    if (out.status() != QDataStream::Ok || !file.commit())
+    if (out.status() != QDataStream::Ok || !file.commit()) {
+        file.cancelWriting();
         return;
+    }
     removeOverflowEntries();
 }
 

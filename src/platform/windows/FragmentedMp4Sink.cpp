@@ -6,6 +6,7 @@
 #include <mfapi.h>
 #include <mferror.h>
 #include <optional>
+#include <utility>
 namespace dogsc {
 namespace {
 constexpr qint64 timescale = 10'000'000; // 100 ns, the Media Foundation clock
@@ -235,6 +236,8 @@ FragmentedMp4Writer::FragmentedMp4Writer(const QString &path, VideoTrack video,
 
 FragmentedMp4Writer::~FragmentedMp4Writer() {
     drainIoThread();
+    if (m_file.isOpen())
+        m_file.close();
 }
 
 void FragmentedMp4Writer::ioWorkerLoop() {
@@ -271,6 +274,8 @@ void FragmentedMp4Writer::drainIoThread() {
     m_ioCv.notify_all();
     if (m_ioThread.joinable()) m_ioThread.join();
     if (m_ioFailed.load(std::memory_order_relaxed)) m_failed = true;
+    if (m_file.isOpen() && !m_failed && (!m_file.flush() || m_file.error() != QFileDevice::NoError))
+        m_failed = true;
 }
 
 void FragmentedMp4Writer::enqueueWrite(QVector<QByteArray> chunks, bool flushAfter) {
@@ -671,6 +676,7 @@ class Mp4MediaSink : public winrt::implements<Mp4MediaSink, IMFFinalizableMediaS
         sample->GetSampleTime(&time);
         sample->GetSampleDuration(&duration);
         QMutexLocker lock(&m_mutex);
+        if (m_shutDown || !m_writer) return MF_E_SHUTDOWN;
         if (stream == 0)
             m_writer->addVideo(bytes, time, duration,
                                MFGetAttributeUINT32(sample, MFSampleExtension_CleanPoint, 0));
@@ -702,31 +708,42 @@ class Mp4MediaSink : public winrt::implements<Mp4MediaSink, IMFFinalizableMediaS
         return GetStreamSinkByIndex(id, stream);
     }
     HRESULT STDMETHODCALLTYPE SetPresentationClock(IMFPresentationClock *clock) override {
+        QMutexLocker lock(&m_mutex);
+        if (m_shutDown) return MF_E_SHUTDOWN;
         if (m_clock) m_clock->RemoveClockStateSink(this);
         m_clock.copy_from(clock);
         if (m_clock) m_clock->AddClockStateSink(this);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetPresentationClock(IMFPresentationClock **clock) override {
+        QMutexLocker lock(&m_mutex);
+        if (m_shutDown) return MF_E_SHUTDOWN;
         if (!m_clock) return MF_E_NO_CLOCK;
         m_clock.copy_to(clock);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Shutdown() override {
+        winrt::com_ptr<IMFPresentationClock> clock;
+        {
+            QMutexLocker lock(&m_mutex);
+            if (m_shutDown) return S_OK;
+            m_shutDown = true;
+            clock = std::exchange(m_clock, nullptr);
+            if (m_writer) m_writer->finish();
+        }
         for (auto &stream : m_streams) stream->shutdown();
-        if (m_clock) m_clock->RemoveClockStateSink(this);
-        m_clock = nullptr;
-        QMutexLocker lock(&m_mutex);
-        if (m_writer) m_writer->finish();
+        if (clock) clock->RemoveClockStateSink(this);
         return S_OK;
     }
     // IMFFinalizableMediaSink: flush the last fragment, then complete inline.
     HRESULT STDMETHODCALLTYPE BeginFinalize(IMFAsyncCallback *callback, IUnknown *state) override {
-        bool failed;
+        bool failed = true;
         {
             QMutexLocker lock(&m_mutex);
-            m_writer->finish();
-            failed = m_writer->failed();
+            if (m_writer) {
+                m_writer->finish();
+                failed = m_writer->failed();
+            }
         }
         winrt::com_ptr<IMFAsyncResult> result;
         if (FAILED(MFCreateAsyncResult(nullptr, callback, state, result.put()))) return E_FAIL;
@@ -760,6 +777,7 @@ class Mp4MediaSink : public winrt::implements<Mp4MediaSink, IMFFinalizableMediaS
 
   private:
     QMutex m_mutex;
+    bool m_shutDown = false;
     std::optional<FragmentedMp4Writer> m_writer;
     std::vector<winrt::com_ptr<Mp4StreamSink>> m_streams;
     winrt::com_ptr<IMFPresentationClock> m_clock;

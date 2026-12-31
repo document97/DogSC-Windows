@@ -1085,6 +1085,69 @@ class ExportTests : public QObject {
         QVERIFY(!previewCache.hasReadyFrameAt(4.0));
         QCOMPARE(previewCache.rangesForProject().size(), 0);
     }
+
+    void preparedVideoCacheReadsReadOnlyEntriesAndWritesMetaAtomically() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cacheDir = dir.filePath(QStringLiteral("ro-cache"));
+        PreparedVideoCache cache(cacheDir);
+        const QString tag = PreparedVideoCache::projectTagForPackage(QStringLiteral("C:/proj/RO.dogsc"));
+        auto readMeta = [](const QString &entryPath) -> QString {
+            QFile mf(entryPath + QStringLiteral(".meta"));
+            return mf.open(QIODevice::ReadOnly) ? QString::fromUtf8(mf.readAll()).trimmed()
+                                                : QString{};
+        };
+
+        // 1. Store regular cache entry + .meta, make it read-only, verify lookup() succeeds.
+        const QString srcFile = dir.filePath(QStringLiteral("rendered.mp4"));
+        {
+            QFile f(srcFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(QByteArray("mp4-payload")), qint64(11));
+        }
+        const QString videoFp = QStringLiteral("ro_video_fp_001");
+        const QString entryPath = cache.store(videoFp, srcFile, 64 * 1024 * 1024, tag);
+        QVERIFY(!entryPath.isEmpty());
+        QCOMPARE(readMeta(entryPath), tag);
+        QVERIFY(QFile::setPermissions(entryPath, QFileDevice::ReadOwner | QFileDevice::ReadUser |
+                                                     QFileDevice::ReadGroup | QFileDevice::ReadOther));
+        QCOMPARE(cache.lookup(videoFp), std::optional<QString>(entryPath));
+
+        // 2. Store motion frame, make it read-only, verify loadMotionFrame() succeeds.
+        QImage motionImg(32, 18, QImage::Format_ARGB32_Premultiplied);
+        motionImg.fill(QColor(0x3B, 0x82, 0xF6, 0xFF));
+        const QString motionFp = QStringLiteral("ro_motion_fp_001");
+        QVERIFY(cache.storeMotionFrame(motionFp, motionImg, 64 * 1024 * 1024, tag));
+        const QString motionPath = cache.motionEntryPathFor(motionFp);
+        QCOMPARE(readMeta(motionPath), tag);
+        QVERIFY(QFile::setPermissions(motionPath, QFileDevice::ReadOwner | QFileDevice::ReadUser |
+                                                      QFileDevice::ReadGroup | QFileDevice::ReadOther));
+        const auto loadedMotion = cache.loadMotionFrame(motionFp);
+        QVERIFY(loadedMotion.has_value());
+        QCOMPARE(loadedMotion->size(), QSize(32, 18));
+
+        // 3. Store span frames, make it read-only, verify loadSpanFrames() succeeds.
+        const int w = 32, h = 18;
+        const int nv12Size = w * h * 3 / 2;
+        QVector<QByteArray> spanFrames(4, QByteArray(nv12Size, char(0x33)));
+        const QString spanFp = QStringLiteral("ro_span_fp_001");
+        QVERIFY(cache.storeSpanFrames(spanFp, w, h, 30, spanFrames, 64 * 1024 * 1024, tag));
+        const QString spanPath = cache.spanEntryPathFor(spanFp);
+        QCOMPARE(readMeta(spanPath), tag);
+        QVERIFY(QFile::setPermissions(spanPath, QFileDevice::ReadOwner | QFileDevice::ReadUser |
+                                                    QFileDevice::ReadGroup | QFileDevice::ReadOther));
+        const auto loadedSpan = cache.loadSpanFrames(spanFp, w, h, 4);
+        QVERIFY(loadedSpan.has_value());
+        QCOMPARE(loadedSpan->size(), 4);
+        QCOMPARE(cache.otherProjectsBytes(tag), qint64(0));
+
+        // Restore write permissions so QTemporaryDir cleans up cleanly on Windows.
+        const auto rw = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser |
+                        QFileDevice::WriteUser;
+        QFile::setPermissions(entryPath, rw);
+        QFile::setPermissions(motionPath, rw);
+        QFile::setPermissions(spanPath, rw);
+    }
 };
 int main(int argc, char **argv) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);

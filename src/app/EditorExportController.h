@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QUrl>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -204,6 +205,9 @@ class EditorExportController : public QObject {
     QString m_requestErrorMessage;
     QString m_activeExportFingerprint;
     QString m_cachedCompletedPath;
+    bool m_isCacheCopying = false;
+    quint64 m_cacheOpGeneration = 0;
+    std::shared_ptr<std::atomic<bool>> m_cacheCopyCancelled;
 };
 
 } // namespace dogsc

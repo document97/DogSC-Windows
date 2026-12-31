@@ -14,8 +14,10 @@
 #include "app/WindowsSpeechTranscriber.h"
 #include "core/ScreenMotion.h"
 #include "editor/EditorExport.h"
+#include "export/PreparedVideoCache.h"
 #include "preview/PreviewSurfaceItem.h"
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -29,6 +31,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTcpSocket>
@@ -331,10 +334,17 @@ class EditorWindowTests : public QObject {
         // Rename project -> updates title and can be undone.
         editor.renameProject(QStringLiteral("新标题"));
         QCOMPARE(editor.projectTitle(), QStringLiteral("新标题"));
-        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("saved"), 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(
+            editor.persistenceState() == QStringLiteral("saved"),
+            qPrintable(QStringLiteral("state=%1 failure=%2 err=%3")
+                           .arg(editor.persistenceState(), editor.persistenceFailureMessage(),
+                                editor.errorMessage())),
+            5000);
 
         // Crop mode: begin -> drag -> discard -> begin -> resize -> confirm.
-        editor.togglePlayback();
+        // Rename relocates/rebinds the package asynchronously; retry until playback is ready.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (editor.isPlaying() || (editor.togglePlayback(), editor.isPlaying())), 5000);
         QVERIFY(editor.isPlaying());
         editor.beginCrop();
         QVERIFY(editor.isCropping());
@@ -363,7 +373,12 @@ class EditorWindowTests : public QObject {
         QCOMPARE(editor.editorStore()->project().timeline.mosaicClips.size(), 1);
 
         // Wait for autosave to settle back to saved.
-        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("saved"), 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(
+            editor.persistenceState() == QStringLiteral("saved"),
+            qPrintable(QStringLiteral("state=%1 failure=%2 err=%3")
+                           .arg(editor.persistenceState(), editor.persistenceFailureMessage(),
+                                editor.errorMessage())),
+            5000);
 
         // flushForTermination keeps the editor open; closeForReplacement detaches and closes.
         bool flushed = false;
@@ -1490,6 +1505,7 @@ class EditorWindowTests : public QObject {
         QVERIFY(lib->panelVisible());
         QCOMPARE(lib->recordingSourceCount(), 1);
         lib->importRecordingProject(secondPackage);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib->isImporting(), 5000);
         QCOMPARE(lib->recordingSourceCount(), 2);
         const QString importedSrcId =
             lib->recordingSources().at(1).toMap().value("id").toString();
@@ -1512,6 +1528,7 @@ class EditorWindowTests : public QObject {
         }
         lib->importMediaFile(extVideo);
         lib->importMediaFile(extAudio);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib->isImporting(), 5000);
         QCOMPARE(lib->mediaAssetCount(), 2);
 
         const QString videoAssetId = lib->mediaAssets().at(0).toMap().value("id").toString();
@@ -2008,6 +2025,7 @@ class EditorWindowTests : public QObject {
             f.write(QByteArray(512, 'V'));
         }
         lib->importMediaFile(clipSrc);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib->isImporting(), 5000);
         QCOMPARE(lib->mediaAssetCount(), 1);
         const QString assetId = lib->mediaAssets().first().toMap().value(QStringLiteral("id")).toString();
         const QString oldRel = lib->mediaAssets().first().toMap().value(QStringLiteral("relativePath")).toString();
@@ -2035,6 +2053,7 @@ class EditorWindowTests : public QObject {
             f.write(QByteArray(1024, 'R'));
         }
         lib->reconnectMediaAsset(assetId, replacement);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib->isImporting(), 5000);
         QCOMPARE(lib->mediaAssets().first().toMap().value(QStringLiteral("missing")).toBool(), false);
         const QString newRel = lib->mediaAssets().first().toMap().value(QStringLiteral("relativePath")).toString();
         QVERIFY(newRel != oldRel);
@@ -2192,7 +2211,9 @@ class EditorWindowTests : public QObject {
         QCOMPARE(cues.size(), 4);
         const QString addedClipId = lib->addBuiltInSoundtrackToTimeline(cues.first().id);
         QVERIFY(!addedClipId.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!lib->isImporting(), 5000);
         QCOMPARE(editor.editorStore()->project().timeline.audioClips.size(), 1);
+        QCOMPARE(editor.editorStore()->project().timeline.audioClips.first().id, addedClipId);
         const QString relPath = editor.editorStore()->project().timeline.audioClips.first().sourcePath;
         QVERIFY(!relPath.isEmpty());
         QVERIFY(QFileInfo::exists(QDir(pkg).filePath(relPath)));
@@ -2221,6 +2242,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         auto *canvas = editor.canvasOverlay();
@@ -2461,6 +2483,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *ai = editor.aiAssistant();
         auto *bridge = ai ? ai->bridge() : nullptr;
@@ -2618,6 +2641,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *ai = editor.aiAssistant();
         auto *bridge = ai ? ai->bridge() : nullptr;
@@ -2726,6 +2750,21 @@ class EditorWindowTests : public QObject {
         }
         QVERIFY(keptManualCue);
         QVERIFY(importedNewCue);
+
+        // 6. QUrl SRT import with '#' in both directory and file name (RB-P1-6).
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("Take #1")));
+        const QString hashSrtPath = dir.filePath(QStringLiteral("Take #1/sub #2.srt"));
+        QFile hashSrtFile(hashSrtPath);
+        QVERIFY(hashSrtFile.open(QIODevice::WriteOnly | QIODevice::Text));
+        hashSrtFile.write("1\n00:00:04,000 --> 00:00:05,500\n含井号路径导入字幕\n");
+        hashSrtFile.close();
+        ai->transcribeProjectSpeechUrl(QUrl::fromLocalFile(hashSrtPath));
+        bool importedHashCue = false;
+        for (const auto &cue : editor.editorStore()->project().timeline.subtitleCues) {
+            if (cue.text == QStringLiteral("含井号路径导入字幕"))
+                importedHashCue = true;
+        }
+        QVERIFY(importedHashCue);
     }
 
     void phase13MarkersBatchInspectorSelectivePasteAndShortcutsContract() {
@@ -2757,6 +2796,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         auto *insp = editor.inspector();
@@ -2910,6 +2950,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         auto *ai = editor.aiAssistant();
@@ -3062,6 +3103,7 @@ class EditorWindowTests : public QObject {
         EditorWindowController editor(&prefs, workDir, std::move(deps));
         editor.openProject(pkg);
         QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
 
         auto *tl = editor.timeline();
         QVERIFY(tl != nullptr);
@@ -3076,6 +3118,175 @@ class EditorWindowTests : public QObject {
         QCOMPARE(timeSpy.count(), 60);
         QVERIFY2(selectionSpy.count() <= 2,
                  qPrintable(QStringLiteral("selectionOrTimeChanged fired %1 times").arg(selectionSpy.count())));
+    }
+
+    void libraryAsyncFifoQueueAndUnbindMidImportDiscardsStaleWork() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg1 = createTestProjectPackage(savedDir, QStringLiteral("async-lib-1"), false);
+        const QString pkg2 = createTestProjectPackage(savedDir, QStringLiteral("async-lib-2"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("async_lib.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg1);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        const QString fileA = dir.filePath(QStringLiteral("first_clip.mp4"));
+        const QString fileB = dir.filePath(QStringLiteral("second_clip.mp4"));
+        for (const QString &p : {fileA, fileB}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(256, 'A'));
+        }
+
+        auto *lib = editor.library();
+        QVERIFY(lib != nullptr);
+        auto entered = std::make_shared<QSemaphore>();
+        auto release = std::make_shared<QSemaphore>();
+        auto gateActive = std::make_shared<std::atomic<bool>>(true);
+        lib->setProbers({}, [entered, release, gateActive](const QString &) {
+            if (gateActive->exchange(false)) {
+                entered->release();
+                release->tryAcquire(1, 3000);
+            }
+            ProjectMediaExchange::ProbedLibraryMedia p;
+            p.hasVideo = true;
+            p.duration = 4.0;
+            p.width = 1280;
+            p.height = 720;
+            return p;
+        });
+
+        // Enqueue two files back-to-back, then unbind mid-import while the first is in flight.
+        lib->importMediaFile(fileA);
+        lib->importMediaFile(fileB);
+        QVERIFY(lib->isImporting());
+        QVERIFY(entered->tryAcquire(1, 2000));
+        lib->unbind();
+        QVERIFY(!lib->isImporting());
+        release->release();
+        QTest::qWait(80);
+
+        // Open second project: stale work from pkg1 must not corrupt pkg2.
+        editor.openProject(pkg2);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen() && editor.packagePath() == pkg2, 5000);
+        QCOMPARE(lib->mediaAssetCount(), 0);
+
+        // Back-to-back imports on pkg2 execute in strict deterministic FIFO order.
+        lib->importMediaFile(fileA);
+        lib->importMediaFile(fileB);
+        QTRY_VERIFY_WITH_TIMEOUT(!lib->isImporting(), 5000);
+        QCOMPARE(lib->mediaAssetCount(), 2);
+        QCOMPARE(lib->mediaAssets().at(0).toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("first_clip"));
+        QCOMPARE(lib->mediaAssets().at(1).toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("second_clip"));
+    }
+
+    void exportControllerAsyncCacheHitCopyTransitionsCleanly() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        const QString outDir = dir.filePath(QStringLiteral("exports"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        QDir().mkpath(outDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("cache-hit-demo"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("cache_hit.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        prefs.setExportCacheEnabled(true);
+        prefs.setValue(QStringLiteral("cn.laogou.dogsc.export-completion-sound-enabled"), false);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 8.0, false, false);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+
+        auto *exp = editor.exporter();
+        QVERIFY(exp != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(exp->mediaReady(), 5000);
+        exp->openFullExport();
+        exp->setOutputDirectory(outDir);
+        QVERIFY(exp->setOutputBaseName(QStringLiteral("cached_out")));
+
+        // Seed PreparedVideoCache with the exact fingerprint for this project + export settings.
+        ExportFingerprintInput fpInput;
+        fpInput.sourcePath = pkg;
+        const QFileInfo pkgJsonInfo(QDir(pkg).filePath(QStringLiteral("project.json")));
+        QVERIFY(pkgJsonInfo.exists());
+        fpInput.sourceSize = pkgJsonInfo.size();
+        fpInput.sourceMtimeMs = pkgJsonInfo.lastModified().toMSecsSinceEpoch();
+        QFile jf(pkgJsonInfo.absoluteFilePath());
+        QVERIFY(jf.open(QIODevice::ReadOnly));
+        fpInput.timelineDigest =
+            QString::fromLatin1(QCryptographicHash::hash(jf.readAll(), QCryptographicHash::Sha256).toHex());
+        fpInput.trimStart = 0.0;
+        fpInput.trimEnd = editor.mediaSession()->prepared()->plan().timeline.duration();
+        const QSizeF src = editor.mediaSession()->sourceDisplaySize();
+        const auto proj = editor.editorStore()->project();
+        const auto crop = proj.canvas.crop.clamped();
+        const double aspect = (src.width() / src.height()) * crop.width / crop.height;
+        const QSize srcPx(std::max(int(std::lround(src.width())), 2),
+                          std::max(int(std::lround(src.height())), 2));
+        const QSize reqDims = proj.canvas.pixelDimensions(proj.exportSettings.resolution, aspect, srcPx);
+        const QSize dims = proj.exportSettings.outputDimensions(reqDims, prefs.defaultExportVideoCodec());
+        fpInput.codec = exp->videoCodec();
+        fpInput.width = dims.width();
+        fpInput.height = dims.height();
+        fpInput.fps = exp->frameRate();
+        fpInput.quality = exp->quality();
+        const QString fp = PreparedVideoCache::computeFingerprint(fpInput);
+
+        const QString seedSrc = dir.filePath(QStringLiteral("seed_cached.mp4"));
+        const QByteArray seedBytes(4096, 'M');
+        {
+            QFile sf(seedSrc);
+            QVERIFY(sf.open(QIODevice::WriteOnly));
+            QCOMPARE(sf.write(seedBytes), seedBytes.size());
+        }
+        PreparedVideoCache cache(PreparedVideoCache::defaultCacheDirectory());
+        QVERIFY(!cache.store(fp, seedSrc, 1024LL * 1024LL * 64LL,
+                             PreparedVideoCache::projectTagForPackage(pkg))
+                     .isEmpty());
+        const auto cachedEntry = cache.lookup(fp);
+        QVERIFY(cachedEntry.has_value());
+
+        const QString expectedOut = exp->outputPath();
+        exp->startExport();
+        QTRY_VERIFY_WITH_TIMEOUT(!exp->isExporting(), 5000);
+        QCOMPARE(exp->completedExportPath(), expectedOut);
+        QVERIFY(QFileInfo::exists(expectedOut));
+        QCOMPARE(QFileInfo(expectedOut).size(), seedBytes.size());
+        QVERIFY(exp->cacheReuseText().contains(QStringLiteral("100%")));
+
+        // Clean up seeded cache entry.
+        QFile::remove(*cachedEntry);
     }
 };
 

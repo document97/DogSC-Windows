@@ -21,7 +21,7 @@ Rectangle {
         id: importProjectDialog
         title: qsTr("导入已有录屏项目到当前工程")
         acceptLabel: qsTr("导入")
-        currentFolder: "file:///" + settings.projectsFolder
+        currentFolder: settings.projectsFolderUrl
         onAccepted: lib.importRecordingProjectUrl(selectedFolder)
     }
 

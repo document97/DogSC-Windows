@@ -213,6 +213,99 @@ class OpeningTests : public QObject {
             ProjectOpenSnapshot::load(s.packagePath, folder.path(), [&] { return ++checks == 3; }));
         QCOMPARE(read(s.recordingPath("project.json")), bytes);
     }
+    void timelineClipsAdditionalSourcesAndBundledResourcesRelocateWithoutFalseWarnings() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto s = ProjectStore::createSession(folder.path(), "relocate-all");
+        write(s.screenRecordingPath(), "screen");
+        write(s.recordingPath("media/vclip.mp4"), "video");
+        write(s.recordingPath("media/aclip.m4a"), "audio");
+        write(s.recordingPath("assets/anim.webp"), "anim");
+        write(s.recordingPath("media/extra-screen.mp4"), "extra");
+        const QString externalAudio = QDir(folder.path()).filePath("external-music.wav");
+        write(externalAudio, "wav");
+
+        RecorderProject p;
+        p.media = MediaManifest{MediaReference{"media/screen-0001.mp4"}};
+        VideoClip vc;
+        vc.sourcePath = "stale/vclip.mp4";
+        vc.timing = {0, 2};
+        p.timeline.videoClips.push_back(vc);
+
+        AudioClip ac;
+        ac.sourcePath = "stale/aclip.m4a";
+        ac.timing = {0, 2};
+        p.timeline.audioClips.push_back(ac);
+
+        AudioClip extAc;
+        extAc.sourcePath = externalAudio;
+        extAc.timing = {2, 2};
+        p.timeline.audioClips.push_back(extAc);
+
+        AudioClip bundledAc;
+        bundledAc.sourcePath = ":/audio/builtin.wav";
+        bundledAc.timing = {4, 1};
+        p.timeline.audioClips.push_back(bundledAc);
+
+        AnimationClip anim;
+        anim.sourcePath = "old/anim.webp";
+        anim.timing = {0, 1};
+        p.timeline.animationClips.push_back(anim);
+
+        RecordingSource extraSrc;
+        extraSrc.title = "Extra";
+        extraSrc.media = MediaManifest{MediaReference{"wrong/extra-screen.mp4"}};
+        p.additionalSources.push_back(extraSrc);
+
+        ProjectStore::saveProject(p, s);
+        const auto opened = ProjectOpenSnapshot::load(s.packagePath, folder.path());
+        QCOMPARE(opened.project.timeline.videoClips[0].sourcePath, QString("media/vclip.mp4"));
+        QCOMPARE(opened.project.timeline.audioClips[0].sourcePath, QString("media/aclip.m4a"));
+        QCOMPARE(opened.project.timeline.audioClips[1].sourcePath, externalAudio);
+        QCOMPARE(opened.project.timeline.audioClips[2].sourcePath, QString(":/audio/builtin.wav"));
+        QCOMPARE(opened.project.timeline.animationClips[0].sourcePath, QString("assets/anim.webp"));
+        QCOMPARE(opened.project.additionalSources[0].media.screen.relativePath,
+                 QString("media/extra-screen.mp4"));
+        // Only the relocation notice should appear — zero false missing-asset warnings.
+        QCOMPARE(opened.warnings.size(), 1);
+        QVERIFY(opened.warnings[0].contains("重新定位"));
+    }
+    void recoveryManifestStaysRecordingWhenMp4RepairFails() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto s = ProjectStore::createSession(folder.path(), "failed-repair");
+        // Write a malformed fragmented MP4 (> 1024 B) with a 0-byte mvhd box so repair fails cleanly.
+        auto u32 = [](quint32 v) {
+            QByteArray b(4, '\0');
+            b[0] = char((v >> 24) & 0xff);
+            b[1] = char((v >> 16) & 0xff);
+            b[2] = char((v >> 8) & 0xff);
+            b[3] = char(v & 0xff);
+            return b;
+        };
+        auto box = [&](const char *type, const QByteArray &payload) {
+            return u32(quint32(8 + payload.size())) + QByteArray(type, 4) + payload;
+        };
+        write(s.screenRecordingPath(),
+              box("ftyp", QByteArray("isom")) +
+                  box("moov", box("mvhd", {}) + box("mvex", {})) +
+                  box("free", QByteArray(1200, '\0')));
+        write(s.recoveryManifestPath(), QJsonDocument(manifest("recording")).toJson());
+        RecorderProject p;
+        p.media = MediaManifest{MediaReference{"media/screen-0001.mp4"}};
+        ProjectStore::saveProject(p, s);
+
+        const auto opened = ProjectOpenSnapshot::load(s.packagePath, folder.path());
+        QVERIFY(opened.wasInterrupted);
+        const auto afterDoc = QJsonDocument::fromJson(read(s.recoveryManifestPath())).object();
+        QCOMPARE(afterDoc.value("state").toString(), QString("recording"));
+        bool hasRepairFailWarning = false;
+        for (const auto &w : opened.warnings) {
+            if (w.contains("修复失败"))
+                hasRepairFailWarning = true;
+        }
+        QVERIFY(hasRepairFailWarning);
+    }
 };
 QTEST_GUILESS_MAIN(OpeningTests)
 #include "OpeningTests.moc"

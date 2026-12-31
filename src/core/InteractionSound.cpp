@@ -11,6 +11,7 @@
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace dogsc {
 namespace {
@@ -227,13 +228,13 @@ QString InteractionSoundBank::soundtrackDirectory() {
 const QVector<InteractionSoundBank::Take> &
 InteractionSoundBank::takesForKey(const QString &voiceKey) {
     static QMutex mutex;
-    static QHash<QString, QVector<Take>> cache;
+    static QHash<QString, std::shared_ptr<QVector<Take>>> cache;
     static const QVector<Take> empty;
 
     QMutexLocker lock(&mutex);
     const auto it = cache.constFind(voiceKey);
-    if (it != cache.constEnd())
-        return it.value();
+    if (it != cache.constEnd() && it.value())
+        return *it.value();
 
     QVector<Take> loaded;
     if (voiceKey == QLatin1String("typing.felt"))
@@ -261,7 +262,10 @@ InteractionSoundBank::takesForKey(const QString &voiceKey) {
     else
         return empty;
 
-    return cache.insert(voiceKey, std::move(loaded)).value();
+    auto entry = std::make_shared<QVector<Take>>(std::move(loaded));
+    const auto &ref = *entry;
+    cache.insert(voiceKey, std::move(entry));
+    return ref;
 }
 
 const InteractionSoundBank::Take *InteractionSoundBank::selectTake(const InteractionSoundMix &mix,

@@ -51,8 +51,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "assocdogsc"; Description: "Associate .dogsc project files with DogSC"; GroupDescription: "System integration:"
-Name: "addtopath"; Description: "Add DogSC folder to user PATH (enables dogsc-cli in terminal / MCP)"; GroupDescription: "System integration:"
+Name: "assocdogsc"; Description: "Associate .dogsc and .dogscproject files with DogSC"; GroupDescription: "System integration:"
+Name: "addtopath"; Description: "Add DogSC folder to PATH (enables dogsc-cli in terminal / MCP)"; GroupDescription: "System integration:"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -62,8 +62,9 @@ Name: "{autoprograms}\DogSC"; Filename: "{app}\dogsc.exe"; IconFilename: "{app}\
 Name: "{autodesktop}\DogSC"; Filename: "{app}\dogsc.exe"; IconFilename: "{app}\dogsc.exe"; Tasks: desktopicon
 
 [Registry]
-; .dogsc project bundle/file association (per-user or all-users via HKA)
+; .dogsc and .dogscproject bundle/file association (per-user or all-users via HKA)
 Root: HKA; Subkey: "Software\Classes\.dogsc"; ValueType: string; ValueName: ""; ValueData: "DogSC.Project"; Flags: uninsdeletevalue; Tasks: assocdogsc
+Root: HKA; Subkey: "Software\Classes\.dogscproject"; ValueType: string; ValueName: ""; ValueData: "DogSC.Project"; Flags: uninsdeletevalue; Tasks: assocdogsc
 Root: HKA; Subkey: "Software\Classes\DogSC.Project"; ValueType: string; ValueName: ""; ValueData: "DogSC Recording Project"; Flags: uninsdeletekey; Tasks: assocdogsc
 Root: HKA; Subkey: "Software\Classes\DogSC.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\dogsc.exe,0"; Tasks: assocdogsc
 Root: HKA; Subkey: "Software\Classes\DogSC.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\dogsc.exe"" ""%1"""; Tasks: assocdogsc
@@ -73,28 +74,72 @@ Filename: "{app}\dogsc.exe"; Description: "{cm:LaunchProgram,DogSC}"; Flags: now
 
 [Code]
 const
-  EnvKey = 'Environment';
+  UserEnvKey = 'Environment';
+  SystemEnvKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
+
+function StripTrailingBackslash(S: string): string;
+begin
+  Result := S;
+  while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
+    Delete(Result, Length(Result), 1);
+end;
+
+procedure GetEnvHiveAndKey(var RootKey: Integer; var SubKey: string);
+begin
+  if IsAdminInstallMode then
+  begin
+    RootKey := HKEY_LOCAL_MACHINE;
+    SubKey := SystemEnvKey;
+  end
+  else
+  begin
+    RootKey := HKEY_CURRENT_USER;
+    SubKey := UserEnvKey;
+  end;
+end;
 
 procedure AddToUserPath(DirToAdd: string);
 var
-  OrigPath: string;
+  RootKey: Integer;
+  SubKey, OrigPath, Remain, Entry, NormTarget: string;
+  P: Integer;
 begin
-  if not RegQueryStringValue(HKEY_CURRENT_USER, EnvKey, 'Path', OrigPath) then
+  GetEnvHiveAndKey(RootKey, SubKey);
+  NormTarget := UpperCase(StripTrailingBackslash(DirToAdd));
+  if not RegQueryStringValue(RootKey, SubKey, 'Path', OrigPath) then
     OrigPath := '';
-  if Pos(';' + UpperCase(DirToAdd) + ';', ';' + UpperCase(OrigPath) + ';') > 0 then
-    Exit;
+  Remain := OrigPath;
+  while Remain <> '' do
+  begin
+    P := Pos(';', Remain);
+    if P = 0 then
+    begin
+      Entry := Remain;
+      Remain := '';
+    end
+    else
+    begin
+      Entry := Copy(Remain, 1, P - 1);
+      Delete(Remain, 1, P);
+    end;
+    if (Entry <> '') and (UpperCase(StripTrailingBackslash(Entry)) = NormTarget) then
+      Exit;
+  end;
   if (OrigPath <> '') and (OrigPath[Length(OrigPath)] <> ';') then
     OrigPath := OrigPath + ';';
-  OrigPath := OrigPath + DirToAdd;
-  RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvKey, 'Path', OrigPath);
+  OrigPath := OrigPath + StripTrailingBackslash(DirToAdd);
+  RegWriteExpandStringValue(RootKey, SubKey, 'Path', OrigPath);
 end;
 
 procedure RemoveFromUserPath(DirToRemove: string);
 var
-  OrigPath, NewPath, Entry: string;
+  RootKey: Integer;
+  SubKey, OrigPath, NewPath, Entry, NormTarget: string;
   P: Integer;
 begin
-  if not RegQueryStringValue(HKEY_CURRENT_USER, EnvKey, 'Path', OrigPath) then
+  GetEnvHiveAndKey(RootKey, SubKey);
+  NormTarget := UpperCase(StripTrailingBackslash(DirToRemove));
+  if not RegQueryStringValue(RootKey, SubKey, 'Path', OrigPath) then
     Exit;
   NewPath := '';
   while OrigPath <> '' do
@@ -110,14 +155,14 @@ begin
       Entry := Copy(OrigPath, 1, P - 1);
       Delete(OrigPath, 1, P);
     end;
-    if (Entry <> '') and (UpperCase(Entry) <> UpperCase(DirToRemove)) then
+    if (Entry <> '') and (UpperCase(StripTrailingBackslash(Entry)) <> NormTarget) then
     begin
       if NewPath <> '' then
         NewPath := NewPath + ';';
       NewPath := NewPath + Entry;
     end;
   end;
-  RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvKey, 'Path', NewPath);
+  RegWriteExpandStringValue(RootKey, SubKey, 'Path', NewPath);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

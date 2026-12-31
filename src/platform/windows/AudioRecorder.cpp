@@ -8,6 +8,7 @@
 #include <atomic>
 #include <audioclient.h>
 #include <future>
+#include <limits>
 #include <mmdeviceapi.h>
 #include <thread>
 #include <windows.h>
@@ -56,7 +57,7 @@ struct AudioRecorder::State {
             com_ptr<IAudioCaptureClient> capture;
             check_hresult(client->GetService(__uuidof(IAudioCaptureClient), capture.put_void()));
             QFile file(path);
-            if (!file.open(QIODevice::ReadWrite))
+            if (!file.open(QIODevice::ReadWrite | QIODevice::Truncate))
                 throw std::runtime_error(file.errorString().toStdString());
             QDataStream stream(&file);
             stream.setByteOrder(QDataStream::LittleEndian);
@@ -141,14 +142,23 @@ struct AudioRecorder::State {
                     }
                     if (written * mix->nBlockAlign > 0xf0000000LL)
                         throw std::runtime_error("音频 WAV 接近 4 GiB，需切换分段/RF64 管线");
-                    if ((written % mix->nSamplesPerSec) < frames) {
+                    if (mix->nSamplesPerSec > 0 && (written % mix->nSamplesPerSec) < frames) {
                         const auto current = file.pos();
-                        file.seek(4);
+                        if (!file.seek(4))
+                            throw std::runtime_error("回写音频 RIFF 长度失败");
                         stream << quint32(current - 8);
-                        file.seek(lengthOffset);
+                        if (stream.status() != QDataStream::Ok)
+                            throw std::runtime_error("写入音频 RIFF 长度失败");
+                        if (!file.seek(lengthOffset))
+                            throw std::runtime_error("回写音频数据长度失败");
                         stream << quint32(current - dataOffset);
-                        file.seek(current);
-                        file.flush();
+                        if (stream.status() != QDataStream::Ok)
+                            throw std::runtime_error("写入音频数据长度失败");
+                        if (!file.seek(current))
+                            throw std::runtime_error("恢复音频写入位置失败");
+                        if (!file.flush() || file.error() != QFileDevice::NoError)
+                            throw std::runtime_error("刷新音频文件失败：" +
+                                                     file.errorString().toStdString());
                     }
                     check_hresult(capture->GetNextPacketSize(&packet));
                 }
@@ -164,17 +174,33 @@ struct AudioRecorder::State {
                 stats.frames = written;
             }
             const qint64 length = file.size();
-            file.seek(4);
-            stream << quint32(length - 8);
-            file.seek(lengthOffset);
-            stream << quint32(length - dataOffset);
-            file.flush();
+            const qint64 riffPayload = std::max<qint64>(0, length - 8);
+            const qint64 dataPayload = std::max<qint64>(0, length - dataOffset);
+            const quint32 riffSize =
+                static_cast<quint32>(std::min<qint64>(riffPayload, std::numeric_limits<quint32>::max()));
+            const quint32 dataSize =
+                static_cast<quint32>(std::min<qint64>(dataPayload, std::numeric_limits<quint32>::max()));
+            if (!file.seek(4))
+                throw std::runtime_error("回写音频 RIFF 长度失败");
+            stream << riffSize;
+            if (stream.status() != QDataStream::Ok)
+                throw std::runtime_error("写入音频 RIFF 长度失败");
+            if (!file.seek(lengthOffset))
+                throw std::runtime_error("回写音频数据长度失败");
+            stream << dataSize;
+            if (stream.status() != QDataStream::Ok)
+                throw std::runtime_error("写入音频数据长度失败");
+            if (!file.flush() || file.error() != QFileDevice::NoError)
+                throw std::runtime_error("刷新音频文件失败：" + file.errorString().toStdString());
             file.close();
         } catch (const winrt::hresult_error &ex) {
             fail(QString::fromWCharArray(ex.message().c_str()));
             signal(false);
         } catch (const std::exception &ex) {
             fail(QString::fromUtf8(ex.what()));
+            signal(false);
+        } catch (...) {
+            fail(QStringLiteral("音频录制发生未知错误"));
             signal(false);
         }
     }

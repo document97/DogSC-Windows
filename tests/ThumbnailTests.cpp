@@ -400,6 +400,30 @@ class ThumbnailTests : public QObject {
             wide.samples.push_back({index * 40, 0});
         QCOMPARE(retainedTimes(many, wide).size(), 160);
     }
+
+    void invalidateAndWaitDrainsInFlightDecode() {
+        DecoderLog log;
+        QSemaphore entered;
+        log.hook = [&](double, const std::function<bool()> &interrupted) {
+            entered.release();
+            while (!interrupted())
+                QThread::msleep(5);
+        };
+        EditorMediaThumbnailDecoder decoder(
+            [&](const QString &, QSize size, double tolerance) {
+                return std::make_unique<ScriptedDecoder>(log, size, tolerance);
+            });
+        auto future = QtConcurrent::run([&] {
+            try {
+                (void)decoder.image(QStringLiteral("clip.mp4"), 1, 0.5, QSizeF(64, 36));
+            } catch (const EditorThumbnailCancelled &) {
+            }
+        });
+        QVERIFY(entered.tryAcquire(1, 2000));
+        decoder.invalidateAndWait();
+        QCOMPARE(log.running.load(), 0);
+        future.waitForFinished();
+    }
 };
 QTEST_GUILESS_MAIN(ThumbnailTests)
 #include "ThumbnailTests.moc"

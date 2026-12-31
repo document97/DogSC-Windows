@@ -436,22 +436,35 @@ void WindowsMicrophoneRecorder::start(const QString &outputPath, const QString &
         first = m_state->firstSample->get_future();
         m_state->activity = State::Activity::starting;
     }
-    try {
-        m_state->ensureRunning(deviceId);
-    } catch (...) {
-        QMutexLocker lock(&m_state->mutex);
-        m_state->resetRecordingLocked();
-        throw;
-    }
-    if (first.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+    auto cleanupFailedStart = [&] {
         {
             QMutexLocker lock(&m_state->mutex);
             m_state->resetRecordingLocked();
         }
+        writer.reset();
         if (!m_state->monitoring) m_state->stopThread();
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            if (!QFile::exists(outputPath) || QFile::remove(outputPath))
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(30 * (attempt + 1)));
+        }
+    };
+    try {
+        m_state->ensureRunning(deviceId);
+    } catch (...) {
+        cleanupFailedStart();
+        throw;
+    }
+    if (first.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        cleanupFailedStart();
         throw failed(QStringLiteral("5 秒内没有收到并写入首个有效音频样本"));
     }
-    first.get();
+    try {
+        first.get();
+    } catch (...) {
+        cleanupFailedStart();
+        throw;
+    }
 }
 
 void WindowsMicrophoneRecorder::stop() {
@@ -460,21 +473,28 @@ void WindowsMicrophoneRecorder::stop() {
         QMutexLocker lock(&m_state->mutex);
         if (!m_state->ownsRecording()) return;
         m_state->lastCompleted = m_state->diagnosticsLocked();
-        writer = m_state->writer;
+        writer = std::move(m_state->writer);
         m_state->resetRecordingLocked();
     }
     if (!m_state->monitoring) m_state->stopThread();
     auto done = std::make_shared<std::promise<std::optional<QString>>>();
     auto finished = done->get_future();
-    std::thread([writer, done] {
+    std::thread([w = std::move(writer), done]() mutable {
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            writer->finish();
+            if (w)
+                w->finish();
+            w.reset();
             done->set_value(std::nullopt);
         } catch (const std::exception &error) {
+            w.reset();
             done->set_value(QString::fromUtf8(error.what()));
         } catch (const winrt::hresult_error &) {
+            w.reset();
             done->set_value(QStringLiteral("麦克风文件没有完成封装"));
+        } catch (...) {
+            w.reset();
+            done->set_value(QStringLiteral("麦克风文件封装发生未知错误"));
         }
     }).detach();
     if (finished.wait_for(std::chrono::seconds(10)) != std::future_status::ready)

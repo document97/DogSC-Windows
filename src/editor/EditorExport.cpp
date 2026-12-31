@@ -357,21 +357,30 @@ bool collides(const QString &outputPath, const QStringList &inputPaths) {
 QString makeTemporaryPath(const QString &finalPath) {
     const QFileInfo info(finalPath);
     const auto extension = info.suffix().isEmpty() ? QString("mp4") : info.suffix();
-    const auto uuid = QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
+    const auto shortBase = info.completeBaseName().left(32);
+    const auto shortId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12).toLower();
     return QDir(info.absolutePath())
-        .filePath(QString(".%1.dogsc-export-%2.tmp.%3").arg(info.completeBaseName(), uuid, extension));
+        .filePath(QString(".%1.dogsc-export-%2.tmp.%3").arg(shortBase, shortId, extension));
 }
 void promote(const QString &temporaryPath, const QString &finalPath) {
 #ifdef Q_OS_WIN
     const auto from = QDir::toNativeSeparators(temporaryPath).toStdWString();
     const auto to = QDir::toNativeSeparators(finalPath).toStdWString();
-    const BOOL ok = QFileInfo::exists(finalPath)
-                        ? ReplaceFileW(to.c_str(), from.c_str(), nullptr,
-                                       REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)
-                        : MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH);
-    if (!ok)
-        throw std::runtime_error(
-            QString("系统错误 %1").arg(GetLastError()).toStdString());
+    DWORD lastErr = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const BOOL ok = MoveFileExW(from.c_str(), to.c_str(),
+                                    MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING);
+        if (ok)
+            return;
+        lastErr = GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED &&
+            lastErr != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        Sleep(25u * static_cast<DWORD>(attempt + 1));
+    }
+    throw std::runtime_error(
+        QString("系统错误 %1").arg(lastErr).toStdString());
 #else
     QFile::remove(finalPath);
     if (!QFile::rename(temporaryPath, finalPath))

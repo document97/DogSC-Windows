@@ -7,10 +7,18 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace dogsc {
 namespace {
@@ -23,11 +31,9 @@ bool overlapsSpan(double itemStart, double itemEnd, double spanStart, double spa
 }
 
 void touchFileMtime(const QString &path) {
-    QFile f(path);
-    if (f.open(QIODevice::ReadWrite)) {
-        f.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
-        f.close();
-    }
+    // Avoid opening cached files ReadWrite on cache hits (which takes a write-share lock
+    // on Windows and fails on read-only cache entries).
+    Q_UNUSED(path);
 }
 } // namespace
 
@@ -235,11 +241,13 @@ QString PreparedVideoCache::metaPathFor(const QString &entryPath) {
 void PreparedVideoCache::writeProjectMeta(const QString &entryPath, const QString &projectTag) {
     if (entryPath.isEmpty() || projectTag.trimmed().isEmpty())
         return;
-    QFile f(metaPathFor(entryPath));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        f.write(projectTag.trimmed().toUtf8());
-        f.close();
-    }
+    const QByteArray bytes = projectTag.trimmed().toUtf8();
+    QSaveFile f(metaPathFor(entryPath));
+    f.setDirectWriteFallback(false);
+    if (f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size())
+        f.commit();
+    else
+        f.cancelWriting();
 }
 
 QString PreparedVideoCache::readProjectMeta(const QString &entryPath) {
@@ -281,15 +289,40 @@ QString PreparedVideoCache::store(const QString &fingerprint, const QString &sou
         return {};
     QDir().mkpath(m_rootDir);
     const QString targetPath = entryPathFor(fingerprint);
-    const QString tempPath = targetPath + QStringLiteral(".tmp");
-    QFile::remove(tempPath);
-    if (!QFile::copy(sourceFilePath, tempPath))
+    const QString tempPath = QDir(m_rootDir).filePath(
+        QStringLiteral(".cache-%1.tmp")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12)));
+    if (!QFile::copy(sourceFilePath, tempPath)) {
+        QFile::remove(tempPath);
         return {};
+    }
+#ifdef Q_OS_WIN
+    const auto fromW = QDir::toNativeSeparators(tempPath).toStdWString();
+    const auto toW = QDir::toNativeSeparators(targetPath).toStdWString();
+    bool promoted = false;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (MoveFileExW(fromW.c_str(), toW.c_str(),
+                        MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING)) {
+            promoted = true;
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED &&
+            err != ERROR_LOCK_VIOLATION)
+            break;
+        Sleep(25u * static_cast<DWORD>(attempt + 1));
+    }
+    if (!promoted) {
+        QFile::remove(tempPath);
+        return {};
+    }
+#else
     QFile::remove(targetPath);
     if (!QFile::rename(tempPath, targetPath)) {
         QFile::remove(tempPath);
         return {};
     }
+#endif
     writeProjectMeta(targetPath, projectTag);
     if (maxBytes > 0)
         pruneToLimit(maxBytes);
@@ -303,31 +336,20 @@ bool PreparedVideoCache::storeSpanFrames(const QString &spanFingerprint, int wid
         return false;
     QDir().mkpath(spansDirectory());
     const QString targetPath = spanEntryPathFor(spanFingerprint);
-    const QString tempPath = targetPath + QStringLiteral(".tmp");
-    QFile::remove(tempPath);
-    {
-        QFile out(tempPath);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-            return false;
-        QDataStream ds(&out);
-        ds.setVersion(QDataStream::Qt_6_5);
-        ds << kSpanMagic << kSpanVersion << qint32(width) << qint32(height) << qint32(fps)
-           << qint32(nv12Frames.size());
-        for (const QByteArray &raw : nv12Frames) {
-            const QByteArray compressed = qCompress(raw, 1);
-            ds << compressed;
-        }
-        if (ds.status() != QDataStream::Ok) {
-            out.close();
-            QFile::remove(tempPath);
-            return false;
-        }
-        out.flush();
-        out.close();
+    QSaveFile out(targetPath);
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly))
+        return false;
+    QDataStream ds(&out);
+    ds.setVersion(QDataStream::Qt_6_5);
+    ds << kSpanMagic << kSpanVersion << qint32(width) << qint32(height) << qint32(fps)
+       << qint32(nv12Frames.size());
+    for (const QByteArray &raw : nv12Frames) {
+        const QByteArray compressed = qCompress(raw, 1);
+        ds << compressed;
     }
-    QFile::remove(targetPath);
-    if (!QFile::rename(tempPath, targetPath)) {
-        QFile::remove(tempPath);
+    if (ds.status() != QDataStream::Ok || !out.commit()) {
+        out.cancelWriting();
         return false;
     }
     writeProjectMeta(targetPath, projectTag);
@@ -349,13 +371,10 @@ bool PreparedVideoCache::storeMotionFrame(const QString &motionFingerprint, cons
         return false;
     QDir().mkpath(motionDirectory());
     const QString targetPath = motionEntryPathFor(motionFingerprint);
-    const QString tempPath = targetPath + QStringLiteral(".tmp");
-    QFile::remove(tempPath);
-    if (!argbFrame.save(tempPath, "PNG"))
-        return false;
-    QFile::remove(targetPath);
-    if (!QFile::rename(tempPath, targetPath)) {
-        QFile::remove(tempPath);
+    QSaveFile out(targetPath);
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly) || !argbFrame.save(&out, "PNG") || !out.commit()) {
+        out.cancelWriting();
         return false;
     }
     writeProjectMeta(targetPath, projectTag);

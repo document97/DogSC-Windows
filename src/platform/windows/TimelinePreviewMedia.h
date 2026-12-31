@@ -34,12 +34,16 @@ class TimelinePreviewMediaError : public std::runtime_error {
 class CameraLetterboxAnalysisCache {
   public:
     using Analyzer = std::function<std::optional<NormalizedCrop>(const QString &path)>;
+    using CancellableAnalyzer = std::function<std::optional<NormalizedCrop>(
+        const QString &path, const std::function<bool()> &cancelled)>;
     explicit CameraLetterboxAnalysisCache(Analyzer analyzer, int limit = 8);
+    explicit CameraLetterboxAnalysisCache(CancellableAnalyzer analyzer, int limit = 8);
     static CameraLetterboxAnalysisCache &shared();
-    std::optional<NormalizedCrop> value(const QString &path);
+    std::optional<NormalizedCrop> value(const QString &path,
+                                        const std::function<bool()> &cancelled = {});
 
   private:
-    Analyzer m_analyzer;
+    CancellableAnalyzer m_analyzer;
     int m_limit;
     std::mutex m_mutex;
     std::map<QString, std::shared_future<std::optional<NormalizedCrop>>> m_tasks;
@@ -48,7 +52,8 @@ class CameraLetterboxAnalysisCache {
 
 // Samples nine frames at 10%...90% of the asset duration with the preferred
 // track transform applied and a 640 px bound, then picks the stable crop.
-std::optional<NormalizedCrop> analyzeCameraLetterbox(const QString &path);
+std::optional<NormalizedCrop> analyzeCameraLetterbox(const QString &path,
+                                                     const std::function<bool()> &cancelled = {});
 
 // Caches BS.1770-4 microphone calibration gain AND VAD speech activity ranges per
 // file version in a single decode pass so preview and export apply identical
@@ -62,23 +67,30 @@ class MicrophoneLoudnessCache {
   public:
     using Analyzer = std::function<float(const QString &path)>;
     using FullAnalyzer = std::function<MicrophoneAudioAnalysis(const QString &path)>;
+    using CancellableFullAnalyzer = std::function<MicrophoneAudioAnalysis(
+        const QString &path, const std::function<bool()> &cancelled)>;
     explicit MicrophoneLoudnessCache(Analyzer analyzer, int limit = 8);
     explicit MicrophoneLoudnessCache(FullAnalyzer analyzer, int limit = 8);
+    explicit MicrophoneLoudnessCache(CancellableFullAnalyzer analyzer, int limit = 8);
     static MicrophoneLoudnessCache &shared();
-    float gain(const QString &path);
-    QVector<std::pair<double, double>> speechRanges(const QString &path);
-    MicrophoneAudioAnalysis analysis(const QString &path);
+    float gain(const QString &path, const std::function<bool()> &cancelled = {});
+    QVector<std::pair<double, double>> speechRanges(const QString &path,
+                                                    const std::function<bool()> &cancelled = {});
+    MicrophoneAudioAnalysis analysis(const QString &path,
+                                     const std::function<bool()> &cancelled = {});
 
   private:
-    FullAnalyzer m_analyzer;
+    CancellableFullAnalyzer m_analyzer;
     int m_limit;
     std::mutex m_mutex;
     std::map<QString, std::shared_future<MicrophoneAudioAnalysis>> m_tasks;
     QStringList m_order;
 };
 
-MicrophoneAudioAnalysis analyzeMicrophoneAudio(const QString &path);
-float analyzeMicrophoneCalibrationGain(const QString &path);
+MicrophoneAudioAnalysis analyzeMicrophoneAudio(const QString &path,
+                                               const std::function<bool()> &cancelled = {});
+float analyzeMicrophoneCalibrationGain(const QString &path,
+                                       const std::function<bool()> &cancelled = {});
 
 EditorPreparedMediaPayload
 prepareTimelinePreviewMedia(const EditorMediaRequest &, const std::function<bool()> &cancelled,

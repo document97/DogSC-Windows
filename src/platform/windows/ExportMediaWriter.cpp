@@ -1,5 +1,6 @@
 #include "ExportMediaWriter.h"
 #include "D3D11HardwareAdapter.h"
+#include "MfByteStreamUtil.h"
 #include "editor/EditorExport.h"
 #include <QtConcurrent>
 #include <algorithm>
@@ -135,8 +136,6 @@ struct ExportMediaWriter::State {
 ExportMediaWriter::ExportMediaWriter(const QString &path, std::optional<ExportVideoFormat> video,
                                      std::optional<ExportAudioFormat> audio)
     : d(std::make_unique<State>()) {
-    const auto filename = path.toStdWString();
-
     auto initWriter = [&](bool useD3DHardware) -> bool {
         d->releaseVideoHardware();
         com_ptr<IMFAttributes> attributes;
@@ -164,8 +163,7 @@ ExportMediaWriter::ExportMediaWriter(const QString &path, std::optional<ExportVi
         // MF_MPEG4SINK_MOOV_BEFORE_MDAT wrote files without a valid media data
         // box here; the header is relocated after finishing instead
         // (relocateIsoMovieHeader).
-        if (FAILED(MFCreateSinkWriterFromURL(filename.c_str(), nullptr, attributes.get(),
-                                             d->writer.put()))) {
+        if (FAILED(createMfSinkWriter(path, attributes.get(), d->writer.put()))) {
             if (useD3DHardware)
                 return false;
             throw ExportError::failed("无法创建输出文件");
@@ -493,8 +491,12 @@ void ExportMediaWriter::finish() {
     if (d->finished)
         return;
     d->finished = true;
+    struct ReleaseGuard {
+        State *state;
+        ~ReleaseGuard() {
+            state->releaseVideoHardware();
+        }
+    } releaseGuard{d.get()};
     check(d->writer->Finalize(), "编码器结束异常");
-    // Releasing the sink closes the file for the header relocation.
-    d->releaseVideoHardware();
 }
 } // namespace dogsc

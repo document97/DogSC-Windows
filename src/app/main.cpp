@@ -29,6 +29,8 @@
 #include <QQuickWindow>
 #include <QThread>
 #include <QTimer>
+#include <memory>
+#include <mutex>
 
 namespace {
 // image://appicon/<executable path>: the icon the shell shows for a program.
@@ -45,46 +47,48 @@ class ApplicationIconProvider : public QQuickImageProvider {
     }
 };
 
+struct CachedImageSlot {
+    std::mutex mutex;
+    QImage image;
+};
+
 // image://completion/<serial>: the finished take's first frame.
 class CompletionPreviewProvider : public QQuickImageProvider {
   public:
-    explicit CompletionPreviewProvider(dogsc::RecorderModel *recorder)
-        : QQuickImageProvider(QQuickImageProvider::Image), m_recorder(recorder) {}
+    explicit CompletionPreviewProvider(std::shared_ptr<CachedImageSlot> slot)
+        : QQuickImageProvider(QQuickImageProvider::Image), m_slot(std::move(slot)) {}
     QImage requestImage(const QString &, QSize *size, const QSize &) override {
         QImage image;
-        // Image providers run on the loader thread; the image is read on the GUI thread.
-        const auto read = [&] { image = m_recorder->completedPreviewImage(); };
-        if (QThread::currentThread() == m_recorder->thread())
-            read();
-        else
-            QMetaObject::invokeMethod(m_recorder, read, Qt::BlockingQueuedConnection);
+        if (m_slot) {
+            std::lock_guard lock(m_slot->mutex);
+            image = m_slot->image;
+        }
         if (size)
             *size = image.size();
         return image;
     }
 
   private:
-    dogsc::RecorderModel *m_recorder;
+    std::shared_ptr<CachedImageSlot> m_slot;
 };
 // image://editor-resting/<serial>: the frosted paused frame shown while the editor sleeps.
 class EditorRestingCoverProvider : public QQuickImageProvider {
   public:
-    explicit EditorRestingCoverProvider(dogsc::EditorWindowController *editor)
-        : QQuickImageProvider(QQuickImageProvider::Image), m_editor(editor) {}
+    explicit EditorRestingCoverProvider(std::shared_ptr<CachedImageSlot> slot)
+        : QQuickImageProvider(QQuickImageProvider::Image), m_slot(std::move(slot)) {}
     QImage requestImage(const QString &, QSize *size, const QSize &) override {
         QImage image;
-        const auto read = [&] { image = m_editor->frostedRestingImage(); };
-        if (QThread::currentThread() == m_editor->thread())
-            read();
-        else
-            QMetaObject::invokeMethod(m_editor, read, Qt::BlockingQueuedConnection);
+        if (m_slot) {
+            std::lock_guard lock(m_slot->mutex);
+            image = m_slot->image;
+        }
         if (size)
             *size = image.size();
         return image;
     }
 
   private:
-    dogsc::EditorWindowController *m_editor;
+    std::shared_ptr<CachedImageSlot> m_slot;
 };
 // image://wallpaper-thumb/<encoded-path>: async thumbnail decoded via SystemWallpaperThumbnailLoader.
 class WallpaperThumbnailProvider : public QQuickImageProvider {
@@ -225,10 +229,32 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("onboarding"), &onboarding);
     engine.rootContext()->setContextProperty(QStringLiteral("recorderWindows"), &recorderWindows);
     engine.rootContext()->setContextProperty(QStringLiteral("selectionGeometry"), &selectionGeometry);
+    auto completionSlot = std::make_shared<CachedImageSlot>();
+    auto syncCompletion = [completionSlot, &recorder] {
+        const QImage img = recorder.completedPreviewImage();
+        std::lock_guard lock(completionSlot->mutex);
+        completionSlot->image = img;
+    };
+    syncCompletion();
+    QObject::connect(&recorder, &dogsc::RecorderModel::changed, &app, syncCompletion);
+
+    auto restingSlot = std::make_shared<CachedImageSlot>();
+    auto syncResting = [restingSlot, &editorController] {
+        const QImage img = editorController.frostedRestingImage();
+        std::lock_guard lock(restingSlot->mutex);
+        restingSlot->image = img;
+    };
+    syncResting();
+    QObject::connect(&editorController, &dogsc::EditorWindowController::restingCoverChanged, &app,
+                     syncResting);
+    QObject::connect(&editorController, &dogsc::EditorWindowController::sessionChanged, &app,
+                     syncResting);
+
     engine.addImageProvider(QStringLiteral("appicon"), new ApplicationIconProvider);
-    engine.addImageProvider(QStringLiteral("completion"), new CompletionPreviewProvider(&recorder));
+    engine.addImageProvider(QStringLiteral("completion"),
+                            new CompletionPreviewProvider(completionSlot));
     engine.addImageProvider(QStringLiteral("editor-resting"),
-                            new EditorRestingCoverProvider(&editorController));
+                            new EditorRestingCoverProvider(restingSlot));
     engine.addImageProvider(QStringLiteral("wallpaper-thumb"), new WallpaperThumbnailProvider);
 
     // Recording completion hands off directly to the editor window after flushing any open project.

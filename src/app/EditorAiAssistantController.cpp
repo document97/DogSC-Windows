@@ -6,6 +6,8 @@
 #include "core/SpeechAnalysis.h"
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <memory>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -13,6 +15,8 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFutureWatcher>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -24,8 +28,17 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
+#include <QtConcurrent/QtConcurrentRun>
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shlobj.h>
+#endif
 
 namespace dogsc {
 namespace {
@@ -87,6 +100,7 @@ void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *m
                                        EditorPlaybackController *playback,
                                        EditorTimelineController *timeline,
                                        const QString &packagePath) {
+    ++m_sessionGeneration;
     cancelRequest();
     if (m_storeHistoryConnection)
         disconnect(m_storeHistoryConnection);
@@ -127,6 +141,7 @@ void EditorAiAssistantController::bind(EditorStore *store, EditorMediaSession *m
 }
 
 void EditorAiAssistantController::unbind() {
+    ++m_sessionGeneration;
     cancelRequest();
     if (m_storeHistoryConnection)
         disconnect(m_storeHistoryConnection);
@@ -252,17 +267,32 @@ void EditorAiAssistantController::refreshCliAvailability() {
 }
 
 void EditorAiAssistantController::checkCliUpdate(const QString &providerId) {
+    ++m_cliUpdateGeneration;
+    if (m_cliUpdateProcess) {
+        QProcess *oldProc = m_cliUpdateProcess;
+        m_cliUpdateProcess = nullptr;
+        oldProc->disconnect(this);
+        if (oldProc->state() != QProcess::NotRunning) {
+            oldProc->kill();
+            oldProc->waitForFinished(1000);
+        }
+        oldProc->deleteLater();
+    }
+    const quint64 gen = m_cliUpdateGeneration;
     const QString target = providerId.trimmed().isEmpty() ? provider() : providerId.trimmed();
     m_cliUpdateState = QStringLiteral("checking");
     m_cliUpdateMessage = QStringLiteral("正在检测 %1 CLI 状态…").arg(target);
     emit cliUpdateChanged();
     emit stateChanged();
 
-    auto finish = [this](const QString &state, const QString &message) {
-        m_cliUpdateState = state;
-        m_cliUpdateMessage = message;
-        emit cliUpdateChanged();
-        emit stateChanged();
+    QPointer<EditorAiAssistantController> weak(this);
+    auto finish = [weak, gen](const QString &state, const QString &message) {
+        if (!weak || weak->m_cliUpdateGeneration != gen)
+            return;
+        weak->m_cliUpdateState = state;
+        weak->m_cliUpdateMessage = message;
+        emit weak->cliUpdateChanged();
+        emit weak->stateChanged();
     };
     if (cliUpdateRunner) {
         cliUpdateRunner(target, finish);
@@ -286,14 +316,44 @@ void EditorAiAssistantController::checkCliUpdate(const QString &providerId) {
         return;
     }
     auto *proc = new QProcess(this);
+    m_cliUpdateProcess = proc;
+    proc->setWorkingDirectory(QDir::tempPath());
     proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(proc, &QProcess::errorOccurred, this, [proc, finish](QProcess::ProcessError) {
+    auto handled = std::make_shared<bool>(false);
+    auto *timeoutTimer = new QTimer(proc);
+    timeoutTimer->setSingleShot(true);
+    connect(timeoutTimer, &QTimer::timeout, this, [weak, proc, handled, finish, target] {
+        if (*handled)
+            return;
+        *handled = true;
+        if (weak && weak->m_cliUpdateProcess == proc)
+            weak->m_cliUpdateProcess = nullptr;
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(1000);
+        }
+        proc->deleteLater();
+        finish(QStringLiteral("failed"), QStringLiteral("%1 检测超时").arg(target));
+    });
+    connect(proc, &QProcess::errorOccurred, this, [weak, proc, timeoutTimer, handled, finish](QProcess::ProcessError) {
+        if (*handled)
+            return;
+        *handled = true;
+        timeoutTimer->stop();
+        if (weak && weak->m_cliUpdateProcess == proc)
+            weak->m_cliUpdateProcess = nullptr;
         const QString err = proc->errorString();
         proc->deleteLater();
         finish(QStringLiteral("failed"), QStringLiteral("检测失败：%1").arg(err));
     });
     connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [proc, finish, target](int exitCode, QProcess::ExitStatus) {
+            [weak, proc, timeoutTimer, handled, finish, target](int exitCode, QProcess::ExitStatus) {
+                if (*handled)
+                    return;
+                *handled = true;
+                timeoutTimer->stop();
+                if (weak && weak->m_cliUpdateProcess == proc)
+                    weak->m_cliUpdateProcess = nullptr;
                 const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
                 proc->deleteLater();
                 if (exitCode == 0) {
@@ -306,6 +366,7 @@ void EditorAiAssistantController::checkCliUpdate(const QString &providerId) {
                            QStringLiteral("%1 检测返回错误（退出码 %2）").arg(target).arg(exitCode));
                 }
             });
+    timeoutTimer->start(10000);
     proc->start(exe, {QStringLiteral("--version")});
 }
 
@@ -335,13 +396,18 @@ void EditorAiAssistantController::saveConversation() const {
     const QString path = conversationFilePath();
     if (path.isEmpty())
         return;
-    QDir().mkpath(QFileInfo(path).absolutePath());
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return;
     QJsonArray arr;
     for (const auto &v : m_messages)
         arr.append(QJsonObject::fromVariantMap(v.toMap()));
-    QFile f(path);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    const QByteArray payload = QJsonDocument(arr).toJson(QJsonDocument::Indented);
+    QSaveFile f(path);
+    f.setDirectWriteFallback(false);
+    if (f.open(QIODevice::WriteOnly) && f.write(payload) == payload.size())
+        f.commit();
+    else
+        f.cancelWriting();
 }
 
 void EditorAiAssistantController::appendMessage(const QString &role, const QString &text,
@@ -467,6 +533,17 @@ void EditorAiAssistantController::cancelRequest() {
         }
         m_cliProcess->deleteLater();
         m_cliProcess = nullptr;
+    }
+    ++m_cliUpdateGeneration;
+    if (m_cliUpdateProcess) {
+        QProcess *oldUpdate = m_cliUpdateProcess;
+        m_cliUpdateProcess = nullptr;
+        oldUpdate->disconnect(this);
+        if (oldUpdate->state() != QProcess::NotRunning) {
+            oldUpdate->kill();
+            oldUpdate->waitForFinished(1000);
+        }
+        oldUpdate->deleteLater();
     }
     m_streamingMessageIndex = -1;
     if (m_timeline)
@@ -669,10 +746,11 @@ void EditorAiAssistantController::sendCliPrompt(const QString &prompt) {
     auto *proc = new QProcess(this);
     m_cliProcess = proc;
     proc->setProcessChannelMode(QProcess::MergedChannels);
-    if (!m_packagePath.isEmpty())
-        proc->setWorkingDirectory(m_packagePath);
+    proc->setWorkingDirectory(QDir::tempPath());
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (!m_packagePath.isEmpty())
+        env.insert(QStringLiteral("DOGSC_PROJECT_PATH"), m_packagePath);
     if (m_bridge && m_bridge->isRunning()) {
         env.insert(QStringLiteral("DOGSC_BRIDGE_URL"), m_bridge->endpointUrl());
         env.insert(QStringLiteral("DOGSC_BRIDGE_TOKEN"), m_bridge->token());
@@ -1380,14 +1458,24 @@ bool EditorAiAssistantController::revealLocalFile(const QString &path) const {
         return false;
     const QString native = QDir::toNativeSeparators(resolved);
     if (QFileInfo::exists(resolved)) {
-        return QProcess::startDetached(QStringLiteral("explorer.exe"),
-                                       {QStringLiteral("/select,") + native});
+#ifdef Q_OS_WIN
+        PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(reinterpret_cast<LPCWSTR>(native.utf16()));
+        if (pidl) {
+            const HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+            CoTaskMemFree(pidl);
+            if (SUCCEEDED(hr))
+                return true;
+        }
+        return QDesktopServices::openUrl(
+            QUrl::fromLocalFile(QFileInfo(resolved).dir().absolutePath()));
+#else
+        return QDesktopServices::openUrl(
+            QUrl::fromLocalFile(QFileInfo(resolved).dir().absolutePath()));
+#endif
     }
     const QString parentDir = QFileInfo(resolved).dir().absolutePath();
-    if (QDir(parentDir).exists()) {
-        return QProcess::startDetached(QStringLiteral("explorer.exe"),
-                                       {QDir::toNativeSeparators(parentDir)});
-    }
+    if (QDir(parentDir).exists())
+        return QDesktopServices::openUrl(QUrl::fromLocalFile(parentDir));
     return false;
 }
 
@@ -1402,6 +1490,45 @@ bool EditorAiAssistantController::copyLocalFilePath(const QString &path) const {
     return false;
 }
 
+void EditorAiAssistantController::transcribeProjectSpeechUrl(const QUrl &srtUrl) {
+    transcribeProjectSpeech(srtUrl.isLocalFile() ? srtUrl.toLocalFile() : srtUrl.toString());
+}
+
+void EditorAiAssistantController::finishSpeechTranscription(
+    quint64 expectedGeneration, const QString &expectedPackagePath,
+    const QVector<SubtitleCue> &rawCues, const QString &err, bool alreadyAligned) {
+    if (m_sessionGeneration != expectedGeneration || !m_store ||
+        m_packagePath != expectedPackagePath) {
+        return;
+    }
+    m_transcribingSpeech = false;
+    if (!err.isEmpty()) {
+        m_speechReviewSummary = err;
+        emit speechReviewChanged();
+        return;
+    }
+    const RecorderProject currentProj = m_store->project();
+    const QVector<SubtitleCue> merged =
+        alreadyAligned
+            ? rawCues
+            : SpeechAnalysis::alignSubtitlesPreservingEdits(currentProj.timeline.subtitleCues,
+                                                            rawCues);
+    if (merged.isEmpty()) {
+        m_speechReviewSummary = QStringLiteral("未解析到有效字幕条目。");
+        emit speechReviewChanged();
+        return;
+    }
+    ProjectTimeline updatedTimeline = currentProj.timeline;
+    updatedTimeline.subtitleCues = merged;
+    m_store->replaceTimeline(updatedTimeline, QStringLiteral("导入/转写字幕"));
+    m_lastEditCanUndo = m_store->canUndo();
+    m_lastAiEditRevision = m_store->revision();
+    m_speechReviewSummary =
+        QStringLiteral("已同步 %1 条字幕（保留已手动编辑条目）。").arg(merged.size());
+    emit stateChanged();
+    emit speechReviewChanged();
+}
+
 void EditorAiAssistantController::transcribeProjectSpeech(const QString &optionalSrtPath) {
     if (!m_store || m_transcribingSpeech)
         return;
@@ -1412,60 +1539,83 @@ void EditorAiAssistantController::transcribeProjectSpeech(const QString &optiona
     if (localPath.startsWith(QLatin1String("file:"), Qt::CaseInsensitive))
         localPath = QUrl(localPath).toLocalFile();
 
+    const quint64 expectedGen = m_sessionGeneration;
+    const QString expectedPkg = m_packagePath;
     const RecorderProject proj = m_store->project();
-    QString err;
-    QVector<SubtitleCue> merged;
 
     if (!localPath.isEmpty()) {
-        merged = WindowsSpeechTranscriber::importSrtFile(localPath, proj.timeline.subtitleCues, &err);
-    } else {
-        const AsrAvailability asr = WindowsSpeechTranscriber::probeAvailability(m_preferences);
-        QString audioPath;
-        if (proj.media && proj.media->microphone && !proj.media->microphone->relativePath.isEmpty())
-            audioPath = QDir(m_packagePath).filePath(proj.media->microphone->relativePath);
-        if ((audioPath.isEmpty() || !QFileInfo::exists(audioPath)) && proj.media)
-            audioPath = QDir(m_packagePath).filePath(proj.media->screen.relativePath);
-        if (!QFileInfo::exists(audioPath)) {
-            err = QStringLiteral("未找到可转写的音频或录屏素材文件。");
-        } else if (asr.effectiveBackend == QLatin1String("whisperApi") && m_preferences) {
-            const QString baseUrl = m_preferences->asrApiUrl().isEmpty()
-                                        ? m_preferences->aiApiBaseUrl()
-                                        : m_preferences->asrApiUrl();
-            const auto raw = WindowsSpeechTranscriber::transcribeWithWhisperApi(
-                audioPath, baseUrl, m_preferences->aiApiKey(), m_preferences->asrModel(), {}, &err);
-            if (err.isEmpty())
-                merged = SpeechAnalysis::alignSubtitlesPreservingEdits(proj.timeline.subtitleCues, raw);
-        } else if (asr.effectiveBackend == QLatin1String("whisperCli") && !asr.whisperCliPath.isEmpty()) {
-            const auto raw = WindowsSpeechTranscriber::transcribeWithWhisperCli(
-                audioPath, asr.whisperCliPath, {}, {}, &err);
-            if (err.isEmpty())
-                merged = SpeechAnalysis::alignSubtitlesPreservingEdits(proj.timeline.subtitleCues, raw);
-        } else {
-            err = QStringLiteral(
-                "未配置语音转写服务：可在「设置 → AI」配置 Whisper API / whisper-cli，或直接点击「导入 SRT」。");
-        }
+        QString err;
+        const QVector<SubtitleCue> merged =
+            WindowsSpeechTranscriber::importSrtFile(localPath, proj.timeline.subtitleCues, &err);
+        finishSpeechTranscription(expectedGen, expectedPkg, merged, err, /*alreadyAligned=*/true);
+        return;
     }
 
-    m_transcribingSpeech = false;
-    if (!err.isEmpty()) {
-        m_speechReviewSummary = err;
-        emit speechReviewChanged();
+    const AsrAvailability asr = WindowsSpeechTranscriber::probeAvailability(m_preferences);
+    QString audioPath;
+    if (proj.media && proj.media->microphone && !proj.media->microphone->relativePath.isEmpty())
+        audioPath = QDir(m_packagePath).filePath(proj.media->microphone->relativePath);
+    if ((audioPath.isEmpty() || !QFileInfo::exists(audioPath)) && proj.media)
+        audioPath = QDir(m_packagePath).filePath(proj.media->screen.relativePath);
+    if (!QFileInfo::exists(audioPath)) {
+        finishSpeechTranscription(expectedGen, expectedPkg, {},
+                                  QStringLiteral("未找到可转写的音频或录屏素材文件。"), true);
         return;
     }
-    if (merged.isEmpty()) {
-        m_speechReviewSummary = QStringLiteral("未解析到有效字幕条目。");
-        emit speechReviewChanged();
+
+    QPointer<EditorAiAssistantController> weak(this);
+    if (asr.effectiveBackend == QLatin1String("whisperApi") && m_preferences) {
+        const QString baseUrl = m_preferences->asrApiUrl().isEmpty()
+                                    ? m_preferences->aiApiBaseUrl()
+                                    : m_preferences->asrApiUrl();
+        WindowsSpeechTranscriber::transcribeWithWhisperApiAsync(
+            &m_nam, audioPath, baseUrl, m_preferences->aiApiKey(), m_preferences->asrModel(), {},
+            [weak, expectedGen, expectedPkg](QVector<SubtitleCue> raw, QString apiErr) {
+                if (!weak)
+                    return;
+                weak->finishSpeechTranscription(expectedGen, expectedPkg, raw, apiErr,
+                                                /*alreadyAligned=*/false);
+            });
         return;
     }
-    ProjectTimeline updatedTimeline = proj.timeline;
-    updatedTimeline.subtitleCues = merged;
-    m_store->replaceTimeline(updatedTimeline, QStringLiteral("导入/转写字幕"));
-    m_lastEditCanUndo = m_store->canUndo();
-    m_lastAiEditRevision = m_store->revision();
-    m_speechReviewSummary =
-        QStringLiteral("已同步 %1 条字幕（保留已手动编辑条目）。").arg(merged.size());
-    emit stateChanged();
-    emit speechReviewChanged();
+
+    if (asr.effectiveBackend == QLatin1String("whisperCli") && !asr.whisperCliPath.isEmpty()) {
+        struct CliTranscribeResult {
+            QVector<SubtitleCue> cues;
+            QString error;
+        };
+        const QString cliPathCopy = asr.whisperCliPath;
+        auto *watcher = new QFutureWatcher<CliTranscribeResult>(this);
+        connect(watcher, &QFutureWatcher<CliTranscribeResult>::finished, this,
+                [weak, watcher, expectedGen, expectedPkg] {
+                    const CliTranscribeResult res = watcher->result();
+                    watcher->deleteLater();
+                    if (!weak)
+                        return;
+                    weak->finishSpeechTranscription(expectedGen, expectedPkg, res.cues, res.error,
+                                                    /*alreadyAligned=*/false);
+                });
+        watcher->setFuture(QtConcurrent::run([audioPath, cliPathCopy]() -> CliTranscribeResult {
+            CliTranscribeResult out;
+            try {
+                out.cues = WindowsSpeechTranscriber::transcribeWithWhisperCli(
+                    audioPath, cliPathCopy, {}, {}, &out.error);
+            } catch (const std::exception &e) {
+                out.error = QStringLiteral("本地 Whisper CLI 转写异常：%1")
+                                .arg(QString::fromUtf8(e.what()));
+            } catch (...) {
+                out.error = QStringLiteral("本地 Whisper CLI 转写发生未知异常。");
+            }
+            return out;
+        }));
+        return;
+    }
+
+    finishSpeechTranscription(
+        expectedGen, expectedPkg, {},
+        QStringLiteral(
+            "未配置语音转写服务：可在「设置 → AI」配置 Whisper API / whisper-cli，或直接点击「导入 SRT」。"),
+        true);
 }
 
 } // namespace dogsc

@@ -2989,6 +2989,25 @@ class CoreTests : public QObject {
                                           : rightAfterCut.screen.opticsMagnification;
         QVERIFY(effectiveScale > 1.05 || rightAfterCut.screen.opticsMagnification > 1.05);
     }
+
+    void isoMediaTracksTruncatedTailDoesNotHang() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("truncated_tail.mp4"));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        // Valid 12-byte ftyp box followed by a truncated 3-byte trailing box header (< 8 bytes).
+        QByteArray data;
+        data.append("\x00\x00\x00\x0c", 4);
+        data.append("ftyp", 4);
+        data.append("isom", 4);
+        data.append("\x00\x00\x00", 3);
+        QCOMPARE(f.write(data), data.size());
+        f.close();
+
+        QVERIFY(!readIsoMovieTracks(path).has_value());
+        QVERIFY(!relocateIsoMovieHeader(path));
+    }
 };
 QTEST_GUILESS_MAIN(CoreTests)
 #include "CoreTests.moc"

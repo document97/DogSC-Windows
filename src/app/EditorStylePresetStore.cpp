@@ -4,6 +4,8 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QUuid>
+#include "storage/ProjectStore.h"
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -75,13 +77,21 @@ ScenePresetBackgroundAsset::retain(const QString &sourcePath, bool isVideo,
     if (!dir.exists() && !dir.mkpath(QStringLiteral(".")))
         return std::nullopt;
 
-    const QString ext = QFileInfo(sourcePath).suffix().toLower();
+    const QFileInfo srcInfo(sourcePath);
+    const QString ext = srcInfo.suffix().toLower();
     const QString hashHex = QString::fromLatin1(hasher.result().toHex().left(24));
     const QString fileName = ext.isEmpty() ? hashHex : (hashHex + QLatin1Char('.') + ext);
     const QString dstPath = dir.filePath(fileName);
-    if (!QFileInfo::exists(dstPath)) {
-        if (!QFile::copy(sourcePath, dstPath))
+    const QFileInfo dstInfo(dstPath);
+    if (!dstInfo.exists() || !dstInfo.isFile() || dstInfo.size() != srcInfo.size()) {
+        const QString tempPath = dir.filePath(
+            QStringLiteral(".preset-%1.tmp")
+                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12)));
+        if (!QFile::copy(sourcePath, tempPath) ||
+            !ProjectStore::replaceFileAtomically(tempPath, dstPath)) {
+            QFile::remove(tempPath);
             return std::nullopt;
+        }
     }
     return ScenePresetBackgroundAsset{fileName, isVideo};
 }

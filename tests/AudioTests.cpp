@@ -462,6 +462,25 @@ class AudioTests : public QObject {
         QVERIFY(tLate.has_value());
         QVERIFY(*tLate > 8.0 && *tLate <= 10.0 + 1e-4);
     }
+
+    void interactionSoundBankPointerStabilityAcrossAllKeys() {
+        const QStringList keys = {
+            QStringLiteral("typing.felt"),           QStringLiteral("typing.walnut"),
+            QStringLiteral("typing.laptop"),         QStringLiteral("typing.typewriter"),
+            QStringLiteral("click.quiet"),           QStringLiteral("click.crisp"),
+            QStringLiteral("click.trackpad"),        QStringLiteral("motion.bass.push"),
+            QStringLiteral("motion.bass.release"),   QStringLiteral("motion.original.push"),
+            QStringLiteral("motion.original.release"),
+        };
+        const auto &firstRef = InteractionSoundBank::takesForKey(keys.first());
+        const auto *firstPtr = &firstRef;
+        QVERIFY(!firstRef.isEmpty());
+        for (const QString &key : keys) {
+            const auto &takes = InteractionSoundBank::takesForKey(key);
+            QVERIFY2(!takes.isEmpty(), qPrintable(key));
+        }
+        QCOMPARE(&InteractionSoundBank::takesForKey(keys.first()), firstPtr);
+    }
 };
 QTEST_GUILESS_MAIN(AudioTests)
 #include "AudioTests.moc"

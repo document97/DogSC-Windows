@@ -295,7 +295,23 @@ class NativeTests : public QObject {
         QCOMPARE(red(0.9), std::optional(true));  // backward seek
         const auto frame = reader.frameAt(4.8);
         QVERIFY(frame && std::abs(frame->presentationTime100ns / 1e7 - 4.8) < 1.0 / 30 + 1e-6);
-    }};
+    }
+
+    void videoWriterAndMediaAnalyzerHandleHashAndSpacePath() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("Take #1")));
+        const QString path = dir.filePath(QStringLiteral("Take #1/clip #2.mp4"));
+        const auto stats = writeVariableFixture(path);
+        QCOMPARE(stats.frames, quint64(3));
+        QVERIFY(QFileInfo(path).size() > 0);
+        const auto probe = MediaAnalyzer::probe(path);
+        QVERIFY(probe.video.has_value());
+        QVERIFY(probe.assetDuration > 0.5);
+        VideoReader reader(path);
+        QCOMPARE(reader.size(), QSize(64, 64));
+    }
+};
 int main(int argc, char **argv) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     QGuiApplication app(argc, argv);

@@ -12,6 +12,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QUrl>
 #include <QVariantList>
 
 namespace dogsc {
@@ -145,6 +146,7 @@ class EditorAiAssistantController : public QObject {
     Q_INVOKABLE void previewSpeechReviewItem(const QString &itemId);
     Q_INVOKABLE void applySelectedSpeechCuts();
     Q_INVOKABLE void transcribeProjectSpeech(const QString &optionalSrtPath = QString());
+    Q_INVOKABLE void transcribeProjectSpeechUrl(const QUrl &srtUrl);
     Q_INVOKABLE QVariantList extractLocalFileLinks(const QString &text) const;
     Q_INVOKABLE bool openLocalFile(const QString &path) const;
     Q_INVOKABLE bool revealLocalFile(const QString &path) const;
@@ -178,6 +180,9 @@ class EditorAiAssistantController : public QObject {
     void handleLocalSmartCommand(const QString &prompt);
     void handleRemoteReply(const QString &content, int messageIndex, int turnIndex);
     void syncBridgeWithPreferences();
+    void finishSpeechTranscription(quint64 expectedGeneration, const QString &expectedPackagePath,
+                                   const QVector<SubtitleCue> &rawCues, const QString &err,
+                                   bool alreadyAligned);
 
     QPointer<EditorWindowController> m_owner;
     QPointer<AppPreferences> m_preferences;
@@ -185,10 +190,13 @@ class EditorAiAssistantController : public QObject {
     QPointer<EditorPlaybackController> m_playback;
     QPointer<EditorTimelineController> m_timeline;
     QString m_packagePath;
+    quint64 m_sessionGeneration = 0;
     std::unique_ptr<EditorAgentBridge> m_bridge;
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_activeReply;
     QPointer<QProcess> m_cliProcess;
+    QPointer<QProcess> m_cliUpdateProcess;
+    quint64 m_cliUpdateGeneration = 0;
     QByteArray m_sseBuffer;
     QByteArray m_rawResponse;
     QString m_streamingContent;

@@ -6,7 +6,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <objbase.h>
 #include <codecapi.h>
@@ -62,8 +64,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
                         !((m_audio->isFloat && m_audio->bitsPerSample == 32) ||
                           (!m_audio->isFloat && m_audio->bitsPerSample == 16))))
             m_audio.reset(); // AAC accepts 44.1/48 kHz mono or stereo only
-        create(MFStartup(MF_VERSION), "MFStartup");
-        m_started = true;
+        m_mfSession.start();
         m_device->GetImmediateContext(m_context.put());
         if (auto multithread = m_device.try_as<ID3D11Multithread>())
             multithread->SetMultithreadProtected(TRUE);
@@ -73,7 +74,9 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             throw ScreenRecorderError(ScreenRecorderError::Kind::cannotCreateWriter);
         create(MFCreateDXGIDeviceManager(&m_resetToken, m_manager.put()), "device manager");
         create(m_manager->ResetDevice(m_device.get(), m_resetToken), "device manager reset");
-        create(m_manager->OpenDeviceHandle(&m_dxgiDeviceHandle), "device manager handle");
+        HANDLE handle = nullptr;
+        create(m_manager->OpenDeviceHandle(&handle), "device manager handle");
+        m_dxgiDeviceHandle.reset(m_manager.get(), handle);
 
         winrt::com_ptr<IMFAttributes> attributes;
         create(MFCreateAttributes(attributes.put(), 6), "writer attributes");
@@ -189,13 +192,11 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         m_outputViews.clear();
         m_codecApi = nullptr;
         m_writer = nullptr;
+        m_mediaSink = nullptr;
         m_allocator = nullptr;
-        if (m_manager && m_dxgiDeviceHandle) {
-            m_manager->CloseDeviceHandle(m_dxgiDeviceHandle);
-            m_dxgiDeviceHandle = nullptr;
-        }
+        m_dxgiDeviceHandle.reset();
         m_manager = nullptr;
-        if (m_started) MFShutdown();
+        // m_mfSession destructs last so every COM/MF object releases before MFShutdown().
     }
 
     void attachWorkerThread() override {
@@ -208,6 +209,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         return m_audio.has_value();
     }
     bool start(double firstPresentationTime) override {
+        if (!m_writer) return false;
         m_firstPresentationTime = firstPresentationTime;
         m_lastKeyframeTime = firstPresentationTime;
         return succeeded(m_writer->BeginWriting(), "编码器无法开始写入");
@@ -276,7 +278,11 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         winrt::com_ptr<IMFMediaBuffer> buffer;
         if (!succeeded(MFCreateMemoryBuffer(bytes, buffer.put()), "系统声音写入失败")) return false;
         BYTE *data = nullptr;
-        buffer->Lock(&data, nullptr, nullptr);
+        const HRESULT lockHr = buffer->Lock(&data, nullptr, nullptr);
+        if (!succeeded(lockHr, "系统声音写入失败") || !data) {
+            if (SUCCEEDED(lockHr)) buffer->Unlock();
+            return false;
+        }
         auto *out = reinterpret_cast<qint16 *>(data);
         if (m_audio->isFloat) {
             const auto *in = reinterpret_cast<const float *>(pcm->data.constData());
@@ -292,22 +298,43 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         encoded->AddBuffer(buffer.get());
         encoded->SetSampleTime(ticks(presentationTime - m_firstPresentationTime));
         encoded->SetSampleDuration(ticks(double(frames) / m_audio->sampleRate));
+        if (!m_writer) return false;
         return succeeded(m_writer->WriteSample(m_audioStream, encoded.get()), "系统声音写入失败");
     }
     bool finish() override {
-        m_finishing = true;
+        m_finishing.store(true, std::memory_order_release);
+        winrt::com_ptr<IMFSinkWriter> writer;
+        {
+            std::lock_guard lock(m_lifecycleMutex);
+            writer = std::exchange(m_writer, nullptr);
+        }
+        if (!writer) return false;
         const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-        const bool ok = succeeded(m_writer->Finalize(), "编码器没有完成文件写入");
-        m_inputViews.clear();
-        m_outputViews.clear();
-        m_codecApi = nullptr;
-        m_writer = nullptr;
+        const bool ok = succeeded(writer->Finalize(), "编码器没有完成文件写入");
+        writer = nullptr;
+        {
+            std::lock_guard lock(m_lifecycleMutex);
+            m_inputViews.clear();
+            m_outputViews.clear();
+            m_codecApi = nullptr;
+            m_mediaSink = nullptr;
+        }
         if (com) CoUninitialize();
         return ok;
     }
     void cancel() override {
-        // A finalize that timed out still owns the writer on its own thread.
-        if (!m_finishing) m_writer = nullptr;
+        // Shut down the custom MP4 sink so any timed-out finalize releases the .mp4 handle immediately.
+        winrt::com_ptr<IMFMediaSink> mediaSink;
+        winrt::com_ptr<IMFSinkWriter> writer;
+        {
+            std::lock_guard lock(m_lifecycleMutex);
+            mediaSink = std::exchange(m_mediaSink, nullptr);
+            if (!m_finishing.load(std::memory_order_acquire))
+                writer = std::exchange(m_writer, nullptr);
+        }
+        if (mediaSink)
+            (void)mediaSink->Shutdown();
+        writer = nullptr;
     }
 
   private:
@@ -326,17 +353,18 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
             ~DeviceLock() {
                 if (locked && mgr && handle) mgr->UnlockDevice(handle, FALSE);
             }
-        } deviceLock{m_manager.get(), m_dxgiDeviceHandle, false};
-        if (m_manager && m_dxgiDeviceHandle) {
+        } deviceLock{m_manager.get(), m_dxgiDeviceHandle.handle, false};
+        if (m_manager && m_dxgiDeviceHandle.handle) {
             winrt::com_ptr<ID3D11Device> lockedDevice;
-            HRESULT lockHr = m_manager->LockDevice(m_dxgiDeviceHandle,
+            HRESULT lockHr = m_manager->LockDevice(m_dxgiDeviceHandle.handle,
                                                    IID_PPV_ARGS(lockedDevice.put()), TRUE);
             if (lockHr == MF_E_DXGI_NEW_VIDEO_DEVICE) {
-                m_manager->CloseDeviceHandle(m_dxgiDeviceHandle);
-                m_dxgiDeviceHandle = nullptr;
-                if (SUCCEEDED(m_manager->OpenDeviceHandle(&m_dxgiDeviceHandle))) {
-                    deviceLock.handle = m_dxgiDeviceHandle;
-                    lockHr = m_manager->LockDevice(m_dxgiDeviceHandle,
+                m_dxgiDeviceHandle.reset();
+                HANDLE newHandle = nullptr;
+                if (SUCCEEDED(m_manager->OpenDeviceHandle(&newHandle))) {
+                    m_dxgiDeviceHandle.reset(m_manager.get(), newHandle);
+                    deviceLock.handle = m_dxgiDeviceHandle.handle;
+                    lockHr = m_manager->LockDevice(m_dxgiDeviceHandle.handle,
                                                    IID_PPV_ARGS(lockedDevice.put()), TRUE);
                 }
             }
@@ -468,6 +496,34 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
         UINT subresource = 0;
         winrt::com_ptr<ID3D11VideoProcessorOutputView> view;
     };
+    struct MfSessionScope {
+        bool started = false;
+        void start() {
+            if (!started) {
+                create(MFStartup(MF_VERSION), "MFStartup");
+                started = true;
+            }
+        }
+        ~MfSessionScope() {
+            if (started) MFShutdown();
+        }
+    };
+    struct DxgiDeviceHandleScope {
+        IMFDXGIDeviceManager *manager = nullptr;
+        HANDLE handle = nullptr;
+        void reset(IMFDXGIDeviceManager *mgr = nullptr, HANDLE h = nullptr) {
+            if (manager && handle)
+                manager->CloseDeviceHandle(handle);
+            manager = mgr;
+            handle = h;
+        }
+        ~DxgiDeviceHandleScope() {
+            reset();
+        }
+    };
+    // Declared first so it constructs first and destructs LAST (after all MF/COM members).
+    MfSessionScope m_mfSession;
+    std::mutex m_lifecycleMutex;
     winrt::com_ptr<ID3D11Device> m_device;
     winrt::com_ptr<IMFMediaSink> m_mediaSink;
     winrt::com_ptr<ID3D11DeviceContext> m_context;
@@ -479,7 +535,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
     std::vector<CachedInputView> m_inputViews;
     std::vector<CachedOutputView> m_outputViews;
     winrt::com_ptr<IMFDXGIDeviceManager> m_manager;
-    HANDLE m_dxgiDeviceHandle = nullptr;
+    DxgiDeviceHandleScope m_dxgiDeviceHandle;
     UINT m_resetToken = 0;
     winrt::com_ptr<IMFSinkWriter> m_writer;
     winrt::com_ptr<ICodecAPI> m_codecApi;
@@ -490,7 +546,7 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
     std::optional<CaptureAudioFormat> m_audio;
     double m_firstPresentationTime = 0, m_lastKeyframeTime = 0;
     int m_framesSinceKeyframe = 0;
-    bool m_started = false, m_comInitialized = false, m_failed = false;
+    bool m_comInitialized = false, m_failed = false;
     std::atomic<bool> m_finishing{false};
     std::optional<QString> m_error;
 };

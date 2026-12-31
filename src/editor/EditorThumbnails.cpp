@@ -51,13 +51,27 @@ EditorMediaThumbnailDecoder::EditorMediaThumbnailDecoder(
       m_timeout(requestTimeout) {}
 
 EditorMediaThumbnailDecoder::~EditorMediaThumbnailDecoder() {
-    invalidate();
+    invalidateAndWait();
 }
 
 QImage EditorMediaThumbnailDecoder::image(const QString &source, quint64 generation,
                                           double assetTime, QSizeF maximumSize,
                                           double tolerance,
                                           const std::function<bool()> &cancelled) {
+    struct ActiveGuard {
+        EditorMediaThumbnailDecoder &owner;
+        explicit ActiveGuard(EditorMediaThumbnailDecoder &o) : owner(o) {
+            std::lock_guard lock(owner.m_mutex);
+            ++owner.m_activeCalls;
+        }
+        ~ActiveGuard() {
+            {
+                std::lock_guard lock(owner.m_mutex);
+                owner.m_activeCalls = std::max(owner.m_activeCalls - 1, 0);
+            }
+            owner.m_drained.notify_all();
+        }
+    } activeGuard(*this);
     const auto isCancelled = [&] { return cancelled && cancelled(); };
     if (isCancelled() || !std::isfinite(assetTime) || !m_factory)
         throw EditorThumbnailCancelled{};
@@ -181,6 +195,16 @@ void EditorMediaThumbnailDecoder::invalidate() {
     m_sourceGeneration.reset();
     m_cache.clear();
     m_cacheOrder.clear();
+}
+
+void EditorMediaThumbnailDecoder::waitForIdle() {
+    std::unique_lock lock(m_mutex);
+    m_drained.wait(lock, [this] { return m_activeCalls == 0; });
+}
+
+void EditorMediaThumbnailDecoder::invalidateAndWait() {
+    invalidate();
+    waitForIdle();
 }
 
 void EditorMediaThumbnailDecoder::cancelInFlightRequests() {

@@ -19,6 +19,9 @@
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
+#ifdef Q_OS_WIN
+#include <winrt/base.h>
+#endif
 namespace dogsc {
 namespace {
 QString trText(const char *key) {
@@ -686,20 +689,30 @@ void EditorWindowController::importVideoFile(const QString &filePath) {
             return {ProjectMediaExchange::importVideoAsProject(filePath, savedFolder, probeFn), {}};
         } catch (const std::exception &e) {
             return {{}, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+        } catch (const winrt::hresult_error &e) {
+            return {{}, QString::fromWCharArray(e.message().c_str())};
+#endif
+        } catch (...) {
+            return {{}, QStringLiteral("未知错误")};
         }
     }));
 }
 
 void EditorWindowController::handleDroppedUrls(const QList<QUrl> &urls) {
     emit presentWindowRequested();
+    bool handledAny = false;
     for (const QUrl &url : urls) {
         if (!url.isLocalFile())
             continue;
         const QString local = url.toLocalFile();
         const QFileInfo info(local);
         if (info.isDir()) {
-            if (info.suffix().compare(QStringLiteral("dogsc"), Qt::CaseInsensitive) == 0 ||
-                QFileInfo::exists(QDir(local).filePath(QStringLiteral("project.json")))) {
+            const QString ext = info.suffix().toLower();
+            const QDir dir(local);
+            if (ext == QLatin1String("dogsc") || ext == QLatin1String("dogscproject") ||
+                QFileInfo::exists(dir.filePath(QStringLiteral("project.json"))) ||
+                QFileInfo::exists(dir.filePath(QStringLiteral("project.previous.json")))) {
                 closeForReplacement([this, local](bool ok) {
                     if (ok)
                         openProject(local);
@@ -715,10 +728,11 @@ void EditorWindowController::handleDroppedUrls(const QList<QUrl> &urls) {
         }
         if (imageExtensions().contains(ext) && isOpen()) {
             addStickerFromFile(local);
-            return;
+            handledAny = true;
         }
     }
-    reportError(QStringLiteral("支持拖入 .dogsc 项目文件夹、视频文件（MP4/MOV/M4V/MKV/WebM/AVI）或贴图图片。"));
+    if (!handledAny)
+        reportError(QStringLiteral("支持拖入 .dogscproject / .dogsc 项目文件夹、视频文件（MP4/MOV/M4V/MKV/WebM/AVI）或贴图图片。"));
 }
 
 void EditorWindowController::refreshRecentProjects() {
@@ -741,8 +755,12 @@ void EditorWindowController::refreshRecentProjects() {
 }
 
 void EditorWindowController::requestClose() {
-    if (m_isCrossingSaveBarrier)
+    if (m_isCrossingSaveBarrier || m_isDeletingProject)
         return;
+    if (m_library && m_library->isImporting()) {
+        reportError(QStringLiteral("正在导入媒体文件，请稍后再关闭项目。"));
+        return;
+    }
     if (!isOpen()) {
         emit closeWindowRequested();
         return;
@@ -760,8 +778,8 @@ void EditorWindowController::closeForReplacement(std::function<void(bool)> compl
             completion(true);
         return;
     }
-    if (m_isCrossingSaveBarrier) {
-        reportError(QStringLiteral("请先完成当前项目的打开、保存或导出操作。"));
+    if (m_isCrossingSaveBarrier || m_isDeletingProject || (m_library && m_library->isImporting())) {
+        reportError(QStringLiteral("请先完成当前项目的打开、保存、导入或导出操作。"));
         if (completion)
             completion(false);
         return;
@@ -805,7 +823,11 @@ void EditorWindowController::flushForTermination(std::function<void(bool)> compl
 void EditorWindowController::saveNow() {
     if (!isOpen())
         return;
-    m_controller->save();
+    const QPointer<EditorWindowController> weak(this);
+    m_controller->save([weak](ProjectPersistenceResult result) {
+        if (weak && !result.error.isEmpty())
+            weak->reportError(QStringLiteral("保存失败：") + result.error);
+    });
 }
 
 bool EditorWindowController::canExportSourceMedia() const {
@@ -862,6 +884,12 @@ void EditorWindowController::exportSourceMediaToDirectory(const QString &parentF
             return {ProjectMediaExchange::exportSources(sources, title, parentFolder), {}};
         } catch (const std::exception &e) {
             return {{}, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+        } catch (const winrt::hresult_error &e) {
+            return {{}, QString::fromWCharArray(e.message().c_str())};
+#endif
+        } catch (...) {
+            return {{}, QStringLiteral("未知错误")};
         }
     }));
 }
@@ -905,10 +933,23 @@ void EditorWindowController::replaceCameraFromFile(const QString &filePath) {
                 }
                 if (!m_context || !m_context->resources.session ||
                     m_context->id != expectedSessionId ||
-                    QDir::cleanPath(m_context->resources.session->packagePath) != expectedPackage ||
+                    QDir::cleanPath(m_context->resources.session->packagePath)
+                            .compare(expectedPackage, Qt::CaseInsensitive) != 0 ||
                     !currentProject() || !currentProject()->media) {
                     QDir(res.imported->folderPath).removeRecursively();
                     return;
+                }
+
+                QString oldReplacementDir;
+                if (currentProject()->media->camera) {
+                    const QString prevRel = currentProject()->media->camera->relativePath;
+                    if (prevRel.startsWith(QStringLiteral("media/camera-replacement-"),
+                                           Qt::CaseInsensitive) &&
+                        prevRel.compare(res.imported->cameraRelativePath, Qt::CaseInsensitive) != 0) {
+                        const QString prevAbs =
+                            m_context->resources.session->recordingPath(prevRel);
+                        oldReplacementDir = QFileInfo(prevAbs).absolutePath();
+                    }
                 }
 
                 RecorderProject replacement = *currentProject();
@@ -924,6 +965,8 @@ void EditorWindowController::replaceCameraFromFile(const QString &filePath) {
                 if (m_exporter)
                     m_exporter->bind(editorStore(), m_mediaSession.get(), packagePath());
                 syncMediaPreparation();
+                if (!oldReplacementDir.isEmpty())
+                    QDir(oldReplacementDir).removeRecursively();
                 saveNow();
                 emit sessionChanged();
                 emit projectChanged();
@@ -935,6 +978,12 @@ void EditorWindowController::replaceCameraFromFile(const QString &filePath) {
             return {ProjectMediaExchange::importCameraReplacement(filePath, session), {}};
         } catch (const std::exception &e) {
             return {std::nullopt, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+        } catch (const winrt::hresult_error &e) {
+            return {std::nullopt, QString::fromWCharArray(e.message().c_str())};
+#endif
+        } catch (...) {
+            return {std::nullopt, QStringLiteral("未知错误")};
         }
     }));
 }
@@ -989,55 +1038,89 @@ void EditorWindowController::openExportFolder() {
 }
 
 void EditorWindowController::deleteProject() {
-    if (!isOpen() || isCropping())
+    if (!isOpen() || isCropping() || m_isDeletingProject)
         return;
+    if ((m_exporter && m_exporter->isExporting()) || m_isMediaExchangeRunning ||
+        (m_library && m_library->isImporting())) {
+        reportError(QStringLiteral("当前正在导出、导入或处理媒体文件，请稍后再删除项目。"));
+        return;
+    }
     const QString path = packagePath();
     if (path.isEmpty())
         return;
-    const auto performTrash = [this, path] {
-        resolveExternalAction();
-        m_workspace->persistence()->invalidateCurrentSession([this, path](ProjectPersistenceResult) {
+    QPointer<EditorWindowController> weakSelf(this);
+    const auto performTrash = [weakSelf, path] {
+        if (!weakSelf || weakSelf->m_isDeletingProject)
+            return;
+        weakSelf->m_isDeletingProject = true;
+        weakSelf->resolveExternalAction();
+        weakSelf->m_workspace->persistence()->invalidateCurrentSession([weakSelf, path](ProjectPersistenceResult) {
+            if (!weakSelf)
+                return;
+            if (weakSelf->m_controller)
+                weakSelf->m_controller->releasePackageLock();
             // On Windows, any open IMFSourceReader / VideoReader handle inside the
-            // .dogsc folder blocks IFileOperation::DeleteItem (moveToTrash). Release
+            // .dogscproject folder blocks IFileOperation::DeleteItem (moveToTrash). Release
             // all playback, preview, thumbnail and waveform handles BEFORE trashing.
-            if (m_canvasOverlay)
-                m_canvasOverlay->unbind();
-            if (m_exporter)
-                m_exporter->unbind();
-            if (m_inspector)
-                m_inspector->unbind();
-            if (m_timeline)
-                m_timeline->unbind();
-            m_planCache.invalidate();
-            if (m_previewSurface)
-                m_previewSurface->surface().invalidate();
-            if (m_playbackController) {
-                m_playbackController->invalidate();
-                m_playbackController.reset();
+            if (weakSelf->m_canvasOverlay)
+                weakSelf->m_canvasOverlay->unbind();
+            if (weakSelf->m_exporter)
+                weakSelf->m_exporter->unbind();
+            if (weakSelf->m_library)
+                weakSelf->m_library->unbind();
+            if (weakSelf->m_aiAssistant)
+                weakSelf->m_aiAssistant->unbind();
+            if (weakSelf->m_inspector)
+                weakSelf->m_inspector->unbind();
+            if (weakSelf->m_timeline)
+                weakSelf->m_timeline->unbind();
+            weakSelf->m_planCache.invalidate();
+            if (weakSelf->m_previewSurface)
+                weakSelf->m_previewSurface->surface().invalidate();
+            if (weakSelf->m_playbackController) {
+                weakSelf->m_playbackController->invalidate();
+                weakSelf->m_playbackController.reset();
             }
-            if (m_mediaSession) {
-                m_mediaSession->invalidate();
-                m_mediaSession.reset();
+            if (weakSelf->m_mediaSession) {
+                weakSelf->m_mediaSession->invalidate();
+                weakSelf->m_mediaSession.reset();
             }
 
-            bool trashed = false;
-            for (int attempt = 0; attempt < 10; ++attempt) {
-                if (m_deps.trashPath(path)) {
-                    trashed = true;
-                    break;
+            const auto trashFn = weakSelf->m_deps.trashPath;
+            auto *watcher = new QFutureWatcher<bool>(weakSelf);
+            QObject::connect(watcher, &QFutureWatcher<bool>::finished, weakSelf,
+                             [weakSelf, watcher] {
+                                 const bool trashed = watcher->result();
+                                 watcher->deleteLater();
+                                 if (!weakSelf)
+                                     return;
+                                 weakSelf->m_isDeletingProject = false;
+                                 if (!trashed) {
+                                     // Restore package lock and editor bindings if trashing failed.
+                                     if (weakSelf->m_controller)
+                                         weakSelf->m_controller->reacquirePackageLock();
+                                     weakSelf->onContextChanged();
+                                     weakSelf->reportError(QStringLiteral(
+                                         "无法将项目移到回收站，请确认没有其他程序正在占用该项目文件。"));
+                                     return;
+                                 }
+                                 weakSelf->m_context.reset();
+                                 if (weakSelf->m_controller)
+                                     weakSelf->m_controller->setOperationState(AppPhase::setup);
+                                 emit weakSelf->sessionChanged();
+                                 emit weakSelf->closeWindowRequested();
+                             });
+            watcher->setFuture(QtConcurrent::run([path, trashFn]() -> bool {
+                ProjectStore::waitForPendingStaging(std::chrono::milliseconds(1500));
+                if (!trashFn)
+                    return false;
+                for (int attempt = 0; attempt < 10; ++attempt) {
+                    if (trashFn(path))
+                        return true;
+                    QThread::msleep(50);
                 }
-                QThread::msleep(50);
-            }
-            if (!trashed) {
-                // Restore editor bindings if an external process still locks the folder.
-                onContextChanged();
-                reportError(QStringLiteral("无法将项目移到回收站，请确认没有其他程序正在占用该项目文件。"));
-                return;
-            }
-            m_context.reset();
-            m_controller->setOperationState(AppPhase::setup);
-            emit sessionChanged();
-            emit closeWindowRequested();
+                return false;
+            }));
         });
     };
     if (!m_dialogs) {
@@ -1071,22 +1154,69 @@ void EditorWindowController::renameProject(const QString &newTitle) {
     try {
         if (const auto cmd = ProjectCommand::replacing(store->project(), renamed))
             store->perform(*cmd, QStringLiteral("重命名项目"));
-        saveNow();
-        // Mirror upstream renameProject: relocate saved .dogsc folder to match title.
-        if (m_context && m_context->resources.session) {
+        // Relocate saved .dogscproject folder to match title when idle; flushAndMove()
+        // saves and moves atomically, avoiding a concurrent saveNow() + moveProject() race.
+        bool startedMove = false;
+        if (m_context && m_context->resources.session &&
+            !(m_exporter && m_exporter->isExporting()) && !m_isMediaExchangeRunning &&
+            !m_isDeletingProject && !(m_library && m_library->isImporting())) {
             const QString currentPath = m_context->resources.session->packagePath;
             if (!ProjectStore::isWorkingProject(currentPath, m_workingFolder)) {
                 const QFileInfo info(currentPath);
-                const QString base = ProjectStore::sanitizedPackageBaseName(trimmed);
+                QString base = ProjectStore::sanitizedPackageBaseName(trimmed);
+                if (base.isEmpty())
+                    base = QStringLiteral("未命名录制");
                 const QString target =
-                    info.dir().filePath(base + QStringLiteral(".dogsc"));
+                    info.dir().filePath(base + QStringLiteral(".dogscproject"));
                 if (QDir::cleanPath(target).compare(QDir::cleanPath(currentPath),
-                                                    Qt::CaseInsensitive) != 0 &&
-                    !QFileInfo::exists(target)) {
-                    m_controller->moveProject(target);
+                                                    Qt::CaseInsensitive) != 0) {
+                    if (QFileInfo::exists(target)) {
+                        reportError(QStringLiteral("已更新项目标题，但同名项目目录已存在，未重命名文件夹。"));
+                    } else {
+                        // Release all open handles inside the package before renaming on Windows.
+                        if (m_canvasOverlay)
+                            m_canvasOverlay->unbind();
+                        if (m_exporter)
+                            m_exporter->unbind();
+                        if (m_library)
+                            m_library->unbind();
+                        if (m_aiAssistant)
+                            m_aiAssistant->unbind();
+                        if (m_inspector)
+                            m_inspector->unbind();
+                        if (m_timeline)
+                            m_timeline->unbind();
+                        m_planCache.invalidate();
+                        if (m_previewSurface)
+                            m_previewSurface->surface().invalidate();
+                        if (m_playbackController) {
+                            m_playbackController->invalidate();
+                            m_playbackController.reset();
+                        }
+                        if (m_mediaSession) {
+                            m_mediaSession->invalidate();
+                            m_mediaSession.reset();
+                        }
+                        const QPointer<EditorWindowController> weak(this);
+                        m_controller->moveProject(
+                            target, [weak](ProjectPersistenceResult result) {
+                                if (!weak)
+                                    return;
+                                if (!result.move.has_value()) {
+                                    weak->onContextChanged();
+                                    if (!result.error.isEmpty()) {
+                                        weak->reportError(QStringLiteral("重命名项目目录失败：") +
+                                                          result.error);
+                                    }
+                                }
+                            });
+                        startedMove = true;
+                    }
                 }
             }
         }
+        if (!startedMove)
+            saveNow();
     } catch (const std::exception &e) {
         reportError(QString::fromUtf8(e.what()));
     }
@@ -1445,11 +1575,18 @@ void EditorWindowController::addStickerFromFile(const QString &filePath) {
     if (filePath.isEmpty() || !m_context || !m_context->resources.session || isCropping() ||
         outputDuration() <= 0.0)
         return;
+    const RecordingSession session = *m_context->resources.session;
+    std::optional<ImportedProjectAsset> imported;
     try {
-        const auto imported = ProjectStore::importAsset(filePath, QStringLiteral("overlay"),
-                                                        *m_context->resources.session);
-        commitSticker(imported.relativePath);
+        imported = ProjectStore::importAsset(filePath, QStringLiteral("overlay"), session);
+        commitSticker(imported->relativePath);
     } catch (const std::exception &e) {
+        if (imported) {
+            try {
+                ProjectStore::discardImportedAsset(*imported, session);
+            } catch (const std::exception &) {
+            }
+        }
         reportError(QString::fromUtf8(e.what()));
     }
 }
@@ -1506,9 +1643,15 @@ void EditorWindowController::pasteOverlayImage() {
                 QBuffer buffer(&bytes);
                 buffer.open(QIODevice::WriteOnly);
                 if (img.save(&buffer, "PNG")) {
-                    const auto imported = ProjectStore::importOverlay(
-                        bytes, QStringLiteral("png"), *m_context->resources.session);
-                    commitSticker(imported.relativePath);
+                    const auto session = *m_context->resources.session;
+                    const auto imported =
+                        ProjectStore::importOverlay(bytes, QStringLiteral("png"), session);
+                    try {
+                        commitSticker(imported.relativePath);
+                    } catch (...) {
+                        ProjectStore::discardImportedAsset(imported, session);
+                        throw;
+                    }
                     return;
                 }
             }

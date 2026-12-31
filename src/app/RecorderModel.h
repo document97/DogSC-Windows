@@ -12,6 +12,9 @@
 #include <QScreen>
 #include <QThreadPool>
 #include <QVariantList>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 namespace dogsc {
 
 // The selector side of CaptureSetupController exposed to QML. The pickers
@@ -451,6 +454,7 @@ class RecorderModel : public QObject {
     void persistCompletedRecording(bool thenEdit);
     void appendCompletedError(const QString &);
     void loadCompletionPreview();
+    void waitForCompletionPreview(int timeoutMs = 1500);
     QPointer<AppDialogPresenter> m_dialogs;
     bool m_errorDialogShown = false;
 
@@ -504,5 +508,12 @@ class RecorderModel : public QObject {
     CompletionPreview m_completionPreview;
     quint64 m_completionPreviewSerial = 0;
     quint64 m_catalogGeneration = 0;
+    struct CompletionPreviewGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        int inFlight = 0;
+    };
+    std::shared_ptr<CompletionPreviewGate> m_completionPreviewGate =
+        std::make_shared<CompletionPreviewGate>();
 };
 } // namespace dogsc

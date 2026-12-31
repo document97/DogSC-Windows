@@ -1,10 +1,17 @@
 #include "IsoMediaTracks.h"
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QUuid>
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#ifdef Q_OS_WIN
+#define NOMINMAX
+#include <windows.h>
+#endif
 namespace dogsc {
 namespace {
 constexpr qint64 maximumMovieBox = 64LL * 1024 * 1024;
@@ -342,6 +349,8 @@ std::optional<QVector<TopLevelBox>> topLevelBoxes(QFile &file) {
         if (!file.seek(offset))
             return std::nullopt;
         const QByteArray head = file.read(16);
+        if (head.size() < 8)
+            return std::nullopt;
         const auto *bytes = reinterpret_cast<const uchar *>(head.data());
         quint64 size = qFromBigEndian<quint32>(bytes);
         qint64 headerSize = 8;
@@ -424,25 +433,35 @@ bool relocateIsoMovieHeader(const QString &path) {
     const auto moov = find("moov"), mdat = find("mdat");
     if (moov == boxes->cend() || mdat == boxes->cend() || moov < mdat)
         return false;
-    file.seek(moov->offset);
+    if (moov->size < 8 || moov->size > maximumMovieBox)
+        return false;
+    if (!file.seek(moov->offset))
+        throw std::runtime_error("无法定位影片头");
     QByteArray header = file.read(moov->size);
     if (header.size() != moov->size)
         throw std::runtime_error("无法读取影片头");
     const qint64 headerSize = qFromBigEndian<quint32>(header.constData()) == 1 ? 16 : 8;
+    if (header.size() < headerSize)
+        return false;
     if (!shiftChunkOffsets(header.data() + headerSize, moov->size - headerSize, moov->size))
         return false;
 
-    const QString relocated = path + ".faststart";
+    const QFileInfo fi(path);
+    const QString relocated = QDir(fi.absolutePath()).filePath(
+        QStringLiteral(".dogsc-faststart-%1.tmp")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12)));
     QFile output(relocated);
     if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate))
         throw std::runtime_error("无法创建重排文件");
     const auto copy = [&](qint64 from, qint64 to) {
         constexpr qint64 chunk = 4 << 20;
-        file.seek(from);
-        for (qint64 at = from; at < to; at += chunk) {
+        if (!file.seek(from))
+            throw std::runtime_error("无法定位输入文件");
+        for (qint64 at = from; at < to;) {
             const QByteArray bytes = file.read(std::min(chunk, to - at));
             if (bytes.isEmpty() || output.write(bytes) != bytes.size())
                 throw std::runtime_error("写入重排文件失败");
+            at += bytes.size();
         }
     };
     try {
@@ -451,7 +470,7 @@ bool relocateIsoMovieHeader(const QString &path) {
             throw std::runtime_error("写入重排文件失败");
         copy(mdat->offset, moov->offset);
         copy(moov->offset + moov->size, file.size());
-        if (!output.flush())
+        if (!output.flush() || output.error() != QFileDevice::NoError)
             throw std::runtime_error("写入重排文件失败");
     } catch (...) {
         output.close();
@@ -460,8 +479,32 @@ bool relocateIsoMovieHeader(const QString &path) {
     }
     output.close();
     file.close();
-    if (!QFile::remove(path) || !QFile::rename(relocated, path))
+#ifdef Q_OS_WIN
+    const auto fromW = QDir::toNativeSeparators(relocated).toStdWString();
+    const auto toW = QDir::toNativeSeparators(path).toStdWString();
+    bool replaced = false;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (MoveFileExW(fromW.c_str(), toW.c_str(),
+                        MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING)) {
+            replaced = true;
+            break;
+        }
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED &&
+            err != ERROR_LOCK_VIOLATION)
+            break;
+        Sleep(25u * static_cast<DWORD>(attempt + 1));
+    }
+    if (!replaced) {
+        QFile::remove(relocated);
         throw std::runtime_error("无法替换为重排文件");
+    }
+#else
+    if (!QFile::remove(path) || !QFile::rename(relocated, path)) {
+        QFile::remove(relocated);
+        throw std::runtime_error("无法替换为重排文件");
+    }
+#endif
     return true;
 }
 } // namespace dogsc

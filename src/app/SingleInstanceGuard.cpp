@@ -79,18 +79,24 @@ bool SingleInstanceGuard::tryAcquireOrActivateExisting(const QString &payload) {
         return true;
 #ifdef Q_OS_WIN
     const std::wstring mutexName = mutexNameFor(m_key).toStdWString();
-    HANDLE handle = CreateMutexW(nullptr, FALSE, mutexName.c_str());
-    if (!handle)
-        return true; // Fail open if OS cannot create mutex.
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(handle);
-        notifyExistingInstance(payload);
-        return false;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        HANDLE handle = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+        if (!handle)
+            return true; // Fail open if OS cannot create mutex.
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(handle);
+            if (notifyExistingInstance(payload))
+                return false;
+            // The previous instance may be in its shutdown window (message window already gone).
+            QThread::msleep(120);
+            continue;
+        }
+        m_mutex = handle;
+        m_active = true;
+        createMessageWindow();
+        return true;
     }
-    m_mutex = handle;
-    m_active = true;
-    createMessageWindow();
-    return true;
+    return false;
 #else
     Q_UNUSED(payload);
     m_active = true;

@@ -24,14 +24,14 @@ Column {
         id: projectsDialog
         title: qsTr("选择项目自动保存位置")
         acceptLabel: qsTr("选择")
-        currentFolder: "file:///" + settings.projectsFolder
+        currentFolder: settings.projectsFolderUrl
         onAccepted: settings.chooseProjectsFolder(selectedFolder)
     }
     FolderDialog {
         id: exportDialog
         title: qsTr("选择成片导出位置")
         acceptLabel: qsTr("选择")
-        currentFolder: "file:///" + settings.exportFolder
+        currentFolder: settings.exportFolderUrl
         onAccepted: settings.chooseExportFolder(selectedFolder)
     }
 

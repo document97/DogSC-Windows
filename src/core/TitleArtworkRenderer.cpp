@@ -1,5 +1,6 @@
 #include "TitleArtworkRenderer.h"
 #include <QDir>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
@@ -374,6 +375,12 @@ bool TitleArtworkRenderer::writePng(const EditableTitleSpec &spec, const QString
     const QImage image = render(spec, maxWidth);
     if (image.isNull())
         return false;
-    return image.save(outputPath, "PNG");
+    QSaveFile out(outputPath);
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly) || !image.save(&out, "PNG") || !out.commit()) {
+        out.cancelWriting();
+        return false;
+    }
+    return true;
 }
 } // namespace dogsc

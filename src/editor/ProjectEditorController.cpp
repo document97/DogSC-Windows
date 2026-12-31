@@ -1,4 +1,6 @@
 #include "ProjectEditorController.h"
+#include <QDir>
+#include <QFileInfo>
 #include <QFutureWatcher>
 #include <QSignalBlocker>
 #include <QThread>
@@ -169,6 +171,34 @@ void ProjectEditorController::publish(ProjectOpenSnapshot snapshot) {
     // Every immutable dependency is assembled before contextChanged. Views bind
     // to this generation, not to piecemeal workspace/session publication signals.
     const auto oldEditor = m_context ? m_context->editor : QPointer<EditorStore>{};
+    const auto canonicalKey = [](const QString &p) {
+        const QString canon = QFileInfo(p).canonicalFilePath();
+        return QDir::cleanPath(canon.isEmpty() ? QFileInfo(p).absoluteFilePath() : canon);
+    };
+    const QString currentPath = (m_context && m_context->resources.session)
+                                    ? m_context->resources.session->packagePath
+                                    : QString{};
+    const bool samePackage =
+        !currentPath.isEmpty() &&
+        canonicalKey(currentPath).compare(canonicalKey(snapshot.session.packagePath),
+                                          Qt::CaseInsensitive) == 0;
+    if (!samePackage || !m_packageLock) {
+        m_packageLock.reset();
+        QString lockError;
+        m_packageLock =
+            ProjectStore::acquirePackageLock(snapshot.session.packagePath, 100, &lockError);
+        if (!m_packageLock && !lockError.isEmpty()) {
+            m_workspace->persistence()->invalidateCurrentSession();
+            m_context.reset();
+            emit contextChanged();
+            setErrorMessage(lockError);
+            setPhase(AppPhase::setup, RecorderTransitionStage::idle);
+            emit resumeLiveInputsForSetup();
+            if (oldEditor)
+                oldEditor->deleteLater();
+            return;
+        }
+    }
     bool documentChanged = false;
     {
         const QSignalBlocker documentSignals(m_workspace->document());
@@ -254,7 +284,15 @@ void ProjectEditorController::relocateContext(const RecordingSession &session) {
     context->resources.session = session;
     ++context->mediaRevision;
     m_context = std::move(context);
+    m_packageLock = ProjectStore::acquirePackageLock(session.packagePath, 100);
     emit contextChanged();
+}
+void ProjectEditorController::releasePackageLock() {
+    m_packageLock.reset();
+}
+void ProjectEditorController::reacquirePackageLock() {
+    if (!m_packageLock && m_context && m_context->resources.session)
+        m_packageLock = ProjectStore::acquirePackageLock(m_context->resources.session->packagePath, 100);
 }
 void ProjectEditorController::moveProject(
     const QString &destination, ProjectSessionPersistenceController::Completion callback) {
@@ -263,15 +301,25 @@ void ProjectEditorController::moveProject(
         return;
     }
     m_mediaExchange = true;
+    const QString originalPath =
+        (m_context && m_context->resources.session) ? m_context->resources.session->packagePath : QString{};
+    // Release .dogsc.lock before moving the directory so Windows does not reject rename.
+    m_packageLock.reset();
     const QPointer<ProjectEditorController> weak(this);
     m_workspace->persistence()->move(
         m_workspace->document()->project(), destination,
-        [weak, callback = std::move(callback)](ProjectPersistenceResult result) {
+        [weak, originalPath, callback = std::move(callback)](ProjectPersistenceResult result) {
             if (!weak)
                 return;
             weak->m_mediaExchange = false;
-            if (result.move)
+            if (result.move) {
                 weak->relocateContext(result.move->session);
+            } else {
+                if (!originalPath.isEmpty())
+                    weak->m_packageLock = ProjectStore::acquirePackageLock(originalPath, 100);
+                if (!result.error.isEmpty())
+                    weak->setErrorMessage("移动项目失败：" + result.error);
+            }
             complete(callback, std::move(result));
         });
 }
@@ -289,6 +337,8 @@ void ProjectEditorController::closeProject(
             if (!weak)
                 return;
             if (result.detachedSession && result.error.isEmpty()) {
+                ProjectStore::waitForPendingStaging(std::chrono::milliseconds(1500));
+                weak->m_packageLock.reset();
                 const auto editor =
                     weak->m_context ? weak->m_context->editor : QPointer<EditorStore>{};
                 weak->m_context.reset();

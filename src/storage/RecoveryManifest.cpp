@@ -87,7 +87,8 @@ bool ProjectStore::isWorkingProject(const QString &packagePath, const QString &w
     child = child.toCaseFolded();
     root = root.toCaseFolded();
 #endif
-    return child.startsWith(root + '/');
+    const QString prefix = root.endsWith(QLatin1Char('/')) ? root : (root + QLatin1Char('/'));
+    return child.startsWith(prefix);
 }
 std::optional<RecoveryManifestInfo> ProjectStore::recoveryManifest(const QString &packagePath) {
     try {
