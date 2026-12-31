@@ -1,4 +1,5 @@
 #include "VideoWriter.h"
+#include "MfByteStreamUtil.h"
 #include <algorithm>
 #include <cstring>
 #include <mfapi.h>
@@ -49,9 +50,7 @@ VideoWriter::VideoWriter(const QString &path, QSize size) : m_state(std::make_un
     com_ptr<IMFAttributes> attributes;
     check_hresult(MFCreateAttributes(attributes.put(), 2));
     check_hresult(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE));
-    const auto filename = path.toStdWString();
-    check_hresult(
-        MFCreateSinkWriterFromURL(filename.c_str(), nullptr, attributes.get(), s.writer.put()));
+    check_hresult(createMfSinkWriter(path, attributes.get(), s.writer.put()));
     com_ptr<IMFMediaType> output, input;
     check_hresult(MFCreateMediaType(output.put()));
     check_hresult(output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
@@ -137,10 +136,16 @@ VideoStatistics VideoWriter::finish(qint64 stopTime) {
     if (s.stats.frames == 0)
         throw std::runtime_error("录制没有收到屏幕帧");
     const qint64 end = std::max(stopTime, s.stats.lastHostTime + 1) - s.stats.firstHostTime;
+    struct ReleaseGuard {
+        State &state;
+        ~ReleaseGuard() {
+            state.writer = nullptr;
+            state.finished = true;
+        }
+    } releaseGuard{s};
     s.flush(end);
     check_hresult(s.writer->Finalize());
     s.stats.duration = end / 10000000.0;
-    s.finished = true;
     return s.stats;
 }
 } // namespace dogsc

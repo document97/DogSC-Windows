@@ -7,6 +7,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <algorithm>
 #include <atomic>
@@ -313,6 +315,33 @@ QString findEmbeddedBrowserDll(QString *outVersion = nullptr) {
 constexpr UINT kMsgRenderTask = WM_APP + 101;
 constexpr UINT kMsgShutdown = WM_APP + 102;
 
+void cleanupStaleWebView2ProfileDirs(const QString &parentDir, DWORD currentPid) {
+    QDir dir(parentDir);
+    if (!dir.exists())
+        return;
+    const auto entries =
+        dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const auto &entry : entries) {
+        const QString name = entry.fileName();
+        if (!name.startsWith(QLatin1String("pid-")))
+            continue;
+        bool ok = false;
+        const DWORD pid = static_cast<DWORD>(name.mid(4).toULong(&ok));
+        if (!ok || pid == 0 || pid == currentPid)
+            continue;
+        bool alive = false;
+        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+            DWORD code = 0;
+            alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+            CloseHandle(h);
+        } else if (GetLastError() == ERROR_ACCESS_DENIED) {
+            alive = true;
+        }
+        if (!alive)
+            QDir(entry.absoluteFilePath()).removeRecursively();
+    }
+}
+
 } // namespace
 
 struct WebView2HtmlRenderer::Impl {
@@ -348,6 +377,7 @@ struct WebView2HtmlRenderer::Impl {
     quint64 cacheEvictions = 0;
     QString diskCacheRoot;
     QString diskProjectTag;
+    QString userDataDir;
 
     std::mutex lifecycleMutex;
     std::mutex queueMutex;
@@ -397,6 +427,7 @@ struct WebView2HtmlRenderer::Impl {
     }
 
     bool initOnWorkerThread() {
+        auto cleanup = qScopeGuard([&] { cleanupOnWorker(); });
         const QString dllPath = findEmbeddedBrowserDll();
         if (dllPath.isEmpty()) {
             setLastError(WebView2HtmlRenderer::missingRuntimeHint());
@@ -429,10 +460,23 @@ struct WebView2HtmlRenderer::Impl {
         }
         ShowWindow(hostHwnd, SW_SHOWNOACTIVATE);
 
+        QString cacheRoot =
+            QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (cacheRoot.isEmpty())
+            cacheRoot = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+        const DWORD currentPid = GetCurrentProcessId();
+        const QString cacheParent = QDir(cacheRoot).filePath(QStringLiteral("WebView2Cache"));
+        cleanupStaleWebView2ProfileDirs(cacheParent, currentPid);
         const QString userData =
-            QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                .filePath(QStringLiteral("DogSC_WebView2_Cache"));
-        QDir().mkpath(userData);
+            QDir(cacheParent).filePath(QStringLiteral("pid-%1").arg(currentPid));
+        if (!QDir().mkpath(userData)) {
+            setLastError(QStringLiteral("无法创建 WebView2 用户数据目录。"));
+            return false;
+        }
+        {
+            std::lock_guard lock(lifecycleMutex);
+            userDataDir = userData;
+        }
 
         struct EnvState {
             bool done = false;
@@ -512,6 +556,7 @@ struct WebView2HtmlRenderer::Impl {
             ctrl2->Release();
         }
         ctrl->put_IsVisible(TRUE);
+        cleanup.dismiss();
         return true;
     }
 
@@ -988,16 +1033,19 @@ QImage WebView2HtmlRenderer::render(const QString &html, int width, int height, 
     if (!req->result.isNull()) {
         putCachedFrame(cacheKey, req->result);
         if (!diskPath.isEmpty()) {
-            QDir().mkpath(QFileInfo(diskPath).absolutePath());
-            const QString tmp = diskPath + QStringLiteral(".tmp");
-            if (req->result.save(tmp, "PNG")) {
-                QFile::remove(diskPath);
-                QFile::rename(tmp, diskPath);
-                if (!projectTag.isEmpty()) {
-                    QFile meta(diskPath + QStringLiteral(".meta"));
-                    if (meta.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                        meta.write(projectTag.toUtf8());
-                        meta.close();
+            if (QDir().mkpath(QFileInfo(diskPath).absolutePath())) {
+                QSaveFile imgOut(diskPath);
+                imgOut.setDirectWriteFallback(false);
+                if (imgOut.open(QIODevice::WriteOnly) && req->result.save(&imgOut, "PNG") &&
+                    imgOut.commit()) {
+                    if (!projectTag.isEmpty()) {
+                        QSaveFile meta(diskPath + QStringLiteral(".meta"));
+                        meta.setDirectWriteFallback(false);
+                        const QByteArray tagBytes = projectTag.toUtf8();
+                        if (meta.open(QIODevice::WriteOnly) &&
+                            meta.write(tagBytes) == tagBytes.size()) {
+                            meta.commit();
+                        }
                     }
                 }
             }
@@ -1096,6 +1144,18 @@ void WebView2HtmlRenderer::shutdown() {
     if (toJoin.joinable())
         toJoin.join();
     m_impl->workerThreadId.store(0);
+    QString profileDir;
+    {
+        std::lock_guard lock(m_impl->lifecycleMutex);
+        profileDir = std::move(m_impl->userDataDir);
+    }
+    if (!profileDir.isEmpty()) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (!QFileInfo::exists(profileDir) || QDir(profileDir).removeRecursively())
+                break;
+            Sleep(50);
+        }
+    }
 }
 
 } // namespace dogsc

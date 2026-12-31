@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QUrl>
 #include <QVariantList>
+#include <deque>
 #include <functional>
 
 namespace dogsc {
@@ -50,7 +51,7 @@ class EditorLibraryController : public QObject {
     }
     void setPanelVisible(bool visible);
     bool isImporting() const {
-        return m_isImporting;
+        return m_importingActive || !m_importQueue.empty();
     }
     QVariantList recordingSources() const;
     QVariantList mediaFolders() const;
@@ -114,6 +115,24 @@ class EditorLibraryController : public QObject {
     void errorOccurred(const QString &message);
 
   private:
+    struct PendingImportTask {
+        enum class Kind {
+            recordingProject,
+            mediaFile,
+            reconnectAsset,
+            builtInSoundtrack,
+        };
+        Kind kind = Kind::mediaFile;
+        QString path;
+        QString assetId;
+        QString soundtrackId;
+        QString soundtrackTitle;
+        bool soundtrackIsMusic = false;
+        QString preallocatedClipId;
+    };
+
+    void enqueueImportTask(PendingImportTask task);
+    void startNextImport();
     double primarySourceDuration() const;
     std::pair<double, double> resolvedTrimRange(const QString &itemId, double totalDuration) const;
     QPointer<EditorStore> m_store;
@@ -128,7 +147,9 @@ class EditorLibraryController : public QObject {
     QString m_highlightedAssetId;
     QString m_statusMessage;
     bool m_panelVisible = false;
-    bool m_isImporting = false;
+    bool m_importingActive = false;
+    quint64 m_opGeneration = 0;
+    std::deque<PendingImportTask> m_importQueue;
     QString m_auditioningSoundtrackId;
     VideoDurationProber m_videoProber;
     MediaProber m_mediaProber;

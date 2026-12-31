@@ -6,11 +6,14 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
 #include <algorithm>
+#include <memory>
 
 namespace dogsc {
 namespace {
@@ -24,6 +27,69 @@ QString sanitizeBaseName(const QString &raw) {
         base = QStringLiteral("media_") +
                QUuid::createUuid().toString(QUuid::WithoutBraces).left(8).toLower();
     return base;
+}
+
+QByteArray userAgentHeader() {
+    return QByteArray("DogSC-Windows/") + QByteArray(DOGSC_VERSION);
+}
+
+AgentMediaDownloader::DownloadResult finalizeDownload(const QByteArray &buffer, bool timedOut,
+                                                      bool abortedForSize,
+                                                      QNetworkReply::NetworkError netErr,
+                                                      const QString &netErrStr, int httpStatus,
+                                                      const QUrl &url, const QString &packageDir,
+                                                      AgentMediaDownloader::MediaKind kind,
+                                                      const QString &preferredName, int timeoutMs) {
+    AgentMediaDownloader::DownloadResult res;
+    if (timedOut) {
+        res.error = QStringLiteral("下载超时（超过 %1 秒）").arg(std::max(1, timeoutMs / 1000));
+        return res;
+    }
+    if (abortedForSize) {
+        res.error = QStringLiteral("文件超过 25 MB 安全上限");
+        return res;
+    }
+    if (netErr != QNetworkReply::NoError || (httpStatus >= 400 && httpStatus > 0)) {
+        res.error = QStringLiteral("下载失败 (HTTP %1): %2").arg(httpStatus).arg(netErrStr);
+        return res;
+    }
+
+    const QString hintName =
+        !preferredName.trimmed().isEmpty() ? preferredName.trimmed() : url.fileName();
+    const QString ext = AgentMediaDownloader::detectValidExtension(buffer, kind, hintName);
+    if (ext.isEmpty()) {
+        res.error = (kind == AgentMediaDownloader::MediaKind::image)
+                        ? QStringLiteral("下载内容未通过图片格式校验（支持 PNG/JPG/WEBP/GIF/SVG）")
+                        : QStringLiteral("下载内容未通过音频格式校验（支持 WAV/MP3/M4A/OGG/FLAC）");
+        return res;
+    }
+
+    const QString relDir = QStringLiteral("media/downloaded");
+    const QString absDir = QDir(packageDir).filePath(relDir);
+    if (!QDir().mkpath(absDir)) {
+        res.error = QStringLiteral("无法创建下载目录");
+        return res;
+    }
+
+    const QString uniqueBase =
+        sanitizeBaseName(hintName) + QLatin1Char('_') +
+        QUuid::createUuid().toString(QUuid::WithoutBraces).left(6).toLower();
+    const QString fileName = uniqueBase + QLatin1Char('.') + ext;
+    const QString absPath = QDir(absDir).filePath(fileName);
+
+    QSaveFile out(absPath);
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly) || out.write(buffer) != buffer.size() || !out.commit()) {
+        res.error = QStringLiteral("写入本地文件失败：%1").arg(out.errorString());
+        return res;
+    }
+
+    res.ok = true;
+    res.localPath = absPath;
+    res.relativePath = relDir + QLatin1Char('/') + fileName;
+    res.detectedExt = ext;
+    res.bytes = buffer.size();
+    return res;
 }
 
 } // namespace
@@ -103,7 +169,7 @@ AgentMediaDownloader::DownloadResult AgentMediaDownloader::downloadToPackage(
     QNetworkRequest req(url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                      QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setRawHeader("User-Agent", "DogSC-Windows/0.4.0");
+    req.setRawHeader("User-Agent", userAgentHeader());
 
     QNetworkReply *reply = nam.get(req);
     QByteArray buffer;
@@ -134,64 +200,123 @@ AgentMediaDownloader::DownloadResult AgentMediaDownloader::downloadToPackage(
     loop.exec();
     timer.stop();
 
-    if (!abortedForSize && !timedOut)
-        buffer.append(reply->readAll());
+    if (!abortedForSize && !timedOut) {
+        const QByteArray tail = reply->readAll();
+        if (buffer.size() + tail.size() > kMaxDownloadBytes)
+            abortedForSize = true;
+        else
+            buffer.append(tail);
+    }
 
     const auto netErr = reply->error();
     const QString netErrStr = reply->errorString();
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     reply->deleteLater();
 
-    if (timedOut) {
-        res.error = QStringLiteral("下载超时（超过 %1 秒）").arg(timeoutMs / 1000);
-        return res;
+    return finalizeDownload(buffer, timedOut, abortedForSize, netErr, netErrStr, httpStatus, url,
+                            packageDir, kind, preferredName, timeoutMs);
+}
+
+void AgentMediaDownloader::downloadToPackageAsync(QNetworkAccessManager *nam,
+                                                  const QString &urlString,
+                                                  const QString &packageDir, MediaKind kind,
+                                                  const QString &preferredName, int timeoutMs,
+                                                  std::function<void(DownloadResult)> onDone) {
+    auto finishImmediate = [&](const QString &err) {
+        DownloadResult res;
+        res.error = err;
+        if (onDone)
+            onDone(std::move(res));
+    };
+    if (!nam) {
+        finishImmediate(QStringLiteral("网络管理器不可用"));
+        return;
     }
-    if (abortedForSize) {
-        res.error = QStringLiteral("文件超过 25 MB 安全上限");
-        return res;
+    const QUrl url(urlString.trimmed());
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https"))) {
+        finishImmediate(QStringLiteral("仅允许 http/https 链接"));
+        return;
     }
-    if (netErr != QNetworkReply::NoError || (httpStatus >= 400 && httpStatus > 0)) {
-        res.error = QStringLiteral("下载失败 (HTTP %1): %2").arg(httpStatus).arg(netErrStr);
-        return res;
+    if (packageDir.trimmed().isEmpty()) {
+        finishImmediate(QStringLiteral("未提供有效工程目录"));
+        return;
     }
 
-    const QString hintName =
-        !preferredName.trimmed().isEmpty() ? preferredName.trimmed() : url.fileName();
-    const QString ext = detectValidExtension(buffer, kind, hintName);
-    if (ext.isEmpty()) {
-        res.error = (kind == MediaKind::image)
-                        ? QStringLiteral("下载内容未通过图片格式校验（支持 PNG/JPG/WEBP/GIF/SVG）")
-                        : QStringLiteral("下载内容未通过音频格式校验（支持 WAV/MP3/M4A/OGG/FLAC）");
-        return res;
-    }
+    QNetworkRequest req(url);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("User-Agent", userAgentHeader());
 
-    const QString relDir = QStringLiteral("media/downloaded");
-    const QString absDir = QDir(packageDir).filePath(relDir);
-    if (!QDir().mkpath(absDir)) {
-        res.error = QStringLiteral("无法创建下载目录");
-        return res;
-    }
+    QNetworkReply *reply = nam->get(req);
+    QPointer<QNetworkReply> weakReply(reply);
+    auto *timer = new QTimer(reply);
+    timer->setSingleShot(true);
 
-    const QString uniqueBase =
-        sanitizeBaseName(hintName) + QLatin1Char('_') +
-        QUuid::createUuid().toString(QUuid::WithoutBraces).left(6).toLower();
-    const QString fileName = uniqueBase + QLatin1Char('.') + ext;
-    const QString absPath = QDir(absDir).filePath(fileName);
+    struct AsyncState {
+        QByteArray buffer;
+        bool abortedForSize = false;
+        bool timedOut = false;
+        bool completed = false;
+        std::function<void(DownloadResult)> onDone;
+    };
+    auto state = std::make_shared<AsyncState>();
+    state->onDone = std::move(onDone);
 
-    QFile out(absPath);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        res.error = QStringLiteral("写入本地文件失败：%1").arg(out.errorString());
-        return res;
-    }
-    out.write(buffer);
-    out.close();
+    const int clampedTimeout = std::clamp(timeoutMs, 1000, 60000);
 
-    res.ok = true;
-    res.localPath = absPath;
-    res.relativePath = relDir + QLatin1Char('/') + fileName;
-    res.detectedExt = ext;
-    res.bytes = buffer.size();
-    return res;
+    auto complete = [state, weakReply, timer, url, packageDir, kind, preferredName,
+                     clampedTimeout]() {
+        if (state->completed)
+            return;
+        state->completed = true;
+        if (timer)
+            timer->stop();
+        QNetworkReply::NetworkError netErr = QNetworkReply::UnknownNetworkError;
+        QString netErrStr;
+        int httpStatus = 0;
+        if (weakReply) {
+            if (!state->abortedForSize && !state->timedOut) {
+                const QByteArray tail = weakReply->readAll();
+                if (state->buffer.size() + tail.size() > kMaxDownloadBytes)
+                    state->abortedForSize = true;
+                else
+                    state->buffer.append(tail);
+            }
+            netErr = weakReply->error();
+            netErrStr = weakReply->errorString();
+            httpStatus = weakReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            weakReply->deleteLater();
+        }
+        auto cb = std::move(state->onDone);
+        if (cb) {
+            cb(finalizeDownload(state->buffer, state->timedOut, state->abortedForSize, netErr,
+                                netErrStr, httpStatus, url, packageDir, kind, preferredName,
+                                clampedTimeout));
+        }
+    };
+
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [state, weakReply]() {
+        if (!weakReply || state->completed)
+            return;
+        const QByteArray chunk = weakReply->readAll();
+        if (state->buffer.size() + chunk.size() > kMaxDownloadBytes) {
+            state->abortedForSize = true;
+            weakReply->abort();
+            return;
+        }
+        state->buffer.append(chunk);
+    });
+    QObject::connect(timer, &QTimer::timeout, reply, [state, weakReply, complete]() {
+        if (state->completed)
+            return;
+        state->timedOut = true;
+        if (weakReply)
+            weakReply->abort();
+        complete();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, reply, complete);
+    timer->start(clampedTimeout);
 }
 
 } // namespace dogsc

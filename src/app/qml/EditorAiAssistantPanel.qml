@@ -15,7 +15,7 @@ Rectangle {
         id: srtFileDialog
         title: qsTr("选择 SRT 字幕文件")
         nameFilters: [qsTr("字幕文件 (*.srt)")]
-        onAccepted: ai.transcribeProjectSpeech(selectedFile.toString())
+        onAccepted: ai.transcribeProjectSpeechUrl(selectedFile)
     }
 
     // Right hairline separator

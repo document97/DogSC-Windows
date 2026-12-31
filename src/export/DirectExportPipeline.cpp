@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 #ifdef Q_OS_WIN
+#include "platform/windows/MfByteStreamUtil.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -36,6 +37,15 @@
 #endif
 namespace dogsc {
 namespace {
+#ifdef Q_OS_WIN
+QString formatWinrtError(const winrt::hresult_error &e) {
+    const auto msg = QString::fromWCharArray(e.message().c_str()).trimmed();
+    const auto code = QStringLiteral("0x%1").arg(static_cast<quint32>(e.code().value), 8, 16,
+                                                 QLatin1Char('0'));
+    return msg.isEmpty() ? QStringLiteral("Windows API error (%1)").arg(code)
+                         : QStringLiteral("%1 (%2)").arg(msg, code);
+}
+#endif
 QTransform preferredTransform(const QString &path) {
     const auto probe = MediaAnalyzer::probe(path);
     if (!probe.video)
@@ -344,8 +354,7 @@ std::optional<ExportVideoCodec> probeSourceVideoCodec(const QString &path) {
         }
     } mfGuard;
     winrt::com_ptr<IMFSourceReader> reader;
-    const auto native = QFileInfo(path).absoluteFilePath().toStdWString();
-    if (FAILED(MFCreateSourceReaderFromURL(native.c_str(), nullptr, reader.put())))
+    if (FAILED(openMfSourceReader(path, nullptr, reader.put())))
         return std::nullopt;
     winrt::com_ptr<IMFMediaType> type;
     if (FAILED(reader->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
@@ -691,7 +700,16 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
             try {
                 screen = std::make_unique<ExportCompositionVideoReader>(
                     job.sourcePath, job.composition->primaryVideo);
+#ifdef Q_OS_WIN
+            } catch (const winrt::hresult_error &err) {
+                throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                  ExportAssetRole::screenRecording, ExportMediaKind::video, {},
+                                  formatWinrtError(err));
+#endif
             } catch (const std::exception &) {
+                throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                  ExportAssetRole::screenRecording, ExportMediaKind::video);
+            } catch (...) {
                 throw ExportError(ExportError::Kind::cannotReadMediaTrack,
                                   ExportAssetRole::screenRecording, ExportMediaKind::video);
             }
@@ -701,7 +719,16 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                 try {
                     camera = std::make_unique<ExportCompositionVideoReader>(
                         *job.cameraPath, *job.composition->camera, true);
+#ifdef Q_OS_WIN
+                } catch (const winrt::hresult_error &err) {
+                    throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                      ExportAssetRole::cameraRecording, ExportMediaKind::video, {},
+                                      formatWinrtError(err));
+#endif
                 } catch (const std::exception &) {
+                    throw ExportError(ExportError::Kind::cannotReadMediaTrack,
+                                      ExportAssetRole::cameraRecording, ExportMediaKind::video);
+                } catch (...) {
                     throw ExportError(ExportError::Kind::cannotReadMediaTrack,
                                       ExportAssetRole::cameraRecording, ExportMediaKind::video);
                 }
@@ -720,10 +747,23 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                     wallpaperVideo->setInterruption(decodeInterrupted);
                 } catch (const ExportError &) {
                     throw;
+                } catch (const VideoReaderInterrupted &) {
+                    throw;
+#ifdef Q_OS_WIN
+                } catch (const winrt::hresult_error &err) {
+                    throw ExportError(ExportError::Kind::unreadableAsset,
+                                      ExportAssetRole::wallpaper, ExportMediaKind::video,
+                                      *job.wallpaperVideoPath, formatWinrtError(err));
+#endif
                 } catch (const std::exception &err) {
                     throw ExportError(ExportError::Kind::unreadableAsset,
                                       ExportAssetRole::wallpaper, ExportMediaKind::video,
                                       *job.wallpaperVideoPath, QString::fromUtf8(err.what()));
+                } catch (...) {
+                    throw ExportError(ExportError::Kind::unreadableAsset,
+                                      ExportAssetRole::wallpaper, ExportMediaKind::video,
+                                      *job.wallpaperVideoPath,
+                                      QStringLiteral("读取壁纸视频时发生未知错误。"));
                 }
             }
             QHash<QString, std::shared_ptr<VideoReader>> overlayVideoReaders;
@@ -838,11 +878,25 @@ void run(const DirectExportJob &job, const ExportCallbacks &callbacks, double wa
                             overlayVideoTransforms.insert(resolved, preferredTransform(resolved));
                         } catch (const ExportError &) {
                             throw;
+                        } catch (const VideoReaderInterrupted &) {
+                            throw;
+#ifdef Q_OS_WIN
+                        } catch (const winrt::hresult_error &err) {
+                            throw ExportError(ExportError::Kind::unreadableAsset,
+                                              ExportAssetRole::videoOverlay,
+                                              ExportMediaKind::video, resolved,
+                                              formatWinrtError(err));
+#endif
                         } catch (const std::exception &err) {
                             throw ExportError(ExportError::Kind::unreadableAsset,
                                               ExportAssetRole::videoOverlay,
                                               ExportMediaKind::video, resolved,
                                               QString::fromUtf8(err.what()));
+                        } catch (...) {
+                            throw ExportError(ExportError::Kind::unreadableAsset,
+                                              ExportAssetRole::videoOverlay,
+                                              ExportMediaKind::video, resolved,
+                                              QStringLiteral("读取叠加视频时发生未知错误。"));
                         }
                     }
                     const double end = std::max(reader->duration() - 1e-4, 0.0);

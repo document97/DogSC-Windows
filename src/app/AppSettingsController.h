@@ -23,7 +23,9 @@ class AppSettingsController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString section READ section WRITE setSection NOTIFY sectionChanged)
     Q_PROPERTY(QString projectsFolder READ projectsFolder NOTIFY changed)
+    Q_PROPERTY(QUrl projectsFolderUrl READ projectsFolderUrl NOTIFY changed)
     Q_PROPERTY(QString exportFolder READ exportFolder NOTIFY changed)
+    Q_PROPERTY(QUrl exportFolderUrl READ exportFolderUrl NOTIFY changed)
     Q_PROPERTY(QString fileLocationError READ fileLocationError NOTIFY changed)
     Q_PROPERTY(bool soundEnabled READ soundEnabled WRITE setSoundEnabled NOTIFY changed)
     Q_PROPERTY(bool singleInstanceEnabled READ singleInstanceEnabled WRITE setSingleInstanceEnabled NOTIFY changed)
@@ -92,6 +94,7 @@ class AppSettingsController : public QObject {
                                                 std::function<void(double)> onProgress,
                                                 std::function<void(QString, QString)> onFinished)>;
     AppSettingsController(AppPreferences *, QObject *parent = nullptr);
+    ~AppSettingsController() override;
     // Tests replace the system services; the defaults use Windows.
     ConsentReader consentReader = readCapabilityConsent;
     UpdateFetcher updateFetcher;
@@ -108,8 +111,14 @@ class AppSettingsController : public QObject {
     QString projectsFolder() const {
         return m_preferences->savedProjectsFolder();
     }
+    QUrl projectsFolderUrl() const {
+        return QUrl::fromLocalFile(m_preferences->savedProjectsFolder());
+    }
     QString exportFolder() const {
         return m_preferences->exportDirectory();
+    }
+    QUrl exportFolderUrl() const {
+        return QUrl::fromLocalFile(m_preferences->exportDirectory());
     }
     QString fileLocationError() const {
         return m_fileLocationError;
@@ -351,6 +360,7 @@ class AppSettingsController : public QObject {
     AppPreferences *m_preferences;
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_activeDownloadReply;
+    quint64 m_downloadGeneration = 0;
     QString m_section = QStringLiteral("general");
     QHash<QString, double> m_sectionScrollY;
     QString m_fileLocationError;

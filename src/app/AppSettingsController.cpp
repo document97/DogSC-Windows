@@ -1,6 +1,7 @@
 #include "AppSettingsController.h"
 #include "export/PreparedVideoCache.h"
 #include "platform/windows/SystemWallpaperLibrary.h"
+#include "storage/ProjectStore.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -15,6 +16,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 #ifdef Q_OS_WIN
@@ -80,6 +82,10 @@ AppSettingsController::AppSettingsController(AppPreferences *preferences, QObjec
     connect(preferences, &AppPreferences::changed, this, &AppSettingsController::changed);
     refreshPermissions();
     refreshExportCacheUsage();
+}
+
+AppSettingsController::~AppSettingsController() {
+    cancelUpdateDownload();
 }
 
 void AppSettingsController::setSection(const QString &section) {
@@ -423,8 +429,11 @@ void AppSettingsController::handleUpdatePayload(const QByteArray &payload, const
     m_latestVersion = tag;
     m_updateReleaseNotes = obj.value(QStringLiteral("body")).toString().trimmed();
     m_updateDownloadUrl = obj.value(QStringLiteral("html_url")).toString().trimmed();
-    if (m_updateDownloadUrl.isEmpty())
-        m_updateDownloadUrl = QStringLiteral("https://github.com/ShenfanLaogou/DogSC/releases");
+    if (m_updateDownloadUrl.isEmpty()) {
+        const QString repo = QStringLiteral(DOGSC_UPDATE_REPO).trimmed();
+        if (!repo.isEmpty())
+            m_updateDownloadUrl = QStringLiteral("https:" "//github.com/%1/releases").arg(repo);
+    }
 
     // Select best Windows installer asset (.exe setup preferred, fallback .zip).
     int bestScore = -1;
@@ -551,10 +560,14 @@ void AppSettingsController::acceptUpdateOffer() {
 }
 
 void AppSettingsController::openUpdateDownload() {
-    const QString url = m_updateDownloadUrl.isEmpty()
-                            ? QStringLiteral("https://github.com/ShenfanLaogou/DogSC/releases")
-                            : m_updateDownloadUrl;
-    QDesktopServices::openUrl(QUrl(url));
+    QString url = m_updateDownloadUrl;
+    if (url.isEmpty()) {
+        const QString repo = QStringLiteral(DOGSC_UPDATE_REPO).trimmed();
+        if (!repo.isEmpty())
+            url = QStringLiteral("https:" "//github.com/%1/releases").arg(repo);
+    }
+    if (!url.isEmpty())
+        QDesktopServices::openUrl(QUrl(url));
 }
 
 QString AppSettingsController::resolvedUpdateDownloadDir() const {
@@ -572,33 +585,41 @@ void AppSettingsController::downloadUpdate() {
     if (m_downloadingUpdate || m_updateInstallerUrl.isEmpty())
         return;
     const QString dir = resolvedUpdateDownloadDir();
-    QDir().mkpath(dir);
+    if (!QDir().mkpath(dir)) {
+        m_updateDownloadError = QStringLiteral("无法创建更新下载目录：%1").arg(dir);
+        emit updateChanged();
+        return;
+    }
     const QString safeName = m_updateAssetName.isEmpty() ? QStringLiteral("DogSC-Setup.exe") : QFileInfo(m_updateAssetName).fileName();
     const QString destPath = QDir(dir).filePath(safeName);
 
+    const quint64 gen = ++m_downloadGeneration;
     m_downloadingUpdate = true;
     m_updateDownloadProgress = 0.0;
     m_downloadedUpdatePath.clear();
     m_updateDownloadError.clear();
     emit updateChanged();
 
-    auto onProgress = [this](double p) {
-        if (!m_downloadingUpdate)
+    QPointer<AppSettingsController> weak(this);
+    auto onProgress = [weak, gen](double p) {
+        if (!weak || weak->m_downloadGeneration != gen || !weak->m_downloadingUpdate)
             return;
-        m_updateDownloadProgress = std::clamp(p, 0.0, 1.0);
-        emit updateChanged();
+        weak->m_updateDownloadProgress = std::clamp(p, 0.0, 1.0);
+        emit weak->updateChanged();
     };
-    auto onFinished = [this](const QString &savedPath, const QString &err) {
-        m_downloadingUpdate = false;
+    auto onFinished = [weak, gen](const QString &savedPath, const QString &err) {
+        if (!weak || weak->m_downloadGeneration != gen)
+            return;
+        weak->m_downloadingUpdate = false;
         if (!err.isEmpty()) {
-            m_updateDownloadError = err;
-            m_downloadedUpdatePath.clear();
+            weak->m_updateDownloadError = err;
+            weak->m_downloadedUpdatePath.clear();
         } else {
-            m_updateDownloadProgress = 1.0;
-            m_downloadedUpdatePath = savedPath;
-            m_updateDownloadError.clear();
+            weak->m_updateDownloadProgress = 1.0;
+            weak->m_downloadedUpdatePath = savedPath;
+            weak->m_updateDownloadError.clear();
         }
-        emit updateChanged();
+        emit weak->updateChanged();
     };
 
     if (updateDownloader) {
@@ -609,9 +630,17 @@ void AppSettingsController::downloadUpdate() {
     QNetworkRequest req(QUrl{m_updateInstallerUrl});
     req.setRawHeader("User-Agent", QByteArray("DogSC/") + QByteArray(DOGSC_VERSION));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setTransferTimeout(30000);
     QNetworkReply *reply = m_nam.get(req);
     m_activeDownloadReply = reply;
-    auto tempFile = std::make_shared<QFile>(destPath + QStringLiteral(".part"));
+    const QString tempPath = QDir(QFileInfo(destPath).absolutePath())
+                                 .filePath(QStringLiteral(".dogsc-update-%1.part")
+                                               .arg(QUuid::createUuid()
+                                                        .toString(QUuid::WithoutBraces)
+                                                        .left(12)));
+    auto tempFile = std::make_shared<QFile>(tempPath);
+    auto writeFailed = std::make_shared<bool>(false);
+    auto writeErr = std::make_shared<QString>();
     if (!tempFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         reply->abort();
         reply->deleteLater();
@@ -619,30 +648,56 @@ void AppSettingsController::downloadUpdate() {
         onFinished({}, QStringLiteral("无法写入更新安装包：%1").arg(tempFile->errorString()));
         return;
     }
-    connect(reply, &QNetworkReply::readyRead, this, [reply, tempFile]() {
-        if (tempFile->isOpen())
-            tempFile->write(reply->readAll());
+    connect(reply, &QNetworkReply::readyRead, this, [reply, tempFile, writeFailed, writeErr]() {
+        if (*writeFailed || !tempFile->isOpen())
+            return;
+        const QByteArray chunk = reply->readAll();
+        if (!chunk.isEmpty() && tempFile->write(chunk) != chunk.size()) {
+            *writeFailed = true;
+            *writeErr = tempFile->errorString();
+            reply->abort();
+        }
     });
     connect(reply, &QNetworkReply::downloadProgress, this, [onProgress](qint64 received, qint64 total) {
         if (total > 0)
             onProgress(double(received) / double(total));
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, tempFile, destPath, onFinished]() {
-        if (m_activeDownloadReply == reply)
-            m_activeDownloadReply = nullptr;
+    connect(reply, &QNetworkReply::finished, this,
+            [weak, gen, reply, tempFile, writeFailed, writeErr, destPath, onFinished]() {
+        if (weak && weak->m_activeDownloadReply == reply)
+            weak->m_activeDownloadReply = nullptr;
         if (tempFile->isOpen()) {
-            tempFile->write(reply->readAll());
-            tempFile->flush();
+            if (!*writeFailed) {
+                const QByteArray tail = reply->readAll();
+                if (!tail.isEmpty() && tempFile->write(tail) != tail.size()) {
+                    *writeFailed = true;
+                    *writeErr = tempFile->errorString();
+                }
+            }
+            if (!*writeFailed && (!tempFile->flush() || tempFile->error() != QFileDevice::NoError)) {
+                *writeFailed = true;
+                *writeErr = tempFile->errorString();
+            }
             tempFile->close();
         }
         const auto netErr = reply->error();
         const QString errStr = reply->errorString();
         reply->deleteLater();
+        if (!weak || weak->m_downloadGeneration != gen) {
+            QFile::remove(tempFile->fileName());
+            return;
+        }
+        if (*writeFailed) {
+            QFile::remove(tempFile->fileName());
+            onFinished({}, QStringLiteral("写入更新安装包失败：%1")
+                               .arg(writeErr->isEmpty() ? QStringLiteral("磁盘写入错误") : *writeErr));
+            return;
+        }
         if (netErr == QNetworkReply::OperationCanceledError) {
             QFile::remove(tempFile->fileName());
-            m_downloadingUpdate = false;
-            m_updateDownloadProgress = 0.0;
-            emit updateChanged();
+            weak->m_downloadingUpdate = false;
+            weak->m_updateDownloadProgress = 0.0;
+            emit weak->updateChanged();
             return;
         }
         if (netErr != QNetworkReply::NoError) {
@@ -650,10 +705,10 @@ void AppSettingsController::downloadUpdate() {
             onFinished({}, QStringLiteral("下载失败：%1").arg(errStr));
             return;
         }
-        QFile::remove(destPath);
-        if (!QFile::rename(tempFile->fileName(), destPath)) {
+        QString replaceErr;
+        if (!ProjectStore::replaceFileAtomically(tempFile->fileName(), destPath, &replaceErr)) {
             QFile::remove(tempFile->fileName());
-            onFinished({}, QStringLiteral("保存更新文件失败"));
+            onFinished({}, replaceErr.isEmpty() ? QStringLiteral("保存更新文件失败") : replaceErr);
             return;
         }
         onFinished(destPath, {});
@@ -661,6 +716,7 @@ void AppSettingsController::downloadUpdate() {
 }
 
 void AppSettingsController::cancelUpdateDownload() {
+    ++m_downloadGeneration;
     if (m_activeDownloadReply) {
         m_activeDownloadReply->abort();
         m_activeDownloadReply = nullptr;

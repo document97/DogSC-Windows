@@ -1,6 +1,7 @@
 // Windows adapter for serial AVAssetReader frame selection semantics.
 #include "VideoReader.h"
 #include "D3D11HardwareAdapter.h"
+#include "MfByteStreamUtil.h"
 #include "core/IsoMediaTracks.h"
 #include <QRect>
 #include <algorithm>
@@ -87,6 +88,7 @@ struct VideoReader::State {
     };
     struct SharedSlot {
         com_ptr<ID3D11Texture2D> texture;
+        com_ptr<IDXGIKeyedMutex> keyedMutex;
         com_ptr<ID3D11VideoProcessorOutputView> outputView;
         HANDLE sharedHandle = nullptr;
         quint64 surfaceId = 0;
@@ -104,7 +106,7 @@ struct VideoReader::State {
     com_ptr<ID3D11Texture2D> bgraTarget;
     com_ptr<ID3D11VideoProcessorOutputView> bgraOutputView;
     com_ptr<ID3D11Texture2D> staging;
-    std::array<SharedSlot, 3> sharedSlots;
+    std::array<SharedSlot, 4> sharedSlots;
     bool sharedSlotsReady = false;
     size_t nextSharedSlot = 0;
     quint64 adapterLuid = 0;
@@ -141,6 +143,7 @@ struct VideoReader::State {
     void releaseVideoProcessor() {
         for (auto &slot : sharedSlots) {
             slot.outputView = nullptr;
+            slot.keyedMutex = nullptr;
             slot.texture = nullptr;
             slot.sharedHandle = nullptr;
             slot.surfaceId = 0;
@@ -341,10 +344,15 @@ struct VideoReader::State {
             shDesc.SampleDesc.Count = 1;
             shDesc.Usage = D3D11_USAGE_DEFAULT;
             shDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            shDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+            shDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
             for (auto &slot : sharedSlots) {
                 if (FAILED(d3dDevice->CreateTexture2D(&shDesc, nullptr, slot.texture.put())) ||
                     !slot.texture) {
+                    allOk = false;
+                    break;
+                }
+                if (FAILED(slot.texture->QueryInterface(IID_PPV_ARGS(slot.keyedMutex.put()))) ||
+                    !slot.keyedMutex) {
                     allOk = false;
                     break;
                 }
@@ -374,6 +382,7 @@ struct VideoReader::State {
             } else {
                 for (auto &slot : sharedSlots) {
                     slot.outputView = nullptr;
+                    slot.keyedMutex = nullptr;
                     slot.texture = nullptr;
                     slot.sharedHandle = nullptr;
                     slot.surfaceId = 0;
@@ -519,19 +528,42 @@ struct VideoReader::State {
                             if (sharedSlotsReady) {
                                 auto &slot = sharedSlots[nextSharedSlot];
                                 nextSharedSlot = (nextSharedSlot + 1) % sharedSlots.size();
-                                check_hresult(videoContext->VideoProcessorBlt(
-                                    videoProc.get(), slot.outputView.get(), 0, 1, &stream));
-                                d3dContext->Flush();
-                                SharedGpuFrame gpuFrame;
-                                gpuFrame.sharedHandle = slot.sharedHandle;
-                                gpuFrame.adapterLuid = adapterLuid;
-                                gpuFrame.surfaceId = slot.surfaceId;
-                                gpuFrame.frameSerial =
-                                    g_nextSharedFrameSerial.fetch_add(1, std::memory_order_relaxed);
-                                gpuFrame.size = vpOutputSize;
-                                gpuFrame.owner = slot.owner;
-                                return DecodedVideoFrame{QImage{}, raw.presentationTime100ns,
-                                                         std::move(gpuFrame)};
+                                const HRESULT acquireHr =
+                                    slot.keyedMutex ? slot.keyedMutex->AcquireSync(0, 100) : E_FAIL;
+                                if (acquireHr == S_OK) {
+                                    struct KeyedMutexGuard {
+                                        IDXGIKeyedMutex *mutex;
+                                        ID3D11DeviceContext *ctx;
+                                        ~KeyedMutexGuard() {
+                                            if (ctx)
+                                                ctx->Flush();
+                                            if (mutex)
+                                                mutex->ReleaseSync(0);
+                                        }
+                                    } guard{slot.keyedMutex.get(), d3dContext.get()};
+                                    check_hresult(videoContext->VideoProcessorBlt(
+                                        videoProc.get(), slot.outputView.get(), 0, 1, &stream));
+                                    d3dContext->Flush();
+                                    guard.ctx = nullptr;
+                                    slot.keyedMutex->ReleaseSync(0);
+                                    guard.mutex = nullptr;
+                                    SharedGpuFrame gpuFrame;
+                                    gpuFrame.sharedHandle = slot.sharedHandle;
+                                    gpuFrame.adapterLuid = adapterLuid;
+                                    gpuFrame.surfaceId = slot.surfaceId;
+                                    gpuFrame.frameSerial =
+                                        g_nextSharedFrameSerial.fetch_add(1, std::memory_order_relaxed);
+                                    gpuFrame.size = vpOutputSize;
+                                    gpuFrame.owner = slot.owner;
+                                    return DecodedVideoFrame{QImage{}, raw.presentationTime100ns,
+                                                             std::move(gpuFrame)};
+                                }
+                                if (!bgraTarget || !bgraOutputView || !staging) {
+                                    sharedGpuOutputEnabled = false;
+                                    ensureVideoProcessor({texW, texH}, copyRect);
+                                    inView = createInputView(surface.get(), subresource, desc);
+                                    stream.pInputSurface = inView.get();
+                                }
                             }
 
                             check_hresult(videoContext->VideoProcessorBlt(
@@ -647,7 +679,6 @@ struct VideoReader::State {
 };
 VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>()) {
     auto &s = *m_state;
-    const auto filename = path.toStdWString();
     std::optional<double> isoEndSeconds;
     if (const auto tracks = readIsoMovieTracks(path))
         for (const auto &track : *tracks)
@@ -696,7 +727,7 @@ VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>(
                 return hr;
         }
         com_ptr<IMFSourceReader> candidate;
-        hr = MFCreateSourceReaderFromURL(filename.c_str(), attributes.get(), candidate.put());
+        hr = openMfSourceReader(path, attributes.get(), candidate.put());
         if (FAILED(hr))
             return hr;
         hr = candidate->SetStreamSelection(allStreams, FALSE);

@@ -1,3 +1,4 @@
+#include "storage/FragmentedMp4Repair.h"
 #include "storage/ProjectStore.h"
 #include <QDir>
 #include <QFile>
@@ -289,6 +290,144 @@ class StorageTests : public QObject {
                                      .isEmpty(),
                                  1000);
         QCOMPARE(ProjectStore::loadProject(moved.session.packagePath).project.title, current.title);
+    }
+    void packageLockPreventsConcurrentAccessAndHasFiniteStaleTime() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto session = ProjectStore::createSession(folder.path(), "locktest");
+        QString err;
+        auto first = ProjectStore::acquirePackageLock(session.packagePath, 50, &err);
+        QVERIFY(first != nullptr);
+        QVERIFY(err.isEmpty());
+        QVERIFY(first->staleLockTime() > 0);
+        auto second = ProjectStore::acquirePackageLock(session.packagePath, 50, &err);
+        QVERIFY(second == nullptr);
+        QVERIFY(!err.isEmpty());
+        first.reset();
+        err.clear();
+        auto third = ProjectStore::acquirePackageLock(session.packagePath, 50, &err);
+        QVERIFY(third != nullptr);
+        QVERIFY(err.isEmpty());
+    }
+    void moveSessionRejectsLockedSameVolumeWithoutGhostCopy() {
+#ifndef Q_OS_WIN
+        QSKIP("Same-volume open-handle directory lock semantics are Windows-specific.");
+#else
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto session = ProjectStore::createSession(folder.path(), "lockedmove");
+        write(session.screenRecordingPath(), "screen payload");
+        const QString dest = QDir(folder.path()).filePath("lockedmove-dest.dogscproject");
+        QFile held(session.screenRecordingPath());
+        QVERIFY(held.open(QIODevice::ReadWrite));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, ProjectStore::moveSession(session, dest));
+        QVERIFY(!QFileInfo::exists(dest));
+        QVERIFY(QFileInfo::exists(session.packagePath));
+        held.close();
+        const auto moved = ProjectStore::moveSession(session, dest);
+        QCOMPARE(read(moved.screenRecordingPath()), QByteArray("screen payload"));
+        QVERIFY(!QFileInfo::exists(session.packagePath));
+#endif
+    }
+    void fragmentedMp4RepairStreamsTruncatedMdatAndSurvivesMalformedZeroByteBoxes() {
+        auto u32 = [](quint32 v) {
+            QByteArray b(4, '\0');
+            b[0] = char((v >> 24) & 0xff);
+            b[1] = char((v >> 16) & 0xff);
+            b[2] = char((v >> 8) & 0xff);
+            b[3] = char(v & 0xff);
+            return b;
+        };
+        auto box = [&](const char *type, const QByteArray &payload) {
+            return u32(quint32(8 + payload.size())) + QByteArray(type, 4) + payload;
+        };
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+
+        // 1. Valid fragmented MP4 with truncated trailing fragment.
+        QByteArray mvhdPayload(100, '\0');
+        // v0: timescale at offset 12 = 1000
+        mvhdPayload[14] = char(0x03);
+        mvhdPayload[15] = char(0xe8);
+        QByteArray tkhdPayload(84, '\0');
+        tkhdPayload[15] = 1; // track id = 1
+        QByteArray mdhdPayload(24, '\0');
+        mdhdPayload[14] = char(0x03);
+        mdhdPayload[15] = char(0xe8); // timescale = 1000
+        QByteArray trexPayload(24, '\0');
+        trexPayload[7] = 1; // track id = 1
+        const QByteArray moov = box(
+            "moov",
+            box("mvhd", mvhdPayload) +
+                box("trak", box("tkhd", tkhdPayload) + box("mdia", box("mdhd", mdhdPayload))) +
+                box("mvex", box("trex", trexPayload)));
+        QByteArray tfhdPayload(8, '\0');
+        tfhdPayload[7] = 1;
+        QByteArray tfdtPayload(8, '\0');
+        QByteArray trunPayload = u32(0x00000100u) + u32(1) + u32(500); // 1 sample, duration 500
+        const QByteArray goodMoof =
+            box("moof", box("traf", box("tfhd", tfhdPayload) + box("tfdt", tfdtPayload) +
+                                        box("trun", trunPayload)));
+        const QByteArray goodMdat = box("mdat", QByteArray("abcd"));
+        const QByteArray truncatedTail = u32(1000) + QByteArray("mdat", 4) + QByteArray("partial");
+        const QString goodPath = QDir(folder.path()).filePath("good.mp4");
+        write(goodPath, box("ftyp", QByteArray("isom")) + moov + goodMoof + goodMdat + goodMoof +
+                            truncatedTail);
+        const auto repaired = repairInterruptedFragmentedMp4WithStatus(goodPath);
+        QCOMPARE(repaired.status, FragmentedMp4RepairStatus::Repaired);
+        QVERIFY(repaired.result.has_value());
+        QCOMPARE(repaired.result->fragments, 1);
+        QVERIFY(repaired.result->removedTrailingBytes > 0);
+        QVERIFY(std::abs(repaired.result->duration - 0.5) < 0.01);
+
+        // 2. Malformed 0-byte mvhd must fail cleanly without crashing or altering original file.
+        const QByteArray badMvhdBytes =
+            box("ftyp", QByteArray("isom")) + box("moov", box("mvhd", {}) + box("mvex", {}));
+        const QString badMvhdPath = QDir(folder.path()).filePath("bad_mvhd.mp4");
+        write(badMvhdPath, badMvhdBytes);
+        const auto badOutcome = repairInterruptedFragmentedMp4WithStatus(badMvhdPath);
+        QCOMPARE(badOutcome.status, FragmentedMp4RepairStatus::Failed);
+        QVERIFY(!badOutcome.result.has_value());
+        QCOMPARE(read(badMvhdPath), badMvhdBytes);
+
+        // 3. Malformed 0-byte tfdt box must not crash.
+        const QByteArray zeroTfdtMoof =
+            box("moof", box("traf", box("tfhd", tfhdPayload) + box("tfdt", {}) +
+                                        box("trun", trunPayload)));
+        const QString zeroTfdtPath = QDir(folder.path()).filePath("zero_tfdt.mp4");
+        write(zeroTfdtPath, box("ftyp", QByteArray("isom")) + moov + zeroTfdtMoof + goodMdat);
+        const auto tfdtOutcome = repairInterruptedFragmentedMp4WithStatus(zeroTfdtPath);
+        QCOMPARE(tfdtOutcome.status, FragmentedMp4RepairStatus::Repaired);
+        QVERIFY(tfdtOutcome.result.has_value());
+    }
+
+    void driveRootWorkingProjectAndResolveBoundary() {
+        QVERIFY(ProjectStore::isWorkingProject(QStringLiteral("D:/proj.dogscproject"),
+                                               QStringLiteral("D:/")));
+        QVERIFY(ProjectStore::isWorkingProject(QStringLiteral("D:\\proj.dogscproject"),
+                                               QStringLiteral("D:\\")));
+        QVERIFY(!ProjectStore::isWorkingProject(QStringLiteral("E:/proj.dogscproject"),
+                                                QStringLiteral("D:/")));
+
+        // ProjectStore::resolve() requires an existing canonical file inside the drive root.
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString probeFile = temp.filePath(QStringLiteral("probe.mp4"));
+        {
+            QFile f(probeFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("ok");
+        }
+        const QString canonicalProbe = QFileInfo(probeFile).canonicalFilePath();
+        QVERIFY(canonicalProbe.size() > 3 && canonicalProbe[1] == QLatin1Char(':') &&
+                canonicalProbe[2] == QLatin1Char('/'));
+        const QString driveRoot = canonicalProbe.left(3);
+        const QString relFromDriveRoot = QDir(driveRoot).relativeFilePath(canonicalProbe);
+        const RecordingSession rootSession(driveRoot);
+        const QString resolved = ProjectStore::resolve(relFromDriveRoot, rootSession);
+        QCOMPARE(QDir::cleanPath(resolved).toCaseFolded(),
+                 QDir::cleanPath(canonicalProbe).toCaseFolded());
+        QVERIFY(ProjectStore::resolve(QStringLiteral("../escape.mp4"), rootSession).isEmpty());
     }
 };
 QTEST_GUILESS_MAIN(StorageTests)

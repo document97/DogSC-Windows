@@ -18,14 +18,33 @@ struct ActivationHandler
     : winrt::implements<ActivationHandler, IActivateAudioInterfaceCompletionHandler> {
     std::promise<com_ptr<IAudioClient>> result;
     HRESULT __stdcall ActivateCompleted(IActivateAudioInterfaceAsyncOperation *operation) noexcept final {
-        HRESULT activated = E_FAIL;
-        com_ptr<IUnknown> unknown;
-        const HRESULT hr = operation->GetActivateResult(&activated, unknown.put());
-        if (FAILED(hr) || FAILED(activated))
-            result.set_exception(std::make_exception_ptr(
-                std::runtime_error("无法打开所选应用的声音")));
-        else
-            result.set_value(unknown.as<IAudioClient>());
+        try {
+            if (!operation) {
+                result.set_exception(std::make_exception_ptr(
+                    std::runtime_error("无法打开所选应用的声音")));
+                return S_OK;
+            }
+            HRESULT activated = E_FAIL;
+            com_ptr<IUnknown> unknown;
+            const HRESULT hr = operation->GetActivateResult(&activated, unknown.put());
+            if (FAILED(hr) || FAILED(activated) || !unknown) {
+                result.set_exception(std::make_exception_ptr(
+                    std::runtime_error("无法打开所选应用的声音")));
+                return S_OK;
+            }
+            auto client = unknown.try_as<IAudioClient>();
+            if (!client) {
+                result.set_exception(std::make_exception_ptr(
+                    std::runtime_error("所选应用的音频接口不受支持（E_NOINTERFACE）")));
+                return S_OK;
+            }
+            result.set_value(std::move(client));
+        } catch (...) {
+            try {
+                result.set_exception(std::current_exception());
+            } catch (...) {
+            }
+        }
         return S_OK;
     }
 };

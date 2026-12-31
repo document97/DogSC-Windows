@@ -10,10 +10,16 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QStandardPaths>
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -105,10 +111,18 @@ EditorExportController::EditorExportController(EditorWindowController *owner,
     connect(m_exporter.get(), &VideoExporter::finished, this, [this] {
         if (m_exporter && !m_exporter->lastExportPath().isEmpty() && m_exporter->errorMessage().isEmpty() &&
             !m_activeExportFingerprint.isEmpty() && m_preferences && m_preferences->exportCacheEnabled()) {
-            PreparedVideoCache cache(PreparedVideoCache::defaultCacheDirectory());
-            cache.store(m_activeExportFingerprint, m_exporter->lastExportPath(),
-                        qint64(m_preferences->exportCacheLimitMB()) * 1024LL * 1024LL,
-                        PreparedVideoCache::projectTagForPackage(m_packagePath));
+            const QString fp = m_activeExportFingerprint;
+            const QString exportedPath = m_exporter->lastExportPath();
+            const qint64 limitBytes = qint64(m_preferences->exportCacheLimitMB()) * 1024LL * 1024LL;
+            const QString projectTag = PreparedVideoCache::projectTagForPackage(m_packagePath);
+            const QString cacheDir = PreparedVideoCache::defaultCacheDirectory();
+            (void)QtConcurrent::run([fp, exportedPath, limitBytes, projectTag, cacheDir] {
+                try {
+                    PreparedVideoCache cache(cacheDir);
+                    cache.store(fp, exportedPath, limitBytes, projectTag);
+                } catch (...) {
+                }
+            });
         }
         m_activeExportFingerprint.clear();
         emit stateChanged();
@@ -148,6 +162,10 @@ void EditorExportController::bind(EditorStore *store, EditorMediaSession *media,
 }
 
 void EditorExportController::unbind() {
+    if (m_cacheCopyCancelled)
+        m_cacheCopyCancelled->store(true);
+    ++m_cacheOpGeneration;
+    m_isCacheCopying = false;
     if (m_exporter && m_exporter->isExporting())
         m_exporter->cancelExport();
     if (m_store)
@@ -410,14 +428,18 @@ QString EditorExportController::exportActionTitle() const {
 }
 
 bool EditorExportController::isExporting() const {
-    return m_exporter && m_exporter->isExporting();
+    return m_isCacheCopying || (m_exporter && m_exporter->isExporting());
 }
 
 double EditorExportController::exportProgress() const {
+    if (m_isCacheCopying)
+        return 0.5;
     return m_exporter ? std::clamp(m_exporter->exportProgress(), 0.0, 0.99) : 0.0;
 }
 
 QString EditorExportController::statusTitle() const {
+    if (m_isCacheCopying)
+        return trText("正在复制缓存视频…");
     return m_exporter ? m_exporter->status().title() : QString{};
 }
 
@@ -440,8 +462,8 @@ QString EditorExportController::cacheReuseText() const {
 }
 
 QString EditorExportController::completedExportPath() const {
-    if (!m_exporter || m_exporter->isExporting() || !m_exporter->errorMessage().isEmpty() ||
-        !m_requestErrorMessage.isEmpty())
+    if (m_isCacheCopying || !m_exporter || m_exporter->isExporting() ||
+        !m_exporter->errorMessage().isEmpty() || !m_requestErrorMessage.isEmpty())
         return {};
     if (!m_cachedCompletedPath.isEmpty())
         return m_cachedCompletedPath;
@@ -814,21 +836,96 @@ void EditorExportController::startExport() {
                 const QString fp = PreparedVideoCache::computeFingerprint(fpInput);
                 PreparedVideoCache cache(PreparedVideoCache::defaultCacheDirectory());
                 if (const auto hit = cache.lookup(fp); hit && QFileInfo::exists(*hit)) {
-                    const QString tmpOut = m_selectedOutputPath + QStringLiteral(".cache.tmp");
-                    QFile::remove(tmpOut);
-                    if (QFile::copy(*hit, tmpOut)) {
-                        QFile::remove(m_selectedOutputPath);
-                        if (QFile::rename(tmpOut, m_selectedOutputPath)) {
-                            m_cachedCompletedPath = m_selectedOutputPath;
+                    const QString srcHit = *hit;
+                    const QString destPath = m_selectedOutputPath;
+                    const quint64 gen = ++m_cacheOpGeneration;
+                    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+                    m_cacheCopyCancelled = cancelled;
+                    m_isCacheCopying = true;
+                    m_cachedCompletedPath.clear();
+                    emit stateChanged();
+
+                    enum class CacheCopyStatus { copied, cancelled, failed };
+                    QPointer<EditorExportController> weak(this);
+                    auto *watcher = new QFutureWatcher<CacheCopyStatus>(this);
+                    connect(watcher, &QFutureWatcher<CacheCopyStatus>::finished, this,
+                            [weak, watcher, gen, destPath, fp, fallbackReq = req] {
+                                const CacheCopyStatus status = watcher->result();
+                                watcher->deleteLater();
+                                if (!weak || weak->m_cacheOpGeneration != gen)
+                                    return;
+                                weak->m_isCacheCopying = false;
+                                if (status == CacheCopyStatus::copied) {
+                                    weak->m_cachedCompletedPath = destPath;
 #ifdef _WIN32
-                            if (m_preferences->exportCompletionSoundEnabled())
-                                MessageBeep(MB_OK);
+                                    if (!weak->m_preferences ||
+                                        weak->m_preferences->exportCompletionSoundEnabled()) {
+                                        MessageBeep(MB_OK);
+                                    }
 #endif
-                            emit stateChanged();
-                            return;
+                                    emit weak->stateChanged();
+                                    return;
+                                }
+                                if (status == CacheCopyStatus::cancelled) {
+                                    emit weak->stateChanged();
+                                    return;
+                                }
+                                if (weak->m_store && weak->m_media && weak->m_exporter) {
+                                    weak->m_activeExportFingerprint = fp;
+                                    weak->m_exporter->startExport(fallbackReq);
+                                }
+                                emit weak->stateChanged();
+                            });
+                    watcher->setFuture(QtConcurrent::run([srcHit, destPath, cancelled]() -> CacheCopyStatus {
+                        const QString tmpOut = ExportFileTransaction::makeTemporaryPath(destPath);
+                        try {
+                            QFile in(srcHit);
+                            QFile out(tmpOut);
+                            if (!in.open(QIODevice::ReadOnly) ||
+                                !out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                                QFile::remove(tmpOut);
+                                return CacheCopyStatus::failed;
+                            }
+                            constexpr qint64 kChunkBytes = 4LL * 1024 * 1024;
+                            std::vector<char> buf(static_cast<size_t>(kChunkBytes));
+                            while (!in.atEnd()) {
+                                if (cancelled && cancelled->load()) {
+                                    out.close();
+                                    QFile::remove(tmpOut);
+                                    return CacheCopyStatus::cancelled;
+                                }
+                                const qint64 n = in.read(buf.data(), kChunkBytes);
+                                if (n < 0) {
+                                    out.close();
+                                    QFile::remove(tmpOut);
+                                    return CacheCopyStatus::failed;
+                                }
+                                if (n > 0 && out.write(buf.data(), n) != n) {
+                                    out.close();
+                                    QFile::remove(tmpOut);
+                                    return CacheCopyStatus::failed;
+                                }
+                            }
+                            if (cancelled && cancelled->load()) {
+                                out.close();
+                                QFile::remove(tmpOut);
+                                return CacheCopyStatus::cancelled;
+                            }
+                            if (!out.flush() || out.error() != QFileDevice::NoError) {
+                                out.close();
+                                QFile::remove(tmpOut);
+                                return CacheCopyStatus::failed;
+                            }
+                            out.close();
+                            in.close();
+                            ExportFileTransaction::promote(tmpOut, destPath);
+                            return CacheCopyStatus::copied;
+                        } catch (...) {
+                            QFile::remove(tmpOut);
+                            return CacheCopyStatus::failed;
                         }
-                        QFile::remove(tmpOut);
-                    }
+                    }));
+                    return;
                 }
                 m_activeExportFingerprint = fp;
             }
@@ -875,6 +972,13 @@ void EditorExportController::startDirectCopyRaw() {
 }
 
 void EditorExportController::cancelExport() {
+    if (m_isCacheCopying) {
+        if (m_cacheCopyCancelled)
+            m_cacheCopyCancelled->store(true);
+        ++m_cacheOpGeneration;
+        m_isCacheCopying = false;
+        emit stateChanged();
+    }
     if (m_exporter && m_exporter->isExporting())
         m_exporter->cancelExport();
 }

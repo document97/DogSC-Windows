@@ -111,7 +111,7 @@ Window {
         id: folderDialog
         title: qsTr("选择项目保存位置")
         acceptLabel: qsTr("选择")
-        currentFolder: "file:///" + settings.projectsFolder
+        currentFolder: settings.projectsFolderUrl
         onAccepted: {
             settings.chooseProjectsFolder(selectedFolder)
             if (settings.fileLocationError.length > 0) recorder.errorMessage = settings.fileLocationError

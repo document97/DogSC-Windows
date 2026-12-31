@@ -44,6 +44,8 @@ class ProjectEditorController : public QObject {
     void moveProject(const QString &destination,
                      ProjectSessionPersistenceController::Completion = {});
     void closeProject(ProjectSessionPersistenceController::Completion = {});
+    void releasePackageLock();
+    void reacquirePackageLock();
     void setErrorMessage(QString);
   signals:
     void stateChanged();
@@ -65,6 +67,7 @@ class ProjectEditorController : public QObject {
     QString m_error;
     quint64 m_errorRevision = 0, m_openGeneration = 0;
     std::shared_ptr<std::atomic<bool>> m_openCancelled;
+    std::unique_ptr<QLockFile> m_packageLock;
     std::shared_ptr<const EditorSessionContext> m_context;
     CaptureConfiguration m_nextCapture;
     void beginLoad(const QString &, quint64 generation);

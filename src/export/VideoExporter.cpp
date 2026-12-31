@@ -6,10 +6,21 @@
 #include <QFile>
 #include <QFileInfo>
 #include <cmath>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <objbase.h>
+#include <winrt/base.h>
 namespace dogsc {
 namespace {
+QString formatWinrtError(const winrt::hresult_error &e) {
+    const auto msg = QString::fromWCharArray(e.message().c_str()).trimmed();
+    const auto code = QStringLiteral("0x%1").arg(static_cast<quint32>(e.code().value), 8, 16,
+                                                 QLatin1Char('0'));
+    return msg.isEmpty() ? QStringLiteral("Windows API error (%1)").arg(code)
+                         : QStringLiteral("%1 (%2)").arg(msg, code);
+}
 // Media access and the D3D11 device belong to the worker's own apartment.
 struct WorkerApartment {
     HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -40,9 +51,15 @@ void validateRequiredFile(const QString &path, ExportAssetRole role) {
 MediaFileProbe probeFile(const QString &path, ExportAssetRole role) {
     try {
         return MediaAnalyzer::probe(path);
+    } catch (const winrt::hresult_error &error) {
+        throw ExportError(ExportError::Kind::unreadableAsset, role, {}, path,
+                          formatWinrtError(error));
     } catch (const std::exception &error) {
         throw ExportError(ExportError::Kind::unreadableAsset, role, {}, path,
                           QString::fromUtf8(error.what()));
+    } catch (...) {
+        throw ExportError(ExportError::Kind::unreadableAsset, role, {}, path,
+                          QStringLiteral("读取素材时发生未知错误。"));
     }
 }
 bool usableRange(const std::optional<MediaTimeRange> &range) {
@@ -184,9 +201,15 @@ void VideoExporter::startExport(const EditorExportRequest &request) {
         } catch (const ExportError &e) {
             if (e.kind() != ExportError::Kind::cancelled && !job->cancelled)
                 error = e.message();
+        } catch (const winrt::hresult_error &e) {
+            if (!job->cancelled)
+                error = formatWinrtError(e);
         } catch (const std::exception &e) {
             if (!job->cancelled)
                 error = QString::fromUtf8(e.what());
+        } catch (...) {
+            if (!job->cancelled)
+                error = QStringLiteral("导出过程中发生未知错误。");
         }
         const auto path = request.outputPath;
         const auto id = job->id;

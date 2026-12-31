@@ -1,6 +1,7 @@
 #include "SoundSynth.h"
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QtEndian>
 #include <algorithm>
@@ -183,8 +184,9 @@ bool SoundSynth::writeWavFile(const QString &outputPath, const SoundSynthParams 
         return false;
     }
 
-    QFile file(outputPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    QSaveFile file(outputPath);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly)) {
         if (errorOut) *errorOut = file.errorString();
         return false;
     }
@@ -198,21 +200,26 @@ bool SoundSynth::writeWavFile(const QString &outputPath, const SoundSynthParams 
     const quint32 dataSize = static_cast<quint32>(pcm.size() * sizeof(qint16));
     const quint32 riffSize = 36 + dataSize;
 
+    bool ok = true;
+    auto writeRaw = [&](const char *data, qint64 len) {
+        if (ok && file.write(data, len) != len)
+            ok = false;
+    };
     auto writeU32 = [&](quint32 v) {
         char buf[4];
         qToLittleEndian(v, buf);
-        file.write(buf, 4);
+        writeRaw(buf, 4);
     };
     auto writeU16 = [&](quint16 v) {
         char buf[2];
         qToLittleEndian(v, buf);
-        file.write(buf, 2);
+        writeRaw(buf, 2);
     };
 
-    file.write("RIFF", 4);
+    writeRaw("RIFF", 4);
     writeU32(riffSize);
-    file.write("WAVE", 4);
-    file.write("fmt ", 4);
+    writeRaw("WAVE", 4);
+    writeRaw("fmt ", 4);
     writeU32(16); // PCM chunk size
     writeU16(1);  // PCM format
     writeU16(numChannels);
@@ -220,14 +227,20 @@ bool SoundSynth::writeWavFile(const QString &outputPath, const SoundSynthParams 
     writeU32(byteRate);
     writeU16(blockAlign);
     writeU16(bitsPerSample);
-    file.write("data", 4);
+    writeRaw("data", 4);
     writeU32(dataSize);
     for (qint16 s : pcm) {
+        if (!ok)
+            break;
         char buf[2];
         qToLittleEndian(s, buf);
-        file.write(buf, 2);
+        writeRaw(buf, 2);
     }
-    file.close();
+    if (!ok || !file.commit()) {
+        if (errorOut) *errorOut = file.errorString();
+        file.cancelWriting();
+        return false;
+    }
     return true;
 }
 

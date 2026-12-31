@@ -1,5 +1,6 @@
 #include "PlaybackEngine.h"
 #include "MediaAnalyzer.h"
+#include "MfByteStreamUtil.h"
 #include "TimelinePreviewMedia.h"
 #include "VideoReader.h"
 #include "core/IsoMediaTracks.h"
@@ -119,9 +120,9 @@ MediaFoundationAudioSource::MediaFoundationAudioSource(const QString &path, int 
     : d(std::make_unique<State>()) {
     d->rate = std::max(sampleRate, 1);
     d->channels = std::max(channels, 1);
-    const auto filename = path.toStdWString();
-    check_hresult(MFCreateSourceReaderFromURL(filename.c_str(), nullptr, d->reader.put()));
-    check_hresult(d->reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE));
+    check_hresult(openMfSourceReader(path, nullptr, d->reader.put()));
+    check_hresult(
+        d->reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
     check_hresult(d->reader->SetStreamSelection(firstAudioStream, TRUE));
     com_ptr<IMFMediaType> type;
     check_hresult(MFCreateMediaType(type.put()));

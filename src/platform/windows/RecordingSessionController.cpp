@@ -3,6 +3,9 @@
 #include "core/AutoZoomPlanner.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QScopeGuard>
+#include <chrono>
+#include <thread>
 #include <windows.h>
 namespace dogsc {
 namespace {
@@ -108,7 +111,11 @@ RecordingSessionController::start(const RecordingPlan &plan, const QString &work
     auto discardSession = [&] {
         m_active.reset();
         m_runs.end(runId);
-        QDir(session.packagePath).removeRecursively();
+        for (int attempt = 0; attempt < 6; ++attempt) {
+            if (!QFileInfo::exists(session.packagePath) || QDir(session.packagePath).removeRecursively())
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(40 * (attempt + 1)));
+        }
     };
     const bool cameraOnly = configuration.source == CaptureSource::cameraOnly;
     std::optional<PointerRecordingStart> pointerStart;
@@ -174,6 +181,35 @@ RecordingSessionController::start(const RecordingPlan &plan, const QString &work
                                     onUnexpectedStop);
             m_runs.markStarted(RecordingStartedTrack::screen, runId);
         }
+
+        stage(RecorderTransitionStage::aligningTimeline);
+        // Align every track on the host clock of the first written primary frame.
+        auto &media = *m_active->project.media;
+        auto align = [&](std::optional<MediaReference> &reference, std::optional<double> source,
+                         std::optional<double> startedAt) {
+            if (!reference) return;
+            if (source) {
+                reference->startOffset = 0;
+                reference->sourceStartTime = *source;
+            } else if (startedAt) {
+                const double delta = *startedAt - screen.firstFrameWallTime;
+                reference->startOffset = std::max(delta, 0.0);
+                reference->sourceStartTime = std::max(-delta, 0.0);
+            }
+        };
+        if (!cameraOnly)
+            align(media.camera, m_camera.recordedSourceTime(screen.firstFrameHostTime),
+                  m_camera.recordingStartedAt());
+        align(media.microphone, m_microphone.recordedSourceTime(screen.firstFrameHostTime),
+              m_microphone.recordingStartedAt());
+        if (media.pointerEvents) {
+            const double delta = pointerStart
+                                     ? double(pointerStart->hostTime100ns) / 1e7 - screen.firstFrameHostTime
+                                     : 0;
+            media.pointerEvents->startOffset = std::max(delta, 0.0);
+            media.pointerEvents->sourceStartTime = std::max(-delta, 0.0);
+        }
+        ProjectStore::saveProject(m_active->project, session);
     } catch (...) {
         const auto startError = std::current_exception();
         const auto tracks = m_runs.active() ? m_runs.active()->startedTracks : quint8(0);
@@ -184,34 +220,6 @@ RecordingSessionController::start(const RecordingPlan &plan, const QString &work
         if (result.failures().isEmpty()) std::rethrow_exception(startError);
         throw RecordingPreparationRollbackError(describe(startError), result.failures());
     }
-
-    stage(RecorderTransitionStage::aligningTimeline);
-    // Align every track on the host clock of the first written primary frame.
-    auto &media = *m_active->project.media;
-    auto align = [&](std::optional<MediaReference> &reference, std::optional<double> source,
-                     std::optional<double> startedAt) {
-        if (!reference) return;
-        if (source) {
-            reference->startOffset = 0;
-            reference->sourceStartTime = *source;
-        } else if (startedAt) {
-            const double delta = *startedAt - screen.firstFrameWallTime;
-            reference->startOffset = std::max(delta, 0.0);
-            reference->sourceStartTime = std::max(-delta, 0.0);
-        }
-    };
-    if (!cameraOnly)
-        align(media.camera, m_camera.recordedSourceTime(screen.firstFrameHostTime),
-              m_camera.recordingStartedAt());
-    align(media.microphone, m_microphone.recordedSourceTime(screen.firstFrameHostTime),
-          m_microphone.recordingStartedAt());
-    if (media.pointerEvents) {
-        const double delta =
-            pointerStart ? double(pointerStart->hostTime100ns) / 1e7 - screen.firstFrameHostTime : 0;
-        media.pointerEvents->startOffset = std::max(delta, 0.0);
-        media.pointerEvents->sourceStartTime = std::max(-delta, 0.0);
-    }
-    ProjectStore::saveProject(m_active->project, session);
     return {*m_runs.active(), session, m_active->project, screen.firstFrameWallTime};
 }
 
@@ -285,7 +293,16 @@ QStringList RecordingSessionController::discard(bool restart) {
     const QString package = m_active->session.packagePath;
     m_runs.end(run.id);
     m_active.reset();
-    if (!QFile::moveToTrash(package)) problems << QStringLiteral("无法将录制移到回收站。");
+    bool removed = false;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (!QFileInfo::exists(package) || QFile::moveToTrash(package)) {
+            removed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(40 * (attempt + 1)));
+    }
+    if (!removed && !QDir(package).removeRecursively())
+        problems << QStringLiteral("无法将录制移到回收站或删除临时录制目录。");
     return problems;
 }
 
@@ -362,6 +379,10 @@ RecordingSessionController::stop(const QVector<RecordingMarker> &markers) {
     if (!usable) finished.project.media.reset();
     finished.recordingPath = usable ? recordingPath : std::nullopt;
 
+    const auto cleanup = qScopeGuard([&] {
+        m_runs.end(run.id);
+        m_active.reset();
+    });
     if (onStage) onStage(RecorderTransitionStage::savingProject);
     if (!cameraOnly)
         ProjectStore::savePointerEvents(finished.pointerEvents, m_active->session);
@@ -379,8 +400,6 @@ RecordingSessionController::stop(const QVector<RecordingMarker> &markers) {
                 complete.cameraDiagnostics = camera->encode();
         m_journal.persist(complete);
     }
-    m_runs.end(run.id);
-    m_active.reset();
     return finished;
 }
 } // namespace dogsc

@@ -10,7 +10,10 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
+#include <QStringDecoder>
 #include <QFutureWatcher>
+#include <QThread>
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
@@ -3664,12 +3667,35 @@ void EditorTimelineController::removeSubtitleById(const QString &id) {
 int EditorTimelineController::importSrtFile(const QString &filePath) {
     if (!m_store || filePath.trimmed().isEmpty())
         return 0;
+    constexpr qint64 kMaxSrtBytes = 16LL * 1024 * 1024;
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         emit errorOccurred(QStringLiteral("无法读取字幕文件：%1").arg(filePath));
         return 0;
     }
-    const QString content = QString::fromUtf8(file.readAll());
+    if (file.size() > kMaxSrtBytes) {
+        emit errorOccurred(QStringLiteral("字幕文件过大（超过 16 MB），已拒绝读取。"));
+        return 0;
+    }
+    const QByteArray raw = file.read(kMaxSrtBytes);
+    QString content;
+    if (raw.startsWith("\xFF\xFE")) {
+        QStringDecoder dec(QStringDecoder::Utf16LE);
+        content = dec(raw.mid(2));
+    } else if (raw.startsWith("\xFE\xFF")) {
+        QStringDecoder dec(QStringDecoder::Utf16BE);
+        content = dec(raw.mid(2));
+    } else {
+        const QByteArray utf8Bytes = raw.startsWith("\xEF\xBB\xBF") ? raw.mid(3) : raw;
+        QStringDecoder utf8Dec(QStringDecoder::Utf8);
+        const QString decoded = utf8Dec(utf8Bytes);
+        if (!utf8Dec.hasError()) {
+            content = decoded;
+        } else {
+            QStringDecoder sysDec(QStringDecoder::System);
+            content = sysDec(raw);
+        }
+    }
     auto parsed = SubtitleSrt::parse(content);
     if (parsed.isEmpty()) {
         emit errorOccurred(QStringLiteral("未在文件中解析到有效 SRT 字幕条目。"));
@@ -3705,11 +3731,14 @@ bool EditorTimelineController::exportSrtFile(const QString &filePath) const {
     const auto &cues = m_store->project().timeline.subtitleCues;
     if (cues.isEmpty())
         return false;
-    QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
     const QByteArray utf8 = SubtitleSrt::format(cues).toUtf8();
-    return file.write(utf8) == utf8.size();
+    QSaveFile file(filePath);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(utf8) != utf8.size() || !file.commit()) {
+        file.cancelWriting();
+        return false;
+    }
+    return true;
 }
 
 bool EditorTimelineController::exportSrtUrl(const QUrl &url) const {
@@ -4212,8 +4241,13 @@ void EditorTimelineController::cancelVoiceoverRecording() {
     if (m_voiceoverStartedPlayback && m_playback && m_playback->isPlaying())
         m_playback->pause();
     m_voiceoverStartedPlayback = false;
-    if (!m_voiceoverAbsPath.isEmpty())
-        QFile::remove(m_voiceoverAbsPath);
+    if (!m_voiceoverAbsPath.isEmpty()) {
+        for (int attempt = 0; attempt < 6; ++attempt) {
+            if (!QFileInfo::exists(m_voiceoverAbsPath) || QFile::remove(m_voiceoverAbsPath))
+                break;
+            QThread::msleep(30u * static_cast<unsigned long>(attempt + 1));
+        }
+    }
     m_voiceoverRecording = false;
     m_voiceoverDuration = 0.0;
     m_voiceoverLivePeaks.clear();

@@ -395,7 +395,10 @@ class AppShellTests : public QObject {
         QCOMPARE(trayMenuFrame({100, 1030}, {232, 200}, screen), QRect(100, 830, 232, 200));
         QCOMPARE(trayMenuFrame({100, 50}, {232, 200}, screen), QRect(100, 50, 232, 200));
         auto store = settingsStore("tray");
+        QTemporaryDir isolatedProjects;
+        QVERIFY(isolatedProjects.isValid());
         AppShell shell(store.get());
+        shell.preferences()->setSavedProjectsFolder(isolatedProjects.path());
         QQmlApplicationEngine engine;
         QList<QQmlError> warnings;
         connect(&engine, &QQmlApplicationEngine::warnings, this,

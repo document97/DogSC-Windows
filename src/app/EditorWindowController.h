@@ -456,6 +456,7 @@ class EditorWindowController : public QObject {
     std::optional<NormalizedCrop> m_cropDragOrigin;
     bool m_isCrossingSaveBarrier = false;
     bool m_isMediaExchangeRunning = false;
+    bool m_isDeletingProject = false;
     bool m_isEditorActive = true;
     bool m_sleepCovered = false;
 

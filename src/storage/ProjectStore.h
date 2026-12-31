@@ -2,6 +2,7 @@
 #pragma once
 #include "core/ProjectValidator.h"
 #include <QHash>
+#include <QLockFile>
 #include <QMutex>
 #include <QSet>
 #include <QSettings>
@@ -40,6 +41,12 @@ struct RecoveryManifestInfo {
 };
 class ProjectStore {
   public:
+    static bool replaceFileAtomically(const QString &sourcePath, const QString &destinationPath,
+                                      QString *errorMessage = nullptr);
+    static std::unique_ptr<QLockFile> acquirePackageLock(const QString &packagePath,
+                                                         int timeoutMs = 100,
+                                                         QString *errorMessage = nullptr);
+    static void waitForPendingStaging(std::chrono::milliseconds timeout = std::chrono::seconds(2));
     static RecordingSession createSession(const QString &workingFolder, QString preferredTitle = {},
                                           QDateTime createdAt = QDateTime::currentDateTime());
     static QString automaticSaveDestination(const QString &savedFolder, const RecorderProject &,

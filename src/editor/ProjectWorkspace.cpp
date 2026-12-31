@@ -71,12 +71,8 @@ ProjectSessionPersistenceController::ProjectSessionPersistenceController(
 }
 ProjectSessionPersistenceController::~ProjectSessionPersistenceController() {
     cancelPipeline();
-    if (!m_epoch.isNull()) {
-        const auto backend = m_backend;
-        const auto epoch = m_epoch;
-        // The task retains no QObject. Repository invalidation is a worker barrier.
-        (void)QtConcurrent::run([backend, epoch] { backend->invalidate(epoch); });
-    }
+    if (!m_epoch.isNull() && m_backend)
+        m_backend->invalidate(m_epoch);
 }
 void ProjectSessionPersistenceController::activate(const RecordingSession &session, bool saved) {
     ownerThread(this);
@@ -90,10 +86,8 @@ void ProjectSessionPersistenceController::activate(const RecordingSession &sessi
     m_status = ProjectPersistenceStatus::clean;
     m_failure.clear();
     emit stateChanged();
-    if (!previous.isNull()) {
-        const auto backend = m_backend;
-        (void)QtConcurrent::run([backend, previous] { backend->invalidate(previous); });
-    }
+    if (!previous.isNull() && m_backend)
+        m_backend->invalidate(previous);
 }
 void ProjectSessionPersistenceController::setStatus(ProjectPersistenceStatus status,
                                                     QString error) {

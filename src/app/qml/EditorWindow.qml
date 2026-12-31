@@ -236,7 +236,7 @@ Window {
         id: openProjectDialog
         title: qsTr("打开项目")
         acceptLabel: qsTr("打开")
-        currentFolder: "file:///" + settings.projectsFolder
+        currentFolder: settings.projectsFolderUrl
         onAccepted: editor.openProjectUrl(selectedFolder)
     }
 
@@ -251,7 +251,7 @@ Window {
         id: exportSourceDialog
         title: qsTr("选择源文件导出文件夹")
         acceptLabel: qsTr("导出到这里")
-        currentFolder: "file:///" + settings.exportFolder
+        currentFolder: settings.exportFolderUrl
         onAccepted: editor.exportSourceMediaToUrl(selectedFolder)
     }
 

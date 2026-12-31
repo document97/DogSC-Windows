@@ -464,9 +464,9 @@ void EditorMediaSession::invalidate() {
     m_filmstripFrameOrder.clear();
     ++m_filmstripSourceGeneration;
     if (m_thumbnailDecoder)
-        m_thumbnailDecoder->invalidate();
+        m_thumbnailDecoder->invalidateAndWait();
     if (m_filmstripDecoder)
-        m_filmstripDecoder->invalidate();
+        m_filmstripDecoder->invalidateAndWait();
     setState(EditorMediaLifecycle::empty, 0);
 }
 } // namespace dogsc

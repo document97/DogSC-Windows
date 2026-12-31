@@ -6,7 +6,14 @@
 #include <QSGImageNode>
 #include <QSGTransformNode>
 #include <QScreen>
+#include <QScopeGuard>
 #include <rhi/qrhi.h>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winrt/base.h>
+#endif
 namespace dogsc {
 namespace {
 QMatrix4x4 matrix(const QTransform &t) {
@@ -375,6 +382,7 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
         if (!target)
             return false;
         cb->beginExternal();
+        const auto endExternal = qScopeGuard([&] { cb->endExternal(); });
         bool ok = false;
         try {
             if (!m_gpu) {
@@ -404,10 +412,15 @@ class PreviewSurfaceRenderer final : public QQuickRhiItemRenderer {
                     break; // one graph per idle frame
                 }
             ok = true;
+#ifdef Q_OS_WIN
+        } catch (const winrt::hresult_error &) {
+            ok = false;
+#endif
         } catch (const std::exception &) {
             ok = false;
+        } catch (...) {
+            ok = false;
         }
-        cb->endExternal();
         return ok;
     }
 };

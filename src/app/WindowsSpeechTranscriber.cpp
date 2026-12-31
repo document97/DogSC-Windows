@@ -10,11 +10,13 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
+#include <memory>
 
 namespace dogsc {
 
@@ -152,6 +154,7 @@ QVector<SubtitleCue> WindowsSpeechTranscriber::transcribeWithWhisperCli(
     }
     if (!proc.waitForFinished(std::clamp(timeoutMs, 5000, 600000))) {
         proc.kill();
+        proc.waitForFinished(3000);
         if (errorOut) *errorOut = QStringLiteral("本地 Whisper CLI 转写超时");
         return {};
     }
@@ -259,6 +262,121 @@ QVector<SubtitleCue> WindowsSpeechTranscriber::transcribeWithWhisperApi(
         return {};
     }
     return SubtitleSrt::parse(QString::fromUtf8(payload));
+}
+
+void WindowsSpeechTranscriber::transcribeWithWhisperApiAsync(
+    QNetworkAccessManager *nam, const QString &audioPath, const QString &baseUrl,
+    const QString &apiKey, const QString &model, const QString &language,
+    std::function<void(QVector<SubtitleCue>, QString)> callback, int timeoutMs) {
+    auto invoke = [cb = std::move(callback)](QVector<SubtitleCue> cues, QString err) mutable {
+        if (cb)
+            cb(std::move(cues), std::move(err));
+    };
+    if (!nam) {
+        invoke({}, QStringLiteral("内部网络管理器未就绪"));
+        return;
+    }
+    if (apiKey.trimmed().isEmpty() || baseUrl.trimmed().isEmpty()) {
+        invoke({}, QStringLiteral("未配置 Whisper API 地址或密钥"));
+        return;
+    }
+    auto *audioFile = new QFile(audioPath);
+    if (!audioFile->open(QIODevice::ReadOnly)) {
+        delete audioFile;
+        invoke({}, QStringLiteral("无法打开音频文件"));
+        return;
+    }
+
+    QString endpoint = baseUrl.trimmed();
+    while (endpoint.endsWith(QLatin1Char('/')))
+        endpoint.chop(1);
+    if (!endpoint.endsWith(QLatin1String("/audio/transcriptions")))
+        endpoint += QStringLiteral("/audio/transcriptions");
+
+    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    audioFile->setParent(multiPart);
+
+    QHttpPart filePart;
+    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QStringLiteral("form-data; name=\"file\"; filename=\"%1\"")
+                           .arg(QFileInfo(audioPath).fileName()));
+    filePart.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
+    filePart.setBodyDevice(audioFile);
+    multiPart->append(filePart);
+
+    QHttpPart modelPart;
+    modelPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                        QStringLiteral("form-data; name=\"model\""));
+    modelPart.setBody(
+        (model.trimmed().isEmpty() ? QStringLiteral("whisper-1") : model.trimmed()).toUtf8());
+    multiPart->append(modelPart);
+
+    QHttpPart formatPart;
+    formatPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                         QStringLiteral("form-data; name=\"response_format\""));
+    formatPart.setBody("srt");
+    multiPart->append(formatPart);
+
+    if (!language.trimmed().isEmpty()) {
+        QHttpPart langPart;
+        langPart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                           QStringLiteral("form-data; name=\"language\""));
+        langPart.setBody(language.trimmed().toUtf8());
+        multiPart->append(langPart);
+    }
+
+    QNetworkRequest req{QUrl(endpoint)};
+    req.setRawHeader("Authorization", QByteArray("Bearer ") + apiKey.trimmed().toUtf8());
+
+    QNetworkReply *reply = nam->post(req, multiPart);
+    multiPart->setParent(reply);
+
+    auto *timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    struct State {
+        bool completed = false;
+        bool timedOut = false;
+        std::function<void(QVector<SubtitleCue>, QString)> cb;
+    };
+    auto state = std::make_shared<State>();
+    state->cb = std::move(invoke);
+    QPointer<QNetworkReply> weakReply(reply);
+
+    QObject::connect(timer, &QTimer::timeout, reply, [weakReply, state] {
+        if (state->completed)
+            return;
+        state->timedOut = true;
+        if (weakReply)
+            weakReply->abort();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, reply, [weakReply, timer, state] {
+        timer->stop();
+        if (state->completed)
+            return;
+        state->completed = true;
+        QByteArray payload;
+        QNetworkReply::NetworkError err = QNetworkReply::UnknownNetworkError;
+        QString errStr;
+        if (weakReply) {
+            payload = weakReply->readAll();
+            err = weakReply->error();
+            errStr = weakReply->errorString();
+            weakReply->deleteLater();
+        }
+        auto cb = std::move(state->cb);
+        if (!cb)
+            return;
+        if (state->timedOut) {
+            cb({}, QStringLiteral("Whisper API 请求超时"));
+            return;
+        }
+        if (err != QNetworkReply::NoError) {
+            cb({}, QStringLiteral("Whisper API 请求失败：%1").arg(errStr));
+            return;
+        }
+        cb(SubtitleSrt::parse(QString::fromUtf8(payload)), {});
+    });
+    timer->start(std::clamp(timeoutMs, 3000, 120000));
 }
 
 } // namespace dogsc

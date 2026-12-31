@@ -5,11 +5,54 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QStorageInfo>
 #include <QUuid>
 #include <cmath>
 
 namespace dogsc {
 namespace {
+
+QString normalizedPathKey(const QString &path) {
+    const QFileInfo fi(path);
+    QString p = fi.canonicalFilePath();
+    if (p.isEmpty())
+        p = QDir::cleanPath(fi.absoluteFilePath());
+#ifdef Q_OS_WIN
+    p = p.toCaseFolded();
+#endif
+    return p;
+}
+
+void copyFileAtomically(const QString &sourcePath, const QString &destPath) {
+    const QFileInfo srcInfo(sourcePath);
+    if (!srcInfo.exists() || !srcInfo.isFile())
+        throw ProjectMediaExchangeError(
+            QStringLiteral("源媒体文件不存在：%1").arg(sourcePath).toUtf8().constData());
+    if (normalizedPathKey(sourcePath) == normalizedPathKey(destPath))
+        return;
+    const QString destDir = QFileInfo(destPath).absolutePath();
+    const QStorageInfo storage(destDir);
+    if (storage.isValid() && storage.bytesAvailable() >= 0 &&
+        storage.bytesAvailable() < srcInfo.size() + (1024LL * 1024)) {
+        throw ProjectMediaExchangeError("目标磁盘可用空间不足，无法复制媒体文件。");
+    }
+    const QString tempPath = QDir(destDir).filePath(
+        QStringLiteral(".dogsc-copy-%1.tmp")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(12)));
+    if (!QFile::copy(sourcePath, tempPath)) {
+        QFile::remove(tempPath);
+        throw ProjectMediaExchangeError(
+            QStringLiteral("无法复制媒体文件到：%1").arg(destPath).toUtf8().constData());
+    }
+    QString err;
+    if (!ProjectStore::replaceFileAtomically(tempPath, destPath, &err)) {
+        QFile::remove(tempPath);
+        throw ProjectMediaExchangeError(
+            (err.isEmpty() ? QStringLiteral("无法发布媒体文件到：%1").arg(destPath) : err)
+                .toUtf8()
+                .constData());
+    }
+}
 
 QString copyMediaFile(const QString &sourcePath, const QString &destFolder,
                       const QString &baseName) {
@@ -24,11 +67,7 @@ QString copyMediaFile(const QString &sourcePath, const QString &destFolder,
             : QStringLiteral("mp4");
     const QString ext = srcInfo.suffix().isEmpty() ? fallback : srcInfo.suffix().toLower();
     const QString destPath = QDir(destFolder).filePath(baseName + QLatin1Char('.') + ext);
-    if (QFile::exists(destPath))
-        QFile::remove(destPath);
-    if (!QFile::copy(sourcePath, destPath))
-        throw ProjectMediaExchangeError(
-            QStringLiteral("无法复制媒体文件到：%1").arg(destPath).toUtf8().constData());
+    copyFileAtomically(sourcePath, destPath);
     return destPath;
 }
 
@@ -38,12 +77,31 @@ namespace ProjectMediaExchange {
 
 QString sanitizedFilename(const QString &value) {
     QString out = value;
+    for (auto &ch : out) {
+        if (ch.unicode() < 32)
+            ch = QLatin1Char('-');
+    }
     out.replace(QRegularExpression(QStringLiteral("[/:\\\\*?\"<>|]")), QStringLiteral("-"));
     out = out.trimmed();
-    while (out.endsWith(QLatin1Char('.')))
+    if (out.size() > 80)
+        out = out.left(80).trimmed();
+    while (!out.isEmpty() && (out.endsWith(QLatin1Char('.')) || out.endsWith(QLatin1Char(' '))))
         out.chop(1);
-    out = out.trimmed();
-    return out.isEmpty() ? QStringLiteral("未命名录制") : out;
+    if (out.isEmpty())
+        return QStringLiteral("未命名录制");
+    const QString first = out.section(QLatin1Char('.'), 0, 0).toUpper();
+    static const QStringList kReserved{
+        QStringLiteral("CON"),  QStringLiteral("PRN"),  QStringLiteral("AUX"),
+        QStringLiteral("NUL"),  QStringLiteral("COM1"), QStringLiteral("COM2"),
+        QStringLiteral("COM3"), QStringLiteral("COM4"), QStringLiteral("COM5"),
+        QStringLiteral("COM6"), QStringLiteral("COM7"), QStringLiteral("COM8"),
+        QStringLiteral("COM9"), QStringLiteral("LPT1"), QStringLiteral("LPT2"),
+        QStringLiteral("LPT3"), QStringLiteral("LPT4"), QStringLiteral("LPT5"),
+        QStringLiteral("LPT6"), QStringLiteral("LPT7"), QStringLiteral("LPT8"),
+        QStringLiteral("LPT9")};
+    if (kReserved.contains(first))
+        out.prepend(QLatin1Char('_'));
+    return out;
 }
 
 QString uniqueExportFolder(const QString &parentFolder, const QString &baseName) {
@@ -191,6 +249,8 @@ RecordingSource importRecordingProjectIntoPackage(
     if (!srcInfo.exists())
         throw ProjectMediaExchangeError("找不到要导入的录屏项目。");
     const QString srcPackage = srcInfo.isDir() ? srcInfo.absoluteFilePath() : srcInfo.absolutePath();
+    if (normalizedPathKey(srcPackage) == normalizedPathKey(targetPackagePath))
+        throw ProjectMediaExchangeError("不能将当前工程包导入自身。");
     const RecorderProject imported = ProjectStore::loadProject(srcPackage).project;
     if (!imported.media)
         throw ProjectMediaExchangeError("该录屏项目不包含可用的屏幕录像。");
@@ -284,10 +344,7 @@ ProjectMediaAsset importMediaAssetIntoPackage(
 
     const QString destName = id.toLower() + (ext.isEmpty() ? QString{} : QLatin1Char('.') + ext);
     const QString destPath = QDir(destDir).filePath(destName);
-    if (QFile::exists(destPath))
-        QFile::remove(destPath);
-    if (!QFile::copy(filePath, destPath))
-        throw ProjectMediaExchangeError("无法复制媒体文件到项目包内。");
+    copyFileAtomically(filePath, destPath);
 
     ProjectMediaAsset asset;
     asset.id = id;

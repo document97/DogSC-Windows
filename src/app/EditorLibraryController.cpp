@@ -6,20 +6,32 @@
 #include "core/ProjectEditing.h"
 #include "core/TitleArtworkRenderer.h"
 #include "platform/windows/MediaAnalyzer.h"
+#include "storage/ProjectStore.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStorageInfo>
 #include <QUuid>
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <optional>
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <mmsystem.h>
+#endif
+#ifdef Q_OS_WIN
+#include <winrt/base.h>
 #endif
 
 namespace dogsc {
@@ -93,6 +105,35 @@ std::optional<double> defaultProbeVideoDuration(const QString &path) {
         return std::nullopt;
     }
 }
+
+std::optional<ProjectMediaAsset> findDuplicateMediaAsset(const ProjectTimeline &tl,
+                                                         const QString &packagePath,
+                                                         const QString &filePath) {
+    const QFileInfo srcInfo(filePath);
+    const QString srcCanon = srcInfo.canonicalFilePath();
+    const QString srcFileName = srcInfo.fileName();
+    const QString srcBaseName = srcInfo.completeBaseName();
+    const qint64 srcSize = srcInfo.exists() ? srcInfo.size() : -1;
+
+    for (const auto &existing : tl.mediaAssets) {
+        const QString existingPath =
+            ProjectMediaExchange::resolvePackageMediaPath(packagePath, existing.relativePath);
+        const QFileInfo existingInfo(existingPath);
+        if (!existingInfo.exists())
+            continue;
+        const bool sameCanonical =
+            !srcCanon.isEmpty() &&
+            existingInfo.canonicalFilePath().compare(srcCanon, Qt::CaseInsensitive) == 0;
+        const bool sameNameAndSize =
+            srcSize > 0 && existingInfo.size() == srcSize &&
+            (existing.name.compare(srcBaseName, Qt::CaseInsensitive) == 0 ||
+             existing.name.compare(srcFileName, Qt::CaseInsensitive) == 0 ||
+             existingInfo.fileName().compare(srcFileName, Qt::CaseInsensitive) == 0);
+        if (sameCanonical || sameNameAndSize)
+            return existing;
+    }
+    return std::nullopt;
+}
 } // namespace
 
 EditorLibraryController::EditorLibraryController(QObject *parent) : QObject(parent) {
@@ -101,6 +142,9 @@ EditorLibraryController::EditorLibraryController(QObject *parent) : QObject(pare
 }
 
 EditorLibraryController::~EditorLibraryController() {
+    ++m_opGeneration;
+    m_importQueue.clear();
+    m_importingActive = false;
     stopSoundtrackAudition();
 }
 
@@ -114,6 +158,9 @@ void EditorLibraryController::setProbers(VideoDurationProber videoProber, MediaP
 void EditorLibraryController::bind(EditorStore *store, EditorMediaSession *media,
                                    EditorPlaybackController *playback,
                                    EditorTimelineController *timeline, QString packagePath) {
+    ++m_opGeneration;
+    m_importQueue.clear();
+    m_importingActive = false;
     m_store = store;
     m_media = media;
     m_playback = playback;
@@ -127,6 +174,9 @@ void EditorLibraryController::bind(EditorStore *store, EditorMediaSession *media
 }
 
 void EditorLibraryController::unbind() {
+    ++m_opGeneration;
+    m_importQueue.clear();
+    m_importingActive = false;
     stopSoundtrackAudition();
     m_store = nullptr;
     m_media = nullptr;
@@ -138,7 +188,6 @@ void EditorLibraryController::unbind() {
     m_recentRecordings.clear();
     m_highlightedAssetId.clear();
     m_statusMessage.clear();
-    m_isImporting = false;
     emit recentRecordingsChanged();
     emit libraryChanged();
     emit stateChanged();
@@ -307,27 +356,385 @@ void EditorLibraryController::importRecordingProjectUrl(const QUrl &url) {
         importRecordingProject(path);
 }
 
-void EditorLibraryController::importRecordingProject(const QString &projectPath) {
-    if (!m_store || m_packagePath.isEmpty() || projectPath.isEmpty())
+void EditorLibraryController::enqueueImportTask(PendingImportTask task) {
+    const bool wasImporting = isImporting();
+    m_importQueue.push_back(std::move(task));
+    if (!wasImporting)
+        emit stateChanged();
+    if (!m_importingActive)
+        startNextImport();
+}
+
+void EditorLibraryController::startNextImport() {
+    if (m_importingActive)
         return;
-    m_isImporting = true;
+    if (m_importQueue.empty() || !m_store || m_packagePath.isEmpty()) {
+        m_importQueue.clear();
+        emit stateChanged();
+        return;
+    }
+    const PendingImportTask task = std::move(m_importQueue.front());
+    m_importQueue.pop_front();
+    m_importingActive = true;
     emit stateChanged();
-    try {
+
+    const quint64 gen = m_opGeneration;
+    const QString expectedPkg = m_packagePath;
+    QPointer<EditorLibraryController> weak(this);
+
+    if (task.kind == PendingImportTask::Kind::recordingProject) {
         int nextColor = 0;
         for (const auto &s : m_store->project().additionalSources)
             nextColor = std::max(nextColor, s.colorIndex + 1);
-        const RecordingSource imported = ProjectMediaExchange::importRecordingProjectIntoPackage(
-            m_packagePath, projectPath, nextColor, m_videoProber);
-        RecorderProject next = m_store->project();
-        next.additionalSources.push_back(imported);
-        if (const auto cmd = ProjectCommand::replacing(m_store->project(), next))
-            m_store->perform(*cmd, QStringLiteral("导入录屏项目"));
-        emit libraryChanged();
-    } catch (const std::exception &e) {
-        emit errorOccurred(QString::fromUtf8(e.what()));
+        const VideoDurationProber videoProber = m_videoProber;
+        const QString sourceProjectPath = task.path;
+        struct Result {
+            std::optional<RecordingSource> source;
+            QString error;
+        };
+        auto *watcher = new QFutureWatcher<Result>(this);
+        connect(watcher, &QFutureWatcher<Result>::finished, this,
+                [weak, watcher, gen, expectedPkg] {
+                    const Result res = watcher->result();
+                    watcher->deleteLater();
+                    if (!weak || weak->m_opGeneration != gen || !weak->m_store ||
+                        weak->m_packagePath != expectedPkg) {
+                        if (res.source && !res.source->id.isEmpty()) {
+                            const QString orphanDir = QDir(expectedPkg).filePath(
+                                QStringLiteral("media/sources/%1").arg(res.source->id.toLower()));
+                            QDir(orphanDir).removeRecursively();
+                        }
+                        return;
+                    }
+                    weak->m_importingActive = false;
+                    if (!res.error.isEmpty() || !res.source) {
+                        emit weak->errorOccurred(res.error);
+                    } else {
+                        try {
+                            RecorderProject next = weak->m_store->project();
+                            int freshColor = 0;
+                            for (const auto &s : next.additionalSources)
+                                freshColor = std::max(freshColor, s.colorIndex + 1);
+                            RecordingSource imported = *res.source;
+                            imported.colorIndex = freshColor;
+                            next.additionalSources.push_back(imported);
+                            if (const auto cmd = ProjectCommand::replacing(weak->m_store->project(), next))
+                                weak->m_store->perform(*cmd, QStringLiteral("导入录屏项目"));
+                            emit weak->libraryChanged();
+                        } catch (const std::exception &e) {
+                            emit weak->errorOccurred(QString::fromUtf8(e.what()));
+                        }
+                    }
+                    weak->startNextImport();
+                });
+        watcher->setFuture(QtConcurrent::run([expectedPkg, sourceProjectPath, nextColor, videoProber]() -> Result {
+            try {
+                return {ProjectMediaExchange::importRecordingProjectIntoPackage(
+                            expectedPkg, sourceProjectPath, nextColor, videoProber),
+                        {}};
+            } catch (const std::exception &e) {
+                return {std::nullopt, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+            } catch (const winrt::hresult_error &e) {
+                return {std::nullopt, QString::fromWCharArray(e.message().c_str())};
+#endif
+            } catch (...) {
+                return {std::nullopt, QStringLiteral("导入录屏项目时发生未知错误。")};
+            }
+        }));
+        return;
     }
-    m_isImporting = false;
-    emit stateChanged();
+
+    if (task.kind == PendingImportTask::Kind::mediaFile) {
+        const MediaProber mediaProber = m_mediaProber;
+        const QString sourceFilePath = task.path;
+        struct Result {
+            std::optional<ProjectMediaAsset> asset;
+            QString error;
+        };
+        auto *watcher = new QFutureWatcher<Result>(this);
+        connect(watcher, &QFutureWatcher<Result>::finished, this,
+                [weak, watcher, gen, expectedPkg, sourceFilePath] {
+                    const Result res = watcher->result();
+                    watcher->deleteLater();
+                    if (!weak || weak->m_opGeneration != gen || !weak->m_store ||
+                        weak->m_packagePath != expectedPkg) {
+                        if (res.asset && !res.asset->relativePath.isEmpty())
+                            QFile::remove(QDir(expectedPkg).filePath(res.asset->relativePath));
+                        return;
+                    }
+                    weak->m_importingActive = false;
+                    if (!res.error.isEmpty() || !res.asset) {
+                        emit weak->errorOccurred(res.error);
+                    } else {
+                        try {
+                            auto tl = weak->m_store->project().timeline;
+                            if (const auto dup = findDuplicateMediaAsset(tl, expectedPkg, sourceFilePath)) {
+                                if (!res.asset->relativePath.isEmpty())
+                                    QFile::remove(QDir(expectedPkg).filePath(res.asset->relativePath));
+                                weak->m_highlightedAssetId = dup->id;
+                                weak->m_statusMessage =
+                                    QStringLiteral("素材「%1」已在媒体库中，已为你定位").arg(dup->name);
+                                emit weak->libraryChanged();
+                            } else {
+                                tl.mediaAssets.push_back(*res.asset);
+                                weak->m_store->replaceTimeline(tl, QStringLiteral("导入媒体到媒体库"));
+                                weak->m_highlightedAssetId = res.asset->id;
+                                weak->m_statusMessage.clear();
+                                emit weak->libraryChanged();
+                            }
+                        } catch (const std::exception &e) {
+                            emit weak->errorOccurred(QString::fromUtf8(e.what()));
+                        }
+                    }
+                    weak->startNextImport();
+                });
+        watcher->setFuture(QtConcurrent::run([expectedPkg, sourceFilePath, mediaProber]() -> Result {
+            try {
+                return {ProjectMediaExchange::importMediaAssetIntoPackage(
+                            expectedPkg, sourceFilePath, mediaProber),
+                        {}};
+            } catch (const std::exception &e) {
+                return {std::nullopt, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+            } catch (const winrt::hresult_error &e) {
+                return {std::nullopt, QString::fromWCharArray(e.message().c_str())};
+#endif
+            } catch (...) {
+                return {std::nullopt, QStringLiteral("导入媒体文件时发生未知错误。")};
+            }
+        }));
+        return;
+    }
+
+    if (task.kind == PendingImportTask::Kind::reconnectAsset) {
+        const MediaProber mediaProber = m_mediaProber;
+        const QString newFilePath = task.path;
+        const QString assetId = task.assetId;
+        struct Result {
+            std::optional<ProjectMediaAsset> asset;
+            QString error;
+        };
+        auto *watcher = new QFutureWatcher<Result>(this);
+        connect(watcher, &QFutureWatcher<Result>::finished, this,
+                [weak, watcher, gen, expectedPkg, assetId] {
+                    const Result res = watcher->result();
+                    watcher->deleteLater();
+                    if (!weak || weak->m_opGeneration != gen || !weak->m_store ||
+                        weak->m_packagePath != expectedPkg) {
+                        if (res.asset && !res.asset->relativePath.isEmpty())
+                            QFile::remove(QDir(expectedPkg).filePath(res.asset->relativePath));
+                        return;
+                    }
+                    weak->m_importingActive = false;
+                    if (!res.error.isEmpty() || !res.asset) {
+                        emit weak->errorOccurred(res.error);
+                    } else {
+                        try {
+                            auto tl = weak->m_store->project().timeline;
+                            ProjectMediaAsset *target = nullptr;
+                            for (auto &a : tl.mediaAssets) {
+                                if (a.id == assetId) {
+                                    target = &a;
+                                    break;
+                                }
+                            }
+                            if (!target) {
+                                if (!res.asset->relativePath.isEmpty())
+                                    QFile::remove(QDir(expectedPkg).filePath(res.asset->relativePath));
+                            } else {
+                                const ProjectMediaAsset &imported = *res.asset;
+                                const QString oldRelPath = target->relativePath;
+                                target->relativePath = imported.relativePath;
+                                if (imported.duration > 0.0)
+                                    target->duration = imported.duration;
+                                if (imported.width > 0 && imported.height > 0) {
+                                    target->width = imported.width;
+                                    target->height = imported.height;
+                                }
+                                for (auto &vc : tl.videoClips) {
+                                    if (vc.sourcePath == oldRelPath)
+                                        vc.sourcePath = imported.relativePath;
+                                }
+                                for (auto &ac : tl.audioClips) {
+                                    if (ac.sourcePath == oldRelPath)
+                                        ac.sourcePath = imported.relativePath;
+                                }
+                                for (auto &sc : tl.stickerClips) {
+                                    if (sc.relativePath == oldRelPath)
+                                        sc.relativePath = imported.relativePath;
+                                }
+                                if (tl.sourceSequence.segments) {
+                                    for (auto &seg : *tl.sourceSequence.segments) {
+                                        if (!seg.mediaPath.isEmpty() && seg.mediaPath == oldRelPath)
+                                            seg.mediaPath = imported.relativePath;
+                                    }
+                                }
+                                weak->m_store->replaceTimeline(tl, QStringLiteral("重新连接媒体素材"));
+                                weak->m_highlightedAssetId = assetId;
+                                weak->m_statusMessage = QStringLiteral("已重新连接「%1」").arg(target->name);
+                                emit weak->libraryChanged();
+                            }
+                        } catch (const std::exception &e) {
+                            emit weak->errorOccurred(QString::fromUtf8(e.what()));
+                        }
+                    }
+                    weak->startNextImport();
+                });
+        watcher->setFuture(QtConcurrent::run([expectedPkg, newFilePath, mediaProber]() -> Result {
+            try {
+                return {ProjectMediaExchange::importMediaAssetIntoPackage(
+                            expectedPkg, newFilePath, mediaProber),
+                        {}};
+            } catch (const std::exception &e) {
+                return {std::nullopt, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+            } catch (const winrt::hresult_error &e) {
+                return {std::nullopt, QString::fromWCharArray(e.message().c_str())};
+#endif
+            } catch (...) {
+                return {std::nullopt, QStringLiteral("重新连接媒体素材时发生未知错误。")};
+            }
+        }));
+        return;
+    }
+
+    if (task.kind == PendingImportTask::Kind::builtInSoundtrack) {
+        const MediaProber mediaProber = m_mediaProber;
+        const QString srcPath = task.path;
+        const QString cueId = task.soundtrackId;
+        const QString cueTitle = task.soundtrackTitle;
+        const bool isMusic = task.soundtrackIsMusic;
+        const QString clipId = task.preallocatedClipId;
+        struct Result {
+            QString relPath;
+            double duration = 0.0;
+            QString error;
+        };
+        auto *watcher = new QFutureWatcher<Result>(this);
+        connect(watcher, &QFutureWatcher<Result>::finished, this,
+                [weak, watcher, gen, expectedPkg, cueId, cueTitle, isMusic, clipId] {
+                    const Result res = watcher->result();
+                    watcher->deleteLater();
+                    if (!weak || weak->m_opGeneration != gen || !weak->m_store ||
+                        weak->m_packagePath != expectedPkg) {
+                        if (!res.relPath.isEmpty())
+                            QFile::remove(QDir(expectedPkg).filePath(res.relPath));
+                        return;
+                    }
+                    weak->m_importingActive = false;
+                    if (!res.error.isEmpty() || res.relPath.isEmpty()) {
+                        emit weak->errorOccurred(res.error);
+                    } else {
+                        try {
+                            auto tl = weak->m_store->project().timeline;
+                            const QString prefix = QStringLiteral("media/library/score-%1-").arg(cueId);
+                            QString relPath;
+                            double duration = res.duration;
+                            for (const auto &existing : tl.mediaAssets) {
+                                if (existing.kind == ProjectMediaAsset::Kind::audio &&
+                                    existing.relativePath.startsWith(prefix) &&
+                                    QFileInfo::exists(QDir(expectedPkg).filePath(existing.relativePath))) {
+                                    relPath = existing.relativePath;
+                                    duration = existing.duration;
+                                    break;
+                                }
+                            }
+                            if (!relPath.isEmpty()) {
+                                if (relPath != res.relPath)
+                                    QFile::remove(QDir(expectedPkg).filePath(res.relPath));
+                            } else {
+                                relPath = res.relPath;
+                                ProjectMediaAsset asset;
+                                asset.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+                                asset.kind = ProjectMediaAsset::Kind::audio;
+                                asset.name = cueTitle;
+                                asset.relativePath = relPath;
+                                asset.duration = duration;
+                                tl.mediaAssets.push_back(asset);
+                            }
+                            const double outDur =
+                                weak->m_timeline ? std::max(weak->m_timeline->duration(), 0.2)
+                                                 : std::max(weak->primarySourceDuration(), 0.2);
+                            const double playhead =
+                                weak->m_playback ? std::clamp(weak->m_playback->outputTime(), 0.0, outDur)
+                                                 : 0.0;
+                            AudioClip clip;
+                            clip.id = clipId;
+                            clip.name = cueTitle;
+                            clip.sourcePath = relPath;
+                            const double maxSpan = std::max(outDur - playhead, 0.2);
+                            const double clipDur = std::min(duration > 0.1 ? duration : 5.0, maxSpan);
+                            clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.1)};
+                            clip.volume = isMusic ? 0.35 : 0.65;
+                            clip.ducksUnderSpeech = isMusic;
+                            tl.audioClips.push_back(clip);
+                            weak->m_store->replaceTimeline(tl, QStringLiteral("添加内置配乐"));
+                            if (weak->m_timeline) {
+                                weak->m_timeline->setTrackVisible(QStringLiteral("audio"), true);
+                                weak->m_timeline->selectAudioClip(clip.id);
+                            }
+                            weak->m_statusMessage =
+                                QStringLiteral("已将内置配乐「%1」复制到工程包并加入音频轨").arg(cueTitle);
+                            emit weak->libraryChanged();
+                        } catch (const std::exception &e) {
+                            emit weak->errorOccurred(QString::fromUtf8(e.what()));
+                        }
+                    }
+                    weak->startNextImport();
+                });
+        watcher->setFuture(QtConcurrent::run([expectedPkg, srcPath, cueId, isMusic, mediaProber]() -> Result {
+            try {
+                const QString libDir = QDir(expectedPkg).filePath(QStringLiteral("media/library"));
+                if (!QDir().mkpath(libDir))
+                    return {{}, 0.0, QStringLiteral("无法创建工程包媒体目录。")};
+                const QFileInfo srcFi(srcPath);
+                const QStorageInfo storage(libDir);
+                if (storage.isValid() && storage.bytesAvailable() >= 0 &&
+                    storage.bytesAvailable() < srcFi.size() + (1024LL * 1024)) {
+                    return {{}, 0.0, QStringLiteral("磁盘可用空间不足，无法复制内置配乐。")};
+                }
+                const QString shortId =
+                    QUuid::createUuid().toString(QUuid::WithoutBraces).left(8).toLower();
+                const QString fileName = QStringLiteral("score-%1-%2.m4a").arg(cueId, shortId);
+                const QString relPath = QStringLiteral("media/library/%1").arg(fileName);
+                const QString destPath = QDir(expectedPkg).filePath(relPath);
+                const QString tempPath =
+                    QDir(libDir).filePath(QStringLiteral(".score-%1.tmp").arg(shortId));
+                if (!QFile::copy(srcPath, tempPath) ||
+                    !ProjectStore::replaceFileAtomically(tempPath, destPath)) {
+                    QFile::remove(tempPath);
+                    return {{}, 0.0, QStringLiteral("复制内置配乐到工程包失败。")};
+                }
+                double duration = 0.0;
+                if (mediaProber) {
+                    const auto probed = mediaProber(destPath);
+                    if (probed.duration > 0.05)
+                        duration = probed.duration;
+                }
+                if (duration <= 0.05)
+                    duration = isMusic ? 12.0 : 2.5;
+                return {relPath, duration, {}};
+            } catch (const std::exception &e) {
+                return {{}, 0.0, QString::fromUtf8(e.what())};
+#ifdef Q_OS_WIN
+            } catch (const winrt::hresult_error &e) {
+                return {{}, 0.0, QString::fromWCharArray(e.message().c_str())};
+#endif
+            } catch (...) {
+                return {{}, 0.0, QStringLiteral("复制内置配乐时发生未知错误。")};
+            }
+        }));
+    }
+}
+
+void EditorLibraryController::importRecordingProject(const QString &projectPath) {
+    if (!m_store || m_packagePath.isEmpty() || projectPath.isEmpty())
+        return;
+    PendingImportTask task;
+    task.kind = PendingImportTask::Kind::recordingProject;
+    task.path = projectPath;
+    enqueueImportTask(std::move(task));
 }
 
 void EditorLibraryController::importMediaFileUrl(const QUrl &url) {
@@ -339,48 +746,16 @@ void EditorLibraryController::importMediaFileUrl(const QUrl &url) {
 void EditorLibraryController::importMediaFile(const QString &filePath) {
     if (!m_store || m_packagePath.isEmpty() || filePath.isEmpty())
         return;
-    const QFileInfo srcInfo(filePath);
-    const QString srcCanon = srcInfo.canonicalFilePath();
-    const QString srcFileName = srcInfo.fileName();
-    const QString srcBaseName = srcInfo.completeBaseName();
-    const qint64 srcSize = srcInfo.exists() ? srcInfo.size() : -1;
-
-    for (const auto &existing : m_store->project().timeline.mediaAssets) {
-        const QString existingPath =
-            ProjectMediaExchange::resolvePackageMediaPath(m_packagePath, existing.relativePath);
-        const QFileInfo existingInfo(existingPath);
-        if (!existingInfo.exists())
-            continue;
-        const bool sameCanonical = !srcCanon.isEmpty() && existingInfo.canonicalFilePath() == srcCanon;
-        const bool sameNameAndSize =
-            srcSize > 0 && existingInfo.size() == srcSize &&
-            (existing.name.compare(srcBaseName, Qt::CaseInsensitive) == 0 ||
-             existing.name.compare(srcFileName, Qt::CaseInsensitive) == 0 ||
-             existingInfo.fileName().compare(srcFileName, Qt::CaseInsensitive) == 0);
-        if (sameCanonical || sameNameAndSize) {
-            m_highlightedAssetId = existing.id;
-            m_statusMessage = QStringLiteral("素材「%1」已在媒体库中，已为你定位").arg(existing.name);
-            emit libraryChanged();
-            return;
-        }
-    }
-
-    m_isImporting = true;
-    emit stateChanged();
-    try {
-        const ProjectMediaAsset asset = ProjectMediaExchange::importMediaAssetIntoPackage(
-            m_packagePath, filePath, m_mediaProber);
-        auto tl = m_store->project().timeline;
-        tl.mediaAssets.push_back(asset);
-        m_store->replaceTimeline(tl, QStringLiteral("导入媒体到媒体库"));
-        m_highlightedAssetId = asset.id;
-        m_statusMessage.clear();
+    if (const auto dup = findDuplicateMediaAsset(m_store->project().timeline, m_packagePath, filePath)) {
+        m_highlightedAssetId = dup->id;
+        m_statusMessage = QStringLiteral("素材「%1」已在媒体库中，已为你定位").arg(dup->name);
         emit libraryChanged();
-    } catch (const std::exception &e) {
-        emit errorOccurred(QString::fromUtf8(e.what()));
+        return;
     }
-    m_isImporting = false;
-    emit stateChanged();
+    PendingImportTask task;
+    task.kind = PendingImportTask::Kind::mediaFile;
+    task.path = filePath;
+    enqueueImportTask(std::move(task));
 }
 
 void EditorLibraryController::reconnectMediaAssetUrl(const QString &assetId, const QUrl &url) {
@@ -397,59 +772,16 @@ void EditorLibraryController::reconnectMediaAsset(const QString &assetId,
         emit errorOccurred(QStringLiteral("所选文件不存在，无法重新连接。"));
         return;
     }
-    m_isImporting = true;
-    emit stateChanged();
-    try {
-        auto tl = m_store->project().timeline;
-        ProjectMediaAsset *target = nullptr;
-        for (auto &a : tl.mediaAssets) {
-            if (a.id == assetId) {
-                target = &a;
-                break;
-            }
-        }
-        if (!target) {
-            m_isImporting = false;
-            emit stateChanged();
-            return;
-        }
-        const ProjectMediaAsset imported = ProjectMediaExchange::importMediaAssetIntoPackage(
-            m_packagePath, newFilePath, m_mediaProber);
-        const QString oldRelPath = target->relativePath;
-        target->relativePath = imported.relativePath;
-        if (imported.duration > 0.0)
-            target->duration = imported.duration;
-        if (imported.width > 0 && imported.height > 0) {
-            target->width = imported.width;
-            target->height = imported.height;
-        }
-        for (auto &vc : tl.videoClips) {
-            if (vc.sourcePath == oldRelPath)
-                vc.sourcePath = imported.relativePath;
-        }
-        for (auto &ac : tl.audioClips) {
-            if (ac.sourcePath == oldRelPath)
-                ac.sourcePath = imported.relativePath;
-        }
-        for (auto &sc : tl.stickerClips) {
-            if (sc.relativePath == oldRelPath)
-                sc.relativePath = imported.relativePath;
-        }
-        if (tl.sourceSequence.segments) {
-            for (auto &seg : *tl.sourceSequence.segments) {
-                if (!seg.mediaPath.isEmpty() && seg.mediaPath == oldRelPath)
-                    seg.mediaPath = imported.relativePath;
-            }
-        }
-        m_store->replaceTimeline(tl, QStringLiteral("重新连接媒体素材"));
-        m_highlightedAssetId = assetId;
-        m_statusMessage = QStringLiteral("已重新连接「%1」").arg(target->name);
-        emit libraryChanged();
-    } catch (const std::exception &e) {
-        emit errorOccurred(QString::fromUtf8(e.what()));
-    }
-    m_isImporting = false;
-    emit stateChanged();
+    const auto &assets = m_store->project().timeline.mediaAssets;
+    const bool exists = std::any_of(assets.begin(), assets.end(),
+                                    [&](const ProjectMediaAsset &a) { return a.id == assetId; });
+    if (!exists)
+        return;
+    PendingImportTask task;
+    task.kind = PendingImportTask::Kind::reconnectAsset;
+    task.path = newFilePath;
+    task.assetId = assetId;
+    enqueueImportTask(std::move(task));
 }
 
 void EditorLibraryController::insertRecordingToTimeline(const QString &sourceId) {
@@ -755,72 +1087,58 @@ QString EditorLibraryController::addBuiltInSoundtrackToTimeline(const QString &c
         emit errorOccurred(QStringLiteral("未找到内置配乐文件。"));
         return {};
     }
-    try {
-        auto tl = m_store->project().timeline;
-        const QString prefix = QStringLiteral("media/library/score-%1-").arg(found->id);
-        QString relPath;
-        double duration = 0.0;
-        for (const auto &existing : tl.mediaAssets) {
-            if (existing.kind == ProjectMediaAsset::Kind::audio &&
-                existing.relativePath.startsWith(prefix) &&
-                QFileInfo::exists(QDir(m_packagePath).filePath(existing.relativePath))) {
-                relPath = existing.relativePath;
-                duration = existing.duration;
-                break;
-            }
+    const QString prefix = QStringLiteral("media/library/score-%1-").arg(found->id);
+    auto tl = m_store->project().timeline;
+    QString relPath;
+    double duration = 0.0;
+    for (const auto &existing : tl.mediaAssets) {
+        if (existing.kind == ProjectMediaAsset::Kind::audio &&
+            existing.relativePath.startsWith(prefix) &&
+            QFileInfo::exists(QDir(m_packagePath).filePath(existing.relativePath))) {
+            relPath = existing.relativePath;
+            duration = existing.duration;
+            break;
         }
-        if (relPath.isEmpty()) {
-            const QString libDir = QDir(m_packagePath).filePath(QStringLiteral("media/library"));
-            QDir().mkpath(libDir);
-            const QString shortId =
-                QUuid::createUuid().toString(QUuid::WithoutBraces).left(8).toLower();
-            const QString fileName =
-                QStringLiteral("score-%1-%2.m4a").arg(found->id, shortId);
-            relPath = QStringLiteral("media/library/%1").arg(fileName);
-            const QString destPath = QDir(m_packagePath).filePath(relPath);
-            if (!QFile::copy(found->resolvedPath, destPath)) {
-                emit errorOccurred(QStringLiteral("复制内置配乐到工程包失败。"));
-                return {};
-            }
-            if (m_mediaProber) {
-                const auto probed = m_mediaProber(destPath);
-                if (probed.duration > 0.05)
-                    duration = probed.duration;
-            }
-            if (duration <= 0.05)
-                duration = found->isMusic ? 12.0 : 2.5;
-            ProjectMediaAsset asset;
-            asset.id = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
-            asset.kind = ProjectMediaAsset::Kind::audio;
-            asset.name = found->title;
-            asset.relativePath = relPath;
-            asset.duration = duration;
-            tl.mediaAssets.push_back(asset);
-        }
-        const double outDur =
-            m_timeline ? std::max(m_timeline->duration(), 0.2) : std::max(primarySourceDuration(), 0.2);
-        const double playhead = m_playback ? std::clamp(m_playback->outputTime(), 0.0, outDur) : 0.0;
-        AudioClip clip;
-        clip.name = found->title;
-        clip.sourcePath = relPath;
-        const double maxSpan = std::max(outDur - playhead, 0.2);
-        const double clipDur = std::min(duration > 0.1 ? duration : 5.0, maxSpan);
-        clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.1)};
-        clip.volume = found->isMusic ? 0.35 : 0.65;
-        clip.ducksUnderSpeech = found->isMusic;
-        tl.audioClips.push_back(clip);
-        m_store->replaceTimeline(tl, QStringLiteral("添加内置配乐"));
-        if (m_timeline) {
-            m_timeline->setTrackVisible(QStringLiteral("audio"), true);
-            m_timeline->selectAudioClip(clip.id);
-        }
-        m_statusMessage = QStringLiteral("已将内置配乐「%1」复制到工程包并加入音频轨").arg(found->title);
-        emit libraryChanged();
-        return clip.id;
-    } catch (const std::exception &e) {
-        emit errorOccurred(QString::fromUtf8(e.what()));
-        return {};
     }
+    if (!relPath.isEmpty()) {
+        try {
+            const double outDur =
+                m_timeline ? std::max(m_timeline->duration(), 0.2)
+                           : std::max(primarySourceDuration(), 0.2);
+            const double playhead =
+                m_playback ? std::clamp(m_playback->outputTime(), 0.0, outDur) : 0.0;
+            AudioClip clip;
+            clip.name = found->title;
+            clip.sourcePath = relPath;
+            const double maxSpan = std::max(outDur - playhead, 0.2);
+            const double clipDur = std::min(duration > 0.1 ? duration : 5.0, maxSpan);
+            clip.timing = OverlayTiming{playhead, std::max(clipDur, 0.1)};
+            clip.volume = found->isMusic ? 0.35 : 0.65;
+            clip.ducksUnderSpeech = found->isMusic;
+            tl.audioClips.push_back(clip);
+            m_store->replaceTimeline(tl, QStringLiteral("添加内置配乐"));
+            if (m_timeline) {
+                m_timeline->setTrackVisible(QStringLiteral("audio"), true);
+                m_timeline->selectAudioClip(clip.id);
+            }
+            m_statusMessage = QStringLiteral("已将内置配乐「%1」加入音频轨").arg(found->title);
+            emit libraryChanged();
+            return clip.id;
+        } catch (const std::exception &e) {
+            emit errorOccurred(QString::fromUtf8(e.what()));
+            return {};
+        }
+    }
+    const QString clipId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+    PendingImportTask task;
+    task.kind = PendingImportTask::Kind::builtInSoundtrack;
+    task.path = found->resolvedPath;
+    task.soundtrackId = found->id;
+    task.soundtrackTitle = found->title;
+    task.soundtrackIsMusic = found->isMusic;
+    task.preallocatedClipId = clipId;
+    enqueueImportTask(std::move(task));
+    return clipId;
 }
 
 std::pair<double, double> EditorLibraryController::resolvedTrimRange(const QString &itemId,
@@ -973,19 +1291,24 @@ void EditorLibraryController::refreshRecentRecordings() {
     const auto entries = rootDir.entryInfoList(
         QStringList{QStringLiteral("*.dogscproject"), QStringLiteral("*.dogsc")},
         QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+    constexpr qint64 kMaxRecentJsonBytes = 4LL * 1024 * 1024;
     for (const QFileInfo &entry : entries) {
         const QString pkgPath = entry.absoluteFilePath();
-        if (!currentCanonical.isEmpty() && entry.canonicalFilePath() == currentCanonical)
+        if (!currentCanonical.isEmpty() &&
+            entry.canonicalFilePath().compare(currentCanonical, Qt::CaseInsensitive) == 0)
             continue;
-        const QString jsonPath = QDir(pkgPath).filePath(QStringLiteral("project.json"));
+        const QDir pkgDir(pkgPath);
+        QString jsonPath = pkgDir.filePath(QStringLiteral("project.json"));
+        if (!QFileInfo::exists(jsonPath))
+            jsonPath = pkgDir.filePath(QStringLiteral("project.previous.json"));
         if (!QFileInfo::exists(jsonPath))
             continue;
         QString title = entry.completeBaseName();
         bool hasCamera = false;
         QString durationText;
         QFile f(jsonPath);
-        if (f.open(QIODevice::ReadOnly)) {
-            const auto doc = QJsonDocument::fromJson(f.readAll());
+        if (f.open(QIODevice::ReadOnly) && f.size() <= kMaxRecentJsonBytes) {
+            const auto doc = QJsonDocument::fromJson(f.read(kMaxRecentJsonBytes));
             if (doc.isObject()) {
                 const auto obj = doc.object();
                 if (const QString t = obj.value(QStringLiteral("title")).toString().trimmed();

@@ -1,5 +1,6 @@
 #include "WindowsCameraRecorder.h"
 #include "D3D11HardwareAdapter.h"
+#include "MfByteStreamUtil.h"
 #include "WindowsCameraPreview.h"
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -163,10 +164,8 @@ struct WindowsCameraRecorder::State {
             // container from the extension, so state it explicitly. Fragmented like
             // the original's 2 s movie fragments, so a crash keeps the take.
             writerAttributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_FMPEG4);
-            const std::wstring file = path.toStdWString();
             com_ptr<IMFSinkWriter> sink;
-            check_hresult(
-                MFCreateSinkWriterFromURL(file.c_str(), nullptr, writerAttributes.get(), sink.put()));
+            check_hresult(createMfSinkWriter(path, writerAttributes.get(), sink.put()));
             com_ptr<IMFMediaType> h264;
             check_hresult(MFCreateMediaType(h264.put()));
             h264->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -302,6 +301,8 @@ struct WindowsCameraRecorder::State {
                 message = QString::fromStdWString(std::wstring(e.message()));
             } catch (const std::exception &e) {
                 message = QString::fromUtf8(e.what());
+            } catch (...) {
+                message = QStringLiteral("摄像头录制发生未知错误");
             }
             if (!signaled) {
                 // Windows privacy settings block camera access for desktop apps.
@@ -368,12 +369,21 @@ void WindowsCameraRecorder::start(const QString &outputPath, const QString &devi
 
 void WindowsCameraRecorder::stop() {
     if (!m_state->worker.joinable()) return;
-    // The worker's MFShutdown runs when it exits; keep Media Foundation alive
-    // (it is reference counted) until the writer has been finalized.
-    const bool mediaFoundation = SUCCEEDED(MFStartup(MF_VERSION));
-    const auto release = qScopeGuard([mediaFoundation] {
-        if (mediaFoundation) MFShutdown();
-    });
+    // Keep Media Foundation alive (reference-counted) across worker exit and
+    // detached Finalize() so MFShutdown() never runs before writer release.
+    struct MfScope {
+        bool started = SUCCEEDED(MFStartup(MF_VERSION));
+        void reset() {
+            if (started) {
+                MFShutdown();
+                started = false;
+            }
+        }
+        ~MfScope() {
+            reset();
+        }
+    };
+    auto mfScope = std::make_shared<MfScope>();
     m_state->stopping = true;
     m_state->worker.join(); // ReadSample returns within one frame interval
     m_state->diagnostics.finishRecording();
@@ -386,10 +396,29 @@ void WindowsCameraRecorder::stop() {
     if (!writer) return;
     auto done = std::make_shared<std::promise<HRESULT>>();
     auto finished = done->get_future();
-    std::thread([writer, done] {
-        const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-        done->set_value(writer->Finalize());
-        if (com) CoUninitialize();
+    std::thread([writer = std::move(writer), mfScope = std::move(mfScope), done]() mutable {
+        struct ComScope {
+            bool initialized = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+            void reset() {
+                if (initialized) {
+                    CoUninitialize();
+                    initialized = false;
+                }
+            }
+            ~ComScope() {
+                reset();
+            }
+        } comScope;
+        HRESULT hr = E_FAIL;
+        try {
+            hr = writer->Finalize();
+        } catch (...) {
+            hr = E_FAIL;
+        }
+        writer = nullptr;
+        mfScope.reset();
+        comScope.reset();
+        done->set_value(hr);
     }).detach();
     if (finished.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
         throw failed(QStringLiteral("10 秒内没有完成视频文件封装"));

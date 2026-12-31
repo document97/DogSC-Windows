@@ -1,4 +1,5 @@
 #include "MediaAnalyzer.h"
+#include "MfByteStreamUtil.h"
 #include "core/IsoMediaTracks.h"
 #include <QFileInfo>
 #include <cmath>
@@ -36,8 +37,7 @@ struct Runtime {
 };
 com_ptr<IMFSourceReader> openReader(const QString &path, HRESULT *failure = nullptr) {
     com_ptr<IMFSourceReader> reader;
-    const auto native = QFileInfo(path).absoluteFilePath().toStdWString();
-    const HRESULT result = MFCreateSourceReaderFromURL(native.c_str(), nullptr, reader.put());
+    const HRESULT result = openMfSourceReader(path, nullptr, reader.put());
     if (failure)
         *failure = result;
     return SUCCEEDED(result) ? reader : nullptr;
