@@ -334,7 +334,12 @@ class EditorWindowTests : public QObject {
         // Rename project -> updates title and can be undone.
         editor.renameProject(QStringLiteral("新标题"));
         QCOMPARE(editor.projectTitle(), QStringLiteral("新标题"));
-        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("saved"), 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(
+            editor.persistenceState() == QStringLiteral("saved"),
+            qPrintable(QStringLiteral("state=%1 failure=%2 err=%3")
+                           .arg(editor.persistenceState(), editor.persistenceFailureMessage(),
+                                editor.errorMessage())),
+            5000);
 
         // Crop mode: begin -> drag -> discard -> begin -> resize -> confirm.
         // Rename relocates/rebinds the package asynchronously; retry until playback is ready.
@@ -368,7 +373,12 @@ class EditorWindowTests : public QObject {
         QCOMPARE(editor.editorStore()->project().timeline.mosaicClips.size(), 1);
 
         // Wait for autosave to settle back to saved.
-        QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("saved"), 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(
+            editor.persistenceState() == QStringLiteral("saved"),
+            qPrintable(QStringLiteral("state=%1 failure=%2 err=%3")
+                           .arg(editor.persistenceState(), editor.persistenceFailureMessage(),
+                                editor.errorMessage())),
+            5000);
 
         // flushForTermination keeps the editor open; closeForReplacement detaches and closes.
         bool flushed = false;

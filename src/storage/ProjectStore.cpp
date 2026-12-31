@@ -153,7 +153,7 @@ bool renameDirWithRetry(const QString &from, const QString &to, bool *crossDevic
     const auto srcW = QDir::toNativeSeparators(from).toStdWString();
     const auto dstW = QDir::toNativeSeparators(to).toStdWString();
     DWORD lastErr = ERROR_SUCCESS;
-    for (int attempt = 0; attempt < 6; ++attempt) {
+    for (int attempt = 0; attempt < 10; ++attempt) {
         if (MoveFileExW(srcW.c_str(), dstW.c_str(), MOVEFILE_WRITE_THROUGH))
             return true;
         lastErr = GetLastError();
@@ -168,7 +168,7 @@ bool renameDirWithRetry(const QString &from, const QString &to, bool *crossDevic
             lastErr != ERROR_LOCK_VIOLATION) {
             break;
         }
-        QThread::msleep(40u * static_cast<unsigned long>(attempt + 1));
+        QThread::msleep(std::min<unsigned long>(200u, 40u * static_cast<unsigned long>(attempt + 1)));
     }
     if (winErrOut)
         *winErrOut = lastErr;
