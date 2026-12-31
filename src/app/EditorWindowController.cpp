@@ -1154,8 +1154,9 @@ void EditorWindowController::renameProject(const QString &newTitle) {
     try {
         if (const auto cmd = ProjectCommand::replacing(store->project(), renamed))
             store->perform(*cmd, QStringLiteral("重命名项目"));
-        saveNow();
-        // Relocate saved .dogscproject folder to match title when idle.
+        // Relocate saved .dogscproject folder to match title when idle; flushAndMove()
+        // saves and moves atomically, avoiding a concurrent saveNow() + moveProject() race.
+        bool startedMove = false;
         if (m_context && m_context->resources.session &&
             !(m_exporter && m_exporter->isExporting()) && !m_isMediaExchangeRunning &&
             !m_isDeletingProject && !(m_library && m_library->isImporting())) {
@@ -1209,10 +1210,13 @@ void EditorWindowController::renameProject(const QString &newTitle) {
                                     }
                                 }
                             });
+                        startedMove = true;
                     }
                 }
             }
         }
+        if (!startedMove)
+            saveNow();
     } catch (const std::exception &e) {
         reportError(QString::fromUtf8(e.what()));
     }
