@@ -254,15 +254,73 @@ Window {
                     Behavior on opacity { NumberAnimation { duration: 200 } }
                     Accessible.name: qsTr("录制完成")
                 }
-                Text {
+                Item {
+                    id: titleBox
                     width: root.cardWidth - 16 - 20 - 22
+                    height: 24
                     anchors.verticalCenter: parent.verticalCenter
-                    text: recorder.completedTitle
-                    elide: Text.ElideMiddle
-                    font.family: theme.fontFamily
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                    color: theme.ink
+                    property bool editing: false
+
+                    function commitRename() {
+                        if (!editing) return
+                        editing = false
+                        const next = titleEdit.text.trim()
+                        if (next.length > 0 && next !== recorder.completedTitle)
+                            recorder.renameCompletedRecording(next)
+                    }
+
+                    Text {
+                        visible: !titleBox.editing
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        text: recorder.completedTitle
+                        elide: Text.ElideMiddle
+                        font.family: theme.fontFamily
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: titleHoverMa.containsMouse ? theme.platinumAccent : theme.ink
+                        MouseArea {
+                            id: titleHoverMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.IBeamCursor
+                            onClicked: {
+                                titleEdit.text = recorder.completedTitle
+                                titleBox.editing = true
+                                root.requestActivate()
+                                titleEdit.forceActiveFocus()
+                                titleEdit.selectAll()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: titleBox.editing
+                        anchors.fill: parent
+                        radius: 6
+                        color: Qt.alpha(theme.chrome, 0.10)
+                        border.width: 1
+                        border.color: theme.platinumAccent
+                        TextInput {
+                            id: titleEdit
+                            anchors.fill: parent
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 6
+                            verticalAlignment: Text.AlignVCenter
+                            font.family: theme.fontFamily
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: theme.ink
+                            selectionColor: Qt.alpha(theme.platinumAccent, 0.35)
+                            selectByMouse: true
+                            clip: true
+                            onAccepted: titleBox.commitRename()
+                            onActiveFocusChanged: if (!activeFocus && titleBox.editing) titleBox.commitRename()
+                            Keys.onEscapePressed: {
+                                titleBox.editing = false
+                            }
+                        }
+                    }
                 }
             }
             Item {

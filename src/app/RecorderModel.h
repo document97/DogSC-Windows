@@ -343,6 +343,8 @@ class RecorderModel : public QObject {
     Q_INVOKABLE void editCompletedRecording();
     // Losslessly copies the recorded raw MP4 directly to the export directory and reveals it.
     Q_INVOKABLE void directExportCompletedRecording();
+    // Renames the completed take before saving or entering the editor (v0.4.5).
+    Q_INVOKABLE bool renameCompletedRecording(const QString &newTitle);
     QString completedTitle() const {
         return m_completed ? m_completed->project.title : QString();
     }

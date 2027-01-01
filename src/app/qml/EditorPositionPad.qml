@@ -138,6 +138,8 @@ Item {
                 id: padMouse
                 anchors.fill: parent
                 hoverEnabled: true
+                preventStealing: true
+                acceptedButtons: Qt.LeftButton
                 cursorShape: Qt.CrossCursor
                 property bool dragging: false
 
@@ -148,15 +150,20 @@ Item {
                                root.minY + ny * (root.maxY - root.minY))
                 }
                 onPressed: mouse => {
+                    mouse.accepted = true
                     dragging = true
                     root.beginEdit()
                     emitAt(mouse.x, mouse.y)
                 }
                 onPositionChanged: mouse => {
-                    if (dragging) emitAt(mouse.x, mouse.y)
+                    if (dragging) {
+                        mouse.accepted = true
+                        emitAt(mouse.x, mouse.y)
+                    }
                 }
                 onReleased: mouse => {
                     if (!dragging) return
+                    mouse.accepted = true
                     emitAt(mouse.x, mouse.y)
                     dragging = false
                     root.endEdit()

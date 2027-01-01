@@ -6,12 +6,15 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTcpSocket>
+#include <QThread>
 #include <QUrl>
 #include <algorithm>
 #include <iostream>
@@ -181,6 +184,41 @@ HttpResult requestBridge(const BridgeEndpoint &ep, const QByteArray &method,
     return res;
 }
 
+BridgeEndpoint ensureDogscRunning(int timeoutMs = 15000) {
+    BridgeEndpoint ep = resolveBridge();
+    if (ep.error.isEmpty()) {
+        const HttpResult ping = requestBridge(ep, "GET", "/health");
+        if (ping.error.isEmpty() && ping.statusCode >= 200 && ping.statusCode < 300)
+            return ep;
+    }
+    const QString exeDir = QCoreApplication::applicationDirPath();
+    QString dogscExe = QDir(exeDir).filePath(QStringLiteral("dogsc.exe"));
+    if (!QFileInfo::exists(dogscExe))
+        dogscExe = QDir(exeDir).filePath(QStringLiteral("dogsc"));
+    if (!QFileInfo::exists(dogscExe)) {
+        ep.error = QStringLiteral("未找到同目录下的 DogSC 主程序：%1").arg(dogscExe);
+        return ep;
+    }
+    if (!QProcess::startDetached(dogscExe, {}, exeDir)) {
+        ep.error = QStringLiteral("无法启动 DogSC 主程序：%1").arg(dogscExe);
+        return ep;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        QThread::msleep(250);
+        ep = resolveBridge();
+        if (ep.error.isEmpty()) {
+            const HttpResult ping = requestBridge(ep, "GET", "/health");
+            if (ping.error.isEmpty() && ping.statusCode >= 200 && ping.statusCode < 300)
+                return ep;
+        }
+    }
+    ep.error = QStringLiteral("已启动 DogSC，但在 %1 秒内未检测到 Agent Bridge 就绪")
+                   .arg(timeoutMs / 1000);
+    return ep;
+}
+
 void writeMcpResponse(const QJsonObject &obj, bool useContentLength) {
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     if (useContentLength) {
@@ -331,6 +369,81 @@ QJsonObject mcpToolsList() {
                           "Delete a timeline marker by id, or pass clearAll: true to clear all markers undoably.",
                           {{"id", QJsonObject{{"type", "string"}}},
                            {"clearAll", QJsonObject{{"type", "boolean"}}}}));
+    // --- Full-lifecycle MCP tools (v0.4.5) ---
+    tools.append(makeTool("app_status",
+                          "Check whether DogSC is running, its version, active project, recorder phase, and export status.",
+                          {}));
+    tools.append(makeTool("app_launch",
+                          "Launch DogSC if not already running and optionally bring its window to the foreground.",
+                          {{"activate", QJsonObject{{"type", "boolean"}}}}));
+    tools.append(makeTool("project_list",
+                          "List saved, recent, and recoverable DogSC projects in the projects directory.",
+                          {}));
+    tools.append(makeTool("project_open",
+                          "Open an existing .dogsc project package in the DogSC editor (launches DogSC if needed).",
+                          {{"path", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"path"}));
+    tools.append(makeTool("project_create",
+                          "Create a new empty DogSC project or import a local video file as a new project.",
+                          {{"title", QJsonObject{{"type", "string"}}},
+                           {"videoPath", QJsonObject{{"type", "string"}}}}));
+    tools.append(makeTool("recording_status",
+                          "Inspect the current recording setup, phase, devices (displays/windows/cameras/microphones), and elapsed time.",
+                          {}));
+    tools.append(makeTool("recording_prepare",
+                          "Configure recording source (display/window/area), displayId, windowId, title, countdown, microphone, camera, systemAudio, or fps.",
+                          {{"source", QJsonObject{{"type", "string"}}},
+                           {"displayId", QJsonObject{{"type", "integer"}}},
+                           {"windowId", QJsonObject{{"type", "integer"}}},
+                           {"title", QJsonObject{{"type", "string"}}},
+                           {"countdownEnabled", QJsonObject{{"type", "boolean"}}},
+                           {"microphoneId", QJsonObject{{"type", "string"}}},
+                           {"cameraId", QJsonObject{{"type", "string"}}},
+                           {"systemAudio", QJsonObject{{"type", "boolean"}}},
+                           {"fps", QJsonObject{{"type", "integer"}}}}));
+    tools.append(makeTool("recording_start",
+                          "Start recording with the prepared capture source and settings.",
+                          {}));
+    tools.append(makeTool("recording_control",
+                          "Control an active or completed recording: stop, pause, resume, toggle_pause, marker, cancel_countdown, restart, discard, save, edit, or rename.",
+                          {{"command", QJsonObject{{"type", "string"}}},
+                           {"title", QJsonObject{{"type", "string"}}}},
+                          QJsonArray{"command"}));
+    tools.append(makeTool("video_export",
+                          "Start exporting the open project as a video file (optional resolution, frameRate, videoCodec, quality, outputDirectory, outputBaseName).",
+                          {{"resolution", QJsonObject{{"type", "string"}}},
+                           {"frameRate", QJsonObject{{"type", "integer"}}},
+                           {"videoCodec", QJsonObject{{"type", "string"}}},
+                           {"quality", QJsonObject{{"type", "string"}}},
+                           {"outputDirectory", QJsonObject{{"type", "string"}}},
+                           {"outputBaseName", QJsonObject{{"type", "string"}}}}));
+    tools.append(makeTool("video_export_status",
+                          "Check current export progress and output path. Pass waitSeconds (0..60) to poll until completion or timeout.",
+                          {{"waitSeconds", QJsonObject{{"type", "number"}}}}));
+    tools.append(makeTool("video_export_cancel",
+                          "Cancel an in-progress video or audio export.",
+                          {}));
+    tools.append(makeTool("audio_export",
+                          "Start exporting the open project's audio mix (optional outputDirectory, outputBaseName).",
+                          {{"outputDirectory", QJsonObject{{"type", "string"}}},
+                           {"outputBaseName", QJsonObject{{"type", "string"}}}}));
+    tools.append(makeTool("timeline_update",
+                          "Atomically patch one or more timeline items by id (segments incl. mediaRotation/quarterTurns/levelDegrees, zooms, 3D motions, camera motions, mosaics, stickers, animations, video clips, audio clips, subtitles).",
+                          {{"id", QJsonObject{{"type", "string"}}},
+                           {"patch", QJsonObject{{"type", "object"}}},
+                           {"changes", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"}}}}}}));
+    tools.append(makeTool("timeline_add_sticker",
+                          "Add a local image file (or package-relative path) as a native sticker overlay clip on the timeline.",
+                          {{"path", QJsonObject{{"type", "string"}}},
+                           {"startTime", QJsonObject{{"type", "number"}}},
+                           {"duration", QJsonObject{{"type", "number"}}},
+                           {"x", QJsonObject{{"type", "number"}}},
+                           {"y", QJsonObject{{"type", "number"}}},
+                           {"width", QJsonObject{{"type", "number"}}},
+                           {"opacity", QJsonObject{{"type", "number"}}},
+                           {"rotationDegrees", QJsonObject{{"type", "number"}}},
+                           {"cornerRadius", QJsonObject{{"type", "number"}}}},
+                          QJsonArray{"path"}));
     return {{"tools", tools}};
 }
 
@@ -406,38 +519,120 @@ int runMcpServer() {
             const QJsonObject params = req.value(QStringLiteral("params")).toObject();
             const QString toolName = params.value(QStringLiteral("name")).toString();
             const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
-            const BridgeEndpoint ep = resolveBridge();
             HttpResult hr;
             static const QStringList kDirectActionTools = {
-                QStringLiteral("media_list"),           QStringLiteral("media_import"),
-                QStringLiteral("image_download"),       QStringLiteral("sound_download"),
-                QStringLiteral("sound_synth"),          QStringLiteral("timeline_add_audio"),
-                QStringLiteral("timeline_add_video"),   QStringLiteral("subtitles_get"),
+                QStringLiteral("media_list"),            QStringLiteral("media_import"),
+                QStringLiteral("image_download"),        QStringLiteral("sound_download"),
+                QStringLiteral("sound_synth"),           QStringLiteral("timeline_add_audio"),
+                QStringLiteral("timeline_add_video"),    QStringLiteral("timeline_add_sticker"),
+                QStringLiteral("timeline_update"),       QStringLiteral("subtitles_get"),
                 QStringLiteral("subtitles_update_text"), QStringLiteral("subtitles_set"),
-                QStringLiteral("speech_analyze"),       QStringLiteral("template_read"),
-                QStringLiteral("html_create"),          QStringLiteral("html_update"),
-                QStringLiteral("canvas_snapshot"),      QStringLiteral("markers_list"),
-                QStringLiteral("markers_add"),          QStringLiteral("markers_update"),
+                QStringLiteral("speech_analyze"),        QStringLiteral("template_read"),
+                QStringLiteral("html_create"),           QStringLiteral("html_update"),
+                QStringLiteral("canvas_snapshot"),       QStringLiteral("markers_list"),
+                QStringLiteral("markers_add"),           QStringLiteral("markers_update"),
                 QStringLiteral("markers_delete"),
             };
-            if (toolName == QLatin1String("dogsc_get_project")) {
-                hr = requestBridge(ep, "GET", "/project");
-            } else if (toolName == QLatin1String("dogsc_get_timeline")) {
-                hr = requestBridge(ep, "GET", "/timeline");
-            } else if (toolName == QLatin1String("dogsc_apply_actions")) {
-                hr = requestBridge(ep, "POST", "/actions",
-                                   QJsonDocument(args).toJson(QJsonDocument::Compact));
-            } else if (kDirectActionTools.contains(toolName)) {
-                QJsonObject singleAction = args;
-                singleAction.insert(QStringLiteral("type"), toolName);
-                QJsonObject body{
-                    {QStringLiteral("actions"), QJsonArray{singleAction}},
-                    {QStringLiteral("undoLabel"), QStringLiteral("MCP: %1").arg(toolName)},
-                };
-                hr = requestBridge(ep, "POST", "/actions",
-                                   QJsonDocument(body).toJson(QJsonDocument::Compact));
+            const QByteArray argsPayload = QJsonDocument(args).toJson(QJsonDocument::Compact);
+
+            if (toolName == QLatin1String("app_status")) {
+                const BridgeEndpoint ep = resolveBridge();
+                if (ep.error.isEmpty())
+                    hr = requestBridge(ep, "GET", "/app/status");
+                if (!ep.error.isEmpty() || !hr.error.isEmpty() || hr.statusCode < 200 ||
+                    hr.statusCode >= 300) {
+                    hr.error.clear();
+                    hr.statusCode = 200;
+                    hr.body = QJsonDocument(QJsonObject{
+                                                {QStringLiteral("ok"), true},
+                                                {QStringLiteral("running"), false},
+                                                {QStringLiteral("version"), QStringLiteral(DOGSC_VERSION)},
+                                            })
+                                  .toJson(QJsonDocument::Compact);
+                }
+            } else if (toolName == QLatin1String("app_launch")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                if (!ep.error.isEmpty()) {
+                    hr.error = ep.error;
+                } else if (args.value(QStringLiteral("activate")).toBool(true)) {
+                    hr = requestBridge(ep, "POST", "/app/activate", argsPayload);
+                } else {
+                    hr = requestBridge(ep, "GET", "/app/status");
+                }
+            } else if (toolName == QLatin1String("project_list")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/projects/list", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("project_open")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/projects/open", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("project_create")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/projects/create", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("recording_status")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/recording/status", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("recording_prepare")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/recording/prepare", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("recording_start")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/recording/start", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("recording_control")) {
+                const BridgeEndpoint ep = ensureDogscRunning();
+                hr = ep.error.isEmpty() ? requestBridge(ep, "POST", "/recording/control", argsPayload)
+                                        : HttpResult{0, {}, ep.error};
+            } else if (toolName == QLatin1String("video_export")) {
+                const BridgeEndpoint ep = resolveBridge();
+                hr = requestBridge(ep, "POST", "/export/video", argsPayload);
+            } else if (toolName == QLatin1String("audio_export")) {
+                const BridgeEndpoint ep = resolveBridge();
+                hr = requestBridge(ep, "POST", "/export/audio", argsPayload);
+            } else if (toolName == QLatin1String("video_export_cancel")) {
+                const BridgeEndpoint ep = resolveBridge();
+                hr = requestBridge(ep, "POST", "/export/cancel", argsPayload);
+            } else if (toolName == QLatin1String("video_export_status")) {
+                const BridgeEndpoint ep = resolveBridge();
+                const double waitSec =
+                    std::clamp(args.value(QStringLiteral("waitSeconds")).toDouble(0.0), 0.0, 60.0);
+                QElapsedTimer pollTimer;
+                pollTimer.start();
+                do {
+                    hr = requestBridge(ep, "POST", "/export/status", argsPayload);
+                    if (!hr.error.isEmpty() || hr.statusCode < 200 || hr.statusCode >= 300)
+                        break;
+                    const QJsonObject statusObj = QJsonDocument::fromJson(hr.body).object();
+                    if (!statusObj.value(QStringLiteral("isExporting")).toBool(false))
+                        break;
+                    if (pollTimer.elapsed() >= qint64(waitSec * 1000.0))
+                        break;
+                    QThread::msleep(500);
+                } while (true);
             } else {
-                hr.error = QStringLiteral("Unknown tool: %1").arg(toolName);
+                const BridgeEndpoint ep = resolveBridge();
+                if (toolName == QLatin1String("dogsc_get_project")) {
+                    hr = requestBridge(ep, "GET", "/project");
+                } else if (toolName == QLatin1String("dogsc_get_timeline")) {
+                    hr = requestBridge(ep, "GET", "/timeline");
+                } else if (toolName == QLatin1String("dogsc_apply_actions")) {
+                    hr = requestBridge(ep, "POST", "/actions", argsPayload);
+                } else if (kDirectActionTools.contains(toolName)) {
+                    QJsonObject singleAction = args;
+                    singleAction.insert(QStringLiteral("type"), toolName);
+                    QJsonObject body{
+                        {QStringLiteral("actions"), QJsonArray{singleAction}},
+                        {QStringLiteral("undoLabel"), QStringLiteral("MCP: %1").arg(toolName)},
+                    };
+                    hr = requestBridge(ep, "POST", "/actions",
+                                       QJsonDocument(body).toJson(QJsonDocument::Compact));
+                } else {
+                    hr.error = QStringLiteral("Unknown tool: %1").arg(toolName);
+                }
             }
             const bool isError = !hr.error.isEmpty() || hr.statusCode < 200 || hr.statusCode >= 300;
             const QString text = !hr.error.isEmpty() ? hr.error : QString::fromUtf8(hr.body);

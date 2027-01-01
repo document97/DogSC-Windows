@@ -15,9 +15,13 @@
 #include <QPointer>
 #include <QTcpServer>
 
+#include <functional>
+
 namespace dogsc {
 
+class AppShell;
 class EditorWindowController;
+class RecorderModel;
 
 class EditorAgentBridge : public QObject {
     Q_OBJECT
@@ -31,6 +35,8 @@ class EditorAgentBridge : public QObject {
     explicit EditorAgentBridge(EditorWindowController *owner, QObject *parent = nullptr);
     ~EditorAgentBridge() override;
 
+    void setApplicationServices(AppShell *appShell, RecorderModel *recorder,
+                                std::function<void()> activateAppCallback = {});
     void bind(EditorStore *store, EditorMediaSession *media, EditorPlaybackController *playback,
               EditorTimelineController *timeline, const QString &packagePath);
     void unbind();
@@ -55,6 +61,10 @@ class EditorAgentBridge : public QObject {
     }
     QString discoveryFilePath() const;
 
+    QJsonObject appStatusJson() const;
+    QJsonObject projectListJson() const;
+    QJsonObject recordingStatusJson() const;
+    QJsonObject exportStatusJson() const;
     QJsonObject projectSummaryJson() const;
     QJsonObject timelineSnapshotJson() const;
     QJsonObject analyzePauseGroupsJson(double minPauseDuration = 0.6) const;
@@ -80,6 +90,9 @@ class EditorAgentBridge : public QObject {
                                   QVariantList &inkRanges, double &inspectionTime);
 
     QPointer<EditorWindowController> m_owner;
+    QPointer<AppShell> m_appShell;
+    QPointer<RecorderModel> m_recorder;
+    std::function<void()> m_activateAppCallback;
     QPointer<EditorStore> m_store;
     QPointer<EditorMediaSession> m_media;
     QPointer<EditorPlaybackController> m_playback;
@@ -87,6 +100,7 @@ class EditorAgentBridge : public QObject {
     QString m_packagePath;
     QString m_discoveryOverride;
     QString m_token;
+    QString m_activeExportId;
     std::unique_ptr<QTcpServer> m_server;
     QNetworkAccessManager m_nam;
     quint64 m_bindGeneration = 0;

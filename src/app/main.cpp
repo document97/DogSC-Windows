@@ -393,6 +393,11 @@ int main(int argc, char *argv[]) {
         }
     };
     QObject::connect(&singleInstance, &dogsc::SingleInstanceGuard::activationRequested, &app, openOrWake);
+    if (auto *ai = editorController.aiAssistant(); ai && ai->bridge()) {
+        ai->bridge()->setApplicationServices(&appShell, &recorder, [openOrWake]() { openOrWake({}); });
+        if (!preferences || preferences->agentBridgeEnabled())
+            ai->bridge()->start(0);
+    }
     if (!smoke && !initialPathArg.isEmpty())
         QTimer::singleShot(0, &app, [openOrWake, initialPathArg] { openOrWake(initialPathArg); });
 

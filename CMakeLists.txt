@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DogSCWindows VERSION 0.4.3 LANGUAGES CXX)
+project(DogSCWindows VERSION 0.4.5 LANGUAGES CXX)
 # cl.exe localizes its /showIncludes prefix (e.g. "注意: 包含文件:") and prints
 # it as UTF-8, while CMake's own detection decodes it with the console code
 # page. A mismatched prefix makes Ninja silently drop every header dependency,
@@ -30,6 +30,7 @@ if(MSVC)
     add_compile_options(/utf-8 /W4 /permissive-)
 endif()
 add_library(dogsc_core STATIC src/core/Timeline.cpp src/core/Timeline.h
+    src/core/MediaRotation.h
     src/core/Geometry.cpp src/core/Geometry.h src/core/Primitives.cpp src/core/Primitives.h
     src/core/MediaTimeline.cpp src/core/MediaTimeline.h
     src/core/ProjectStyle.cpp src/core/ProjectStyle.h src/core/JsonContract.h
@@ -219,7 +220,7 @@ if(WIN32)
     target_compile_definitions(dogsc_editor_ui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
         DOGSC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_include_directories(dogsc_editor_ui PUBLIC src)
-    target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_recording_win dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE winmm)
+    target_link_libraries(dogsc_editor_ui PUBLIC dogsc_preview dogsc_export dogsc_recording_win dogsc_shell dogsc_app Qt6::Quick Qt6::Widgets Qt6::Network PRIVATE winmm)
     set(DOGSC_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/dogsc.ico")
     configure_file(resources/dogsc.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dogsc.rc" @ONLY)
     qt_add_executable(dogsc WIN32 src/app/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/dogsc.rc")

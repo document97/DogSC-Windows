@@ -207,6 +207,62 @@ Column {
             }
         }
 
+        // Per-segment media rotation & straightening (v0.4.5)
+        EditorSectionCard {
+            visible: !!parent.seg.exists
+            title: qsTr("旋转与调平")
+            iconKind: "rotate"
+
+            Row {
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "ccw", label: qsTr("左转 90°") },
+                        { id: "cw", label: qsTr("右转 90°") },
+                        { id: "reset", label: qsTr("重置") }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isReset: modelData.id === "reset"
+                        readonly property bool hasRot: (insp.primarySegment.mediaQuarterTurns || 0) !== 0 || Math.abs(insp.primarySegment.mediaLevelDegrees || 0) > 0.01
+                        width: Math.floor((parent.width - 12) / 3)
+                        height: 28; radius: 7
+                        color: rotBtnMa.containsMouse ? theme.panelRaised : theme.controlWell
+                        border.width: 1
+                        border.color: Qt.alpha(theme.chrome, 0.10)
+                        opacity: (!isReset || hasRot) ? 1.0 : 0.45
+                        Text {
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            font.family: theme.fontFamily; font.pointSize: 8.25
+                            color: theme.primaryText
+                        }
+                        MouseArea {
+                            id: rotBtnMa; anchors.fill: parent; hoverEnabled: true
+                            enabled: !parent.isReset || parent.hasRot
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (modelData.id === "ccw") insp.rotateSelectedSegment(-1)
+                                else if (modelData.id === "cw") insp.rotateSelectedSegment(1)
+                                else insp.resetSelectedSegmentRotation()
+                            }
+                        }
+                    }
+                }
+            }
+
+            EditorBarSlider {
+                title: qsTr("调平")
+                value: insp.primarySegment.mediaLevelDegrees || 0
+                minValue: -45; maxValue: 45; format: "degrees"
+                onBeginEdit: insp.beginContinuousEdit("selection")
+                onValueMoved: v => insp.setSelectedSegmentLevel(v, true)
+                onEndEdit: insp.commitContinuousEdit(qsTr("调平画面"))
+                onCancelEdit: insp.cancelContinuousEdit()
+            }
+        }
+
         // Per-segment independent appearance (SegmentSceneStyle)
         EditorSectionCard {
             visible: !!parent.seg.exists
@@ -1495,6 +1551,53 @@ Column {
                 onBeginEdit: insp.beginContinuousEdit("selection")
                 onValueMoved: v => insp.setVideoClipNumber("opacity", v, true, qsTr("调整画中画透明度"))
                 onEndEdit: insp.commitContinuousEdit(qsTr("调整画中画透明度"))
+                onCancelEdit: insp.cancelContinuousEdit()
+            }
+            Row {
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "ccw", label: qsTr("左转 90°") },
+                        { id: "cw", label: qsTr("右转 90°") },
+                        { id: "reset", label: qsTr("重置") }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isReset: modelData.id === "reset"
+                        readonly property bool hasRot: (insp.videoClip.mediaQuarterTurns || 0) !== 0 || Math.abs(insp.videoClip.mediaLevelDegrees || 0) > 0.01
+                        width: Math.floor((parent.width - 12) / 3)
+                        height: 28; radius: 7
+                        color: vcRotMa.containsMouse ? theme.panelRaised : theme.controlWell
+                        border.width: 1
+                        border.color: Qt.alpha(theme.chrome, 0.10)
+                        opacity: (!isReset || hasRot) ? 1.0 : 0.45
+                        Text {
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            font.family: theme.fontFamily; font.pointSize: 8.25
+                            color: theme.primaryText
+                        }
+                        MouseArea {
+                            id: vcRotMa; anchors.fill: parent; hoverEnabled: true
+                            enabled: !parent.isReset || parent.hasRot
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (modelData.id === "ccw") insp.rotateVideoClip(-1)
+                                else if (modelData.id === "cw") insp.rotateVideoClip(1)
+                                else insp.resetVideoClipRotation()
+                            }
+                        }
+                    }
+                }
+            }
+            EditorBarSlider {
+                title: qsTr("调平")
+                value: insp.videoClip.mediaLevelDegrees || 0
+                minValue: -45; maxValue: 45; format: "degrees"
+                onBeginEdit: insp.beginContinuousEdit("selection")
+                onValueMoved: v => insp.setVideoClipLevel(v, true)
+                onEndEdit: insp.commitContinuousEdit(qsTr("调平画中画视频"))
                 onCancelEdit: insp.cancelContinuousEdit()
             }
             EditorToggleSwitch {
