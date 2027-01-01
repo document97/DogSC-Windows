@@ -22,7 +22,8 @@ inline double stepBiquad(double x, const BiquadCoeff &c, double &z1, double &z2)
 }
 } // namespace
 
-AudioLoudnessProfile AudioLoudnessAnalyzer::evaluate(const std::vector<double> &hopEnergies) {
+AudioLoudnessProfile AudioLoudnessAnalyzer::evaluate(const std::vector<double> &hopEnergies,
+                                                     Calibration calibration) {
     if (hopEnergies.size() < 4)
         return AudioLoudnessProfile::unity();
     std::vector<double> blockEnergies;
@@ -34,7 +35,7 @@ AudioLoudnessProfile AudioLoudnessAnalyzer::evaluate(const std::vector<double> &
 
     constexpr int minimumAudibleBlocks = 8; // Ignore noise and isolated clicks.
     const double absoluteGateEnergy = std::pow(10.0, (-70.0 + 0.691) / 10.0);
-    const double audibleFloorEnergy = std::pow(10.0, (minimumLUFS + 0.691) / 10.0);
+    const double audibleFloorEnergy = std::pow(10.0, (calibration.floorLUFS + 0.691) / 10.0);
 
     std::vector<double> absolutePassed;
     absolutePassed.reserve(blockEnergies.size());
@@ -68,14 +69,14 @@ AudioLoudnessProfile AudioLoudnessAnalyzer::evaluate(const std::vector<double> &
 
     const double gatedMean = gatedSum / double(gatedCount);
     const double integratedLUFS = -0.691 + 10.0 * std::log10(gatedMean);
-    if (!std::isfinite(integratedLUFS) || integratedLUFS < minimumLUFS)
+    if (!std::isfinite(integratedLUFS) || integratedLUFS < calibration.floorLUFS)
         return AudioLoudnessProfile::unity();
 
     // Only lift quiet recordings; never attenuate a source already at/above target.
-    const double boostDB = std::clamp(targetLUFS - integratedLUFS, 0.0, maxBoostDB);
+    const double boostDB = std::clamp(targetLUFS - integratedLUFS, 0.0, calibration.limitDB);
     const float gain = float(std::pow(10.0, boostDB / 20.0));
     return AudioLoudnessProfile{integratedLUFS, std::isfinite(gain) ? std::max(gain, 1.0f) : 1.0f,
-                                true};
+                                true, std::nullopt};
 }
 
 AudioLoudnessAnalyzer::Meter::Meter() = default;
@@ -100,13 +101,14 @@ void AudioLoudnessAnalyzer::Meter::consumeInterleavedStereo(const float *samples
     }
 }
 
-AudioLoudnessProfile AudioLoudnessAnalyzer::Meter::profile() const {
-    return evaluate(m_energies);
+AudioLoudnessProfile AudioLoudnessAnalyzer::Meter::profile(Calibration calibration) const {
+    return evaluate(m_energies, calibration);
 }
 
 AudioLoudnessProfile
 AudioLoudnessAnalyzer::analyze48kStereoSamples(const std::vector<float> &left,
-                                               const std::vector<float> &right) {
+                                               const std::vector<float> &right,
+                                               Calibration calibration) {
     const size_t count = std::min(left.size(), right.size());
     if (count == 0)
         return AudioLoudnessProfile::unity();
@@ -117,7 +119,7 @@ AudioLoudnessAnalyzer::analyze48kStereoSamples(const std::vector<float> &left,
     }
     Meter meter;
     meter.consumeInterleavedStereo(interleaved.data(), int(count));
-    return meter.profile();
+    return meter.profile(calibration);
 }
 
 QVector<std::pair<double, double>>

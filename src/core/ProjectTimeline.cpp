@@ -63,6 +63,8 @@ SourceSequence SourceSequence::decode(const QJsonObject &o) {
         if (present(s, "mediaFileDuration"))
             seg.mediaFileDuration = number(s, "mediaFileDuration", 0);
         seg.isFreezeFrame = boolean(s, "isFreezeFrame", false);
+        if (present(s, "mediaRotation"))
+            seg.mediaRotation = MediaRotation::decodeOptional(object(s, "mediaRotation"));
         segments.push_back(std::move(seg));
     }
     return {segments};
@@ -87,6 +89,8 @@ QJsonObject SourceSequence::encode() const {
         }
         if (s.isFreezeFrame)
             obj["isFreezeFrame"] = true;
+        if (s.mediaRotation && !s.mediaRotation->isIdentity())
+            obj["mediaRotation"] = s.mediaRotation->encode();
         values.append(obj);
     }
     return {{"kind", "edited"}, {"segments", values}};
@@ -612,6 +616,8 @@ VideoClip VideoClip::decode(const QJsonObject &o) {
     if (present(o, "videoAudio"))
         c.videoAudio = VideoAudioAttachment::decode(object(o, "videoAudio"));
     c.isFreezeFrame = boolean(o, "isFreezeFrame", false);
+    if (present(o, "mediaRotation"))
+        c.mediaRotation = MediaRotation::decodeOptional(object(o, "mediaRotation"));
     return c;
 }
 QJsonObject VideoClip::encode() const {
@@ -635,6 +641,8 @@ QJsonObject VideoClip::encode() const {
         o["videoAudio"] = videoAudio->encode();
     if (isFreezeFrame)
         o["isFreezeFrame"] = true;
+    if (mediaRotation && !mediaRotation->isIdentity())
+        o["mediaRotation"] = mediaRotation->encode();
     return o;
 }
 ProjectMediaAsset ProjectMediaAsset::decode(const QJsonObject &o) {

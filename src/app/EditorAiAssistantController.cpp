@@ -166,7 +166,7 @@ void EditorAiAssistantController::syncBridgeWithPreferences() {
     if (!m_bridge)
         return;
     const bool enabled = !m_preferences || m_preferences->agentBridgeEnabled();
-    if (enabled && m_store) {
+    if (enabled) {
         if (!m_bridge->isRunning())
             m_bridge->start(0);
     } else if (m_bridge->isRunning()) {

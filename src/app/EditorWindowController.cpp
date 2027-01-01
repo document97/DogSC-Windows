@@ -1449,8 +1449,59 @@ void EditorWindowController::updateCropResize(const QString &handle, double dx, 
         return;
     if (!m_cropDragOrigin)
         m_cropDragOrigin = store->previewProject().canvas.crop.clamped();
-    const auto resized =
-        EditorCropGeometry::resizedCrop(*m_cropDragOrigin, *parsed, dx, dy, sourcePixelSize());
+    const QSizeF srcPx = sourcePixelSize();
+    auto resized = EditorCropGeometry::resizedCrop(*m_cropDragOrigin, *parsed, dx, dy, srcPx);
+    // v0.4.5: Follow the current canvas fixed aspect ratio during crop resize;
+    // when the canvas is set to adaptive, allow free-form cropping.
+    const auto &canvas = store->previewProject().canvas;
+    double targetCanvasAspect = 0.0;
+    switch (canvas.aspectRatio) {
+    case CanvasAspectRatio::landscape: targetCanvasAspect = 16.0 / 9.0; break;
+    case CanvasAspectRatio::standard: targetCanvasAspect = 4.0 / 3.0; break;
+    case CanvasAspectRatio::portrait: targetCanvasAspect = 9.0 / 16.0; break;
+    case CanvasAspectRatio::square: targetCanvasAspect = 1.0; break;
+    case CanvasAspectRatio::standardPortrait: targetCanvasAspect = 3.0 / 4.0; break;
+    case CanvasAspectRatio::cinema: targetCanvasAspect = 21.0 / 9.0; break;
+    case CanvasAspectRatio::cinemaPortrait: targetCanvasAspect = 9.0 / 21.0; break;
+    case CanvasAspectRatio::custom:
+        if (canvas.customWidth > 0 && canvas.customHeight > 0)
+            targetCanvasAspect = canvas.customWidth / canvas.customHeight;
+        break;
+    case CanvasAspectRatio::adaptive:
+    default:
+        break;
+    }
+    if (targetCanvasAspect > 0.0 && srcPx.width() > 1.0 && srcPx.height() > 1.0) {
+        const double srcAspect = srcPx.width() / srcPx.height();
+        const double normRatio = targetCanvasAspect / srcAspect; // desired width / height in normalized coords
+        const bool verticalOnly = (handle == QLatin1String("top") || handle == QLatin1String("bottom"));
+        if (verticalOnly) {
+            const double desiredW = std::clamp(resized.height * normRatio, 0.02, 1.0);
+            const double cx = m_cropDragOrigin->x + m_cropDragOrigin->width * 0.5;
+            resized.width = desiredW;
+            resized.x = std::clamp(cx - desiredW * 0.5, 0.0, 1.0 - desiredW);
+            resized.height = resized.width / normRatio;
+            if (handle == QLatin1String("top"))
+                resized.y = std::clamp(m_cropDragOrigin->y + m_cropDragOrigin->height - resized.height, 0.0, 1.0 - resized.height);
+        } else {
+            const double desiredH = std::clamp(resized.width / normRatio, 0.02, 1.0);
+            const bool anchorBottom = (handle == QLatin1String("topLeft") || handle == QLatin1String("topRight"));
+            const bool anchorCenterY = (handle == QLatin1String("left") || handle == QLatin1String("right"));
+            resized.height = desiredH;
+            if (anchorBottom)
+                resized.y = std::clamp(m_cropDragOrigin->y + m_cropDragOrigin->height - desiredH, 0.0, 1.0 - desiredH);
+            else if (anchorCenterY)
+                resized.y = std::clamp(m_cropDragOrigin->y + (m_cropDragOrigin->height - desiredH) * 0.5, 0.0, 1.0 - desiredH);
+            else if (resized.y + resized.height > 1.0)
+                resized.height = 1.0 - resized.y;
+            resized.width = std::clamp(resized.height * normRatio, 0.02, 1.0);
+            if (handle == QLatin1String("left") || handle == QLatin1String("topLeft") || handle == QLatin1String("bottomLeft"))
+                resized.x = std::clamp(m_cropDragOrigin->x + m_cropDragOrigin->width - resized.width, 0.0, 1.0 - resized.width);
+            else if (resized.x + resized.width > 1.0)
+                resized.x = 1.0 - resized.width;
+        }
+        resized = resized.clamped();
+    }
     store->updateInteraction([resized](RecorderProject &p) { p.canvas.crop = resized; });
 }
 

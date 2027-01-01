@@ -263,6 +263,7 @@ struct VideoClip {
     QString name;
     std::optional<VideoAudioAttachment> videoAudio;
     bool isFreezeFrame = false;
+    std::optional<MediaRotation> mediaRotation;
     static VideoClip decode(const QJsonObject &);
     QJsonObject encode() const;
 };

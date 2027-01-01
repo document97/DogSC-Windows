@@ -354,9 +354,29 @@ GpuImage SharedFrameRenderer::render(const FrameScene &scene,
                 for (const auto &vo : scene.videoOverlays) {
                     if (vo.aboveCamera != aboveCameraPass)
                         continue;
-                    const auto source = resources.videoOverlays.value(vo.id);
+                    auto source = resources.videoOverlays.value(vo.id);
                     if (!source.isValid())
                         continue;
+                    if (vo.mediaRotation && !vo.mediaRotation->isIdentity()) {
+                        const QSizeF sz(source.size);
+                        const double aspect = sz.width() / std::max(sz.height(), 1.0);
+                        const MediaRotation::Transform t(*vo.mediaRotation, aspect);
+                        const int outW = std::max(2, int(std::lround(t.swapsAxes ? sz.height() : sz.width())));
+                        const int outH = std::max(2, int(std::lround(t.swapsAxes ? sz.width() : sz.height())));
+                        auto rotated = m_gpu.frameSurface(QSize(outW, outH), {0, 0, double(outW), double(outH)});
+                        const double cx = outW * 0.5, cy = outH * 0.5;
+                        const double det = std::max(t.cosine * t.cosine + t.sine * t.sine, 1e-12);
+                        const QTransform inv = QTransform::fromTranslate(-cx, -cy) *
+                                               QTransform(t.cosine / det, -t.sine / det,
+                                                          t.sine / det, t.cosine / det, 0, 0) *
+                                               QTransform::fromTranslate(cx, cy);
+                        GpuLayer rotLayer = imageLayer(source);
+                        rotLayer.destination = {cx - sz.width() * 0.5, cy - sz.height() * 0.5,
+                                                sz.width(), sz.height()};
+                        rotLayer.canvasToLayer = inv;
+                        m_gpu.draw(rotated, rotLayer);
+                        source = rotated;
+                    }
                     FrameStickerScene card;
                     card.id = vo.id;
                     card.position = vo.position;
@@ -475,11 +495,32 @@ bool SharedFrameRenderer::renderScreen(GpuImage &target, const FrameScene &frame
         screenBase = m_gpu.applyScreenOptics(screenBase, scene.screenLook, scene.pictureColor,
                                              scene.opticsFocus, scene.opticsMagnification,
                                              frame.time);
-    const auto source = applyingMosaics(scene.mosaics, screenBase);
-    const QSizeF sourceSize(source.size);
-    const auto crop = sourceCropRect(sourceSize, scene.sourceCrop);
+    auto source = applyingMosaics(scene.mosaics, screenBase);
+    QSizeF sourceSize(source.size);
+    auto crop = sourceCropRect(sourceSize, scene.sourceCrop);
     if (crop.width <= 1 || crop.height <= 1)
         return false;
+    if (scene.mediaTransform) {
+        const auto &t = *scene.mediaTransform;
+        const int outW = std::max(2, int(std::lround(t.swapsAxes ? crop.height : crop.width)));
+        const int outH = std::max(2, int(std::lround(t.swapsAxes ? crop.width : crop.height)));
+        auto rotated = m_gpu.frameSurface(QSize(outW, outH), {0, 0, double(outW), double(outH)});
+        const double cx = outW * 0.5, cy = outH * 0.5;
+        const double det = std::max(t.cosine * t.cosine + t.sine * t.sine, 1e-12);
+        const QTransform inv = QTransform::fromTranslate(-cx, -cy) *
+                               QTransform(t.cosine / det, -t.sine / det,
+                                          t.sine / det, t.cosine / det, 0, 0) *
+                               QTransform::fromTranslate(cx, cy);
+        GpuLayer rotLayer = imageLayer(source);
+        rotLayer.destination = {cx - crop.width * 0.5, cy - crop.height * 0.5,
+                                crop.width, crop.height};
+        rotLayer.normalizedSource = normalizedIn(crop, sourceSize);
+        rotLayer.canvasToLayer = inv;
+        m_gpu.draw(rotated, rotLayer);
+        source = rotated;
+        sourceSize = QSizeF(source.size);
+        crop = {0, 0, sourceSize.width(), sourceSize.height()};
+    }
     const auto baseRect = scene.baseRect, finalRect = scene.finalRect;
     if (isEmpty(baseRect) || isEmpty(finalRect))
         return false;

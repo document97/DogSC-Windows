@@ -2,9 +2,13 @@
 // Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #include "EditorAgentBridge.h"
 #include "AgentMediaDownloader.h"
+#include "AppShell.h"
+#include "EditorExportController.h"
 #include "EditorLibraryController.h"
 #include "EditorWindowController.h"
+#include "RecorderModel.h"
 #include "WindowsSpeechTranscriber.h"
+#include "core/MediaRotation.h"
 #include "core/ProjectEditing.h"
 #include "core/SoundSynth.h"
 #include "core/SpeechAnalysis.h"
@@ -220,6 +224,13 @@ EditorAgentBridge::~EditorAgentBridge() {
     stop();
 }
 
+void EditorAgentBridge::setApplicationServices(AppShell *appShell, RecorderModel *recorder,
+                                               std::function<void()> activateAppCallback) {
+    m_appShell = appShell;
+    m_recorder = recorder;
+    m_activateAppCallback = std::move(activateAppCallback);
+}
+
 void EditorAgentBridge::bind(EditorStore *store, EditorMediaSession *media,
                              EditorPlaybackController *playback,
                              EditorTimelineController *timeline, const QString &packagePath) {
@@ -241,7 +252,9 @@ void EditorAgentBridge::unbind() {
     m_playback = nullptr;
     m_timeline = nullptr;
     m_packagePath.clear();
-    stop();
+    if (isRunning())
+        writeDiscoveryFile();
+    emit stateChanged();
 }
 
 QString EditorAgentBridge::discoveryFilePath() const {
@@ -454,9 +467,314 @@ void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray 
         return;
     }
 
+    const auto parseOptionalJsonBody = [&]() -> QJsonObject {
+        const QByteArray bodyBytes = raw.mid(headerEnd + 4).trimmed();
+        if (bodyBytes.isEmpty())
+            return {};
+        const QJsonDocument doc = QJsonDocument::fromJson(bodyBytes);
+        return doc.isObject() ? doc.object() : QJsonObject{};
+    };
+
+    // --- Application-level routes (available even when no project is open) ---
+    if (method == QLatin1String("GET") && path == QLatin1String("/app/status")) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), appStatusJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/app/activate")) {
+        if (m_activateAppCallback)
+            m_activateAppCallback();
+        else if (m_owner)
+            m_owner->presentEditor();
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), appStatusJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/projects/list")) {
+        if (m_appShell)
+            m_appShell->refreshProjectCatalog();
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), projectListJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/projects/open")) {
+        const QJsonObject obj = parseOptionalJsonBody();
+        QString targetPath = obj.value(QStringLiteral("path")).toString().trimmed();
+        if (targetPath.isEmpty())
+            targetPath = obj.value(QStringLiteral("packagePath")).toString().trimmed();
+        if (targetPath.isEmpty() || !QFileInfo::exists(targetPath)) {
+            writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("项目路径不存在或为空")}});
+            return;
+        }
+        if (!m_owner) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("编辑器控制器不可用")}});
+            return;
+        }
+        QPointer<EditorWindowController> weakOwner(m_owner);
+        m_owner->closeForReplacement([weakOwner, targetPath](bool ok) {
+            if (ok && weakOwner) {
+                weakOwner->presentEditor();
+                weakOwner->openProject(targetPath);
+            }
+        });
+        writeJsonResponse(socket, 200, QStringLiteral("OK"),
+                          {{QStringLiteral("ok"), true},
+                           {QStringLiteral("path"), targetPath},
+                           {QStringLiteral("opening"), true}});
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/projects/create")) {
+        const QJsonObject obj = parseOptionalJsonBody();
+        if (!m_owner) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("编辑器控制器不可用")}});
+            return;
+        }
+        const QString videoPath = obj.value(QStringLiteral("videoPath")).toString().trimmed();
+        if (!videoPath.isEmpty()) {
+            if (!QFileInfo::exists(videoPath)) {
+                writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                                  {{QStringLiteral("ok"), false},
+                                   {QStringLiteral("error"), QStringLiteral("指定的视频文件不存在")}});
+                return;
+            }
+            m_owner->presentEditor();
+            m_owner->importVideoFile(videoPath);
+            writeJsonResponse(socket, 200, QStringLiteral("OK"),
+                              {{QStringLiteral("ok"), true},
+                               {QStringLiteral("mode"), QStringLiteral("import_video")},
+                               {QStringLiteral("videoPath"), videoPath}});
+            return;
+        }
+        const QString title = obj.value(QStringLiteral("title")).toString().trimmed();
+        QString projectsDir = m_owner->resolvedProjectsFolderPath();
+        if (projectsDir.isEmpty() && m_appShell && m_appShell->preferences())
+            projectsDir = m_appShell->preferences()->savedProjectsFolder();
+        if (projectsDir.isEmpty())
+            projectsDir = QDir::temp().filePath(QStringLiteral("DogSCProjects"));
+        QDir().mkpath(projectsDir);
+        try {
+            const RecordingSession session = ProjectStore::createSession(
+                projectsDir, title.isEmpty() ? QStringLiteral("未命名项目") : title);
+            RecorderProject proj;
+            proj.title = title.isEmpty() ? QStringLiteral("未命名项目") : title;
+            ProjectStore::saveProject(proj, session);
+            const QString pkgPath = session.packagePath;
+            QPointer<EditorWindowController> weakOwner(m_owner);
+            m_owner->closeForReplacement([weakOwner, pkgPath](bool ok) {
+                if (ok && weakOwner) {
+                    weakOwner->presentEditor();
+                    weakOwner->openProject(pkgPath);
+                }
+            });
+            writeJsonResponse(socket, 200, QStringLiteral("OK"),
+                              {{QStringLiteral("ok"), true},
+                               {QStringLiteral("mode"), QStringLiteral("empty")},
+                               {QStringLiteral("title"), proj.title},
+                               {QStringLiteral("packagePath"), pkgPath}});
+        } catch (const std::exception &e) {
+            writeJsonResponse(socket, 500, QStringLiteral("Internal Server Error"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QString::fromUtf8(e.what())}});
+        }
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/recording/status")) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), recordingStatusJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/recording/prepare")) {
+        if (!m_recorder) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("录制控制器不可用")}});
+            return;
+        }
+        const QJsonObject obj = parseOptionalJsonBody();
+        if (obj.contains(QStringLiteral("source"))) {
+            const QString src = obj.value(QStringLiteral("source")).toString().trimmed();
+            if (!src.isEmpty())
+                m_recorder->selectCaptureSource(src);
+        }
+        if (obj.contains(QStringLiteral("displayId")) && m_recorder->selector()) {
+            const quint32 did = quint32(obj.value(QStringLiteral("displayId")).toInteger(0));
+            if (did != 0)
+                m_recorder->selector()->chooseDisplay(did);
+        }
+        if (obj.contains(QStringLiteral("windowId")) && m_recorder->selector()) {
+            const quint32 wid = quint32(obj.value(QStringLiteral("windowId")).toInteger(0));
+            if (wid != 0)
+                m_recorder->selector()->chooseWindow(wid);
+        }
+        if (obj.contains(QStringLiteral("title")))
+            m_recorder->setTitleDraft(obj.value(QStringLiteral("title")).toString());
+        if (obj.contains(QStringLiteral("countdownEnabled")))
+            m_recorder->setCountdownEnabled(obj.value(QStringLiteral("countdownEnabled")).toBool());
+        if (obj.contains(QStringLiteral("microphoneId")))
+            m_recorder->selectMicrophone(obj.value(QStringLiteral("microphoneId")).toString());
+        if (obj.contains(QStringLiteral("cameraId")))
+            m_recorder->selectCamera(obj.value(QStringLiteral("cameraId")).toString());
+        if (obj.contains(QStringLiteral("systemAudio")))
+            m_recorder->setDefaultSystemAudioRecordingEnabled(
+                obj.value(QStringLiteral("systemAudio")).toBool());
+        if (obj.contains(QStringLiteral("fps")))
+            m_recorder->setCaptureFrameRate(obj.value(QStringLiteral("fps")).toInt(60));
+        m_recorder->refreshCaptureReadiness();
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), recordingStatusJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/recording/start")) {
+        if (!m_recorder) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("录制控制器不可用")}});
+            return;
+        }
+        if (!m_recorder->canStartRecording()) {
+            QJsonObject errObj = recordingStatusJson();
+            errObj.insert(QStringLiteral("ok"), false);
+            errObj.insert(QStringLiteral("error"),
+                          QStringLiteral("当前尚未就绪，无法开始录制：%1")
+                              .arg(m_recorder->startAvailabilityName()));
+            writeJsonResponse(socket, 409, QStringLiteral("Conflict"), errObj);
+            return;
+        }
+        m_recorder->startRecording();
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), recordingStatusJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/recording/control")) {
+        if (!m_recorder) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("录制控制器不可用")}});
+            return;
+        }
+        const QJsonObject obj = parseOptionalJsonBody();
+        const QString cmd = obj.value(QStringLiteral("command")).toString().trimmed().toLower();
+        if (cmd == QLatin1String("stop")) {
+            m_recorder->stopRecording();
+        } else if (cmd == QLatin1String("pause")) {
+            if (!m_recorder->paused())
+                m_recorder->toggleRecordingPause();
+        } else if (cmd == QLatin1String("resume")) {
+            if (m_recorder->paused())
+                m_recorder->toggleRecordingPause();
+        } else if (cmd == QLatin1String("toggle_pause")) {
+            m_recorder->toggleRecordingPause();
+        } else if (cmd == QLatin1String("marker")) {
+            m_recorder->addRecordingMarker();
+        } else if (cmd == QLatin1String("cancel_countdown")) {
+            m_recorder->cancelCountdown();
+        } else if (cmd == QLatin1String("restart")) {
+            m_recorder->restartCurrentRecording();
+        } else if (cmd == QLatin1String("discard")) {
+            if (m_recorder->phase() == QLatin1String("recordingComplete"))
+                m_recorder->discardCompletedRecording();
+            else
+                m_recorder->discardCurrentRecording();
+        } else if (cmd == QLatin1String("save")) {
+            m_recorder->saveCompletedRecording();
+        } else if (cmd == QLatin1String("edit")) {
+            m_recorder->editCompletedRecording();
+        } else if (cmd == QLatin1String("rename")) {
+            const QString newTitle = obj.value(QStringLiteral("title")).toString().trimmed();
+            if (!m_recorder->renameCompletedRecording(newTitle)) {
+                writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                                  {{QStringLiteral("ok"), false},
+                                   {QStringLiteral("error"), QStringLiteral("重命名失败或当前无已完成录制")}});
+                return;
+            }
+        } else {
+            writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("未知录制控制命令：%1").arg(cmd)}});
+            return;
+        }
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), recordingStatusJson());
+        return;
+    }
+
     if (!m_store) {
         writeJsonResponse(socket, 409, QStringLiteral("Conflict"),
                           {{QStringLiteral("error"), QStringLiteral("No project is currently open")}});
+        return;
+    }
+
+    // --- Editor-level export routes ---
+    if (method == QLatin1String("POST") &&
+        (path == QLatin1String("/export/video") || path == QLatin1String("/export/audio"))) {
+        EditorExportController *exp = m_owner ? m_owner->exporter() : nullptr;
+        if (!exp) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("导出控制器不可用")}});
+            return;
+        }
+        if (exp->isExporting()) {
+            QJsonObject busy = exportStatusJson();
+            busy.insert(QStringLiteral("ok"), false);
+            busy.insert(QStringLiteral("error"), QStringLiteral("当前已有正在进行的导出任务"));
+            writeJsonResponse(socket, 409, QStringLiteral("Conflict"), busy);
+            return;
+        }
+        const QJsonObject obj = parseOptionalJsonBody();
+        const bool isAudio = (path == QLatin1String("/export/audio"));
+        exp->setOutputKind(isAudio ? QStringLiteral("audio") : QStringLiteral("video"));
+        if (!isAudio) {
+            if (obj.contains(QStringLiteral("resolution")))
+                exp->setResolution(obj.value(QStringLiteral("resolution")).toString());
+            if (obj.contains(QStringLiteral("frameRate")))
+                exp->setFrameRate(obj.value(QStringLiteral("frameRate")).toInt(60));
+            if (obj.contains(QStringLiteral("videoCodec")))
+                exp->setVideoCodec(obj.value(QStringLiteral("videoCodec")).toString());
+            if (obj.contains(QStringLiteral("quality")))
+                exp->setQuality(obj.value(QStringLiteral("quality")).toString());
+        }
+        if (obj.contains(QStringLiteral("outputDirectory"))) {
+            const QString outDir = obj.value(QStringLiteral("outputDirectory")).toString().trimmed();
+            if (!outDir.isEmpty())
+                exp->setOutputDirectory(outDir);
+        }
+        if (obj.contains(QStringLiteral("outputBaseName"))) {
+            const QString base = obj.value(QStringLiteral("outputBaseName")).toString().trimmed();
+            if (!base.isEmpty() && !exp->setOutputBaseName(base)) {
+                writeJsonResponse(socket, 400, QStringLiteral("Bad Request"),
+                                  {{QStringLiteral("ok"), false},
+                                   {QStringLiteral("error"), exp->outputNameError()}});
+                return;
+            }
+        }
+        if (!exp->canStartExport()) {
+            writeJsonResponse(socket, 409, QStringLiteral("Conflict"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), exp->disabledExportReason()}});
+            return;
+        }
+        m_activeExportId = QUuid::createUuid().toString(QUuid::WithoutBraces).left(12).toLower();
+        exp->startExport();
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), exportStatusJson());
+        return;
+    }
+    if ((method == QLatin1String("GET") || method == QLatin1String("POST")) &&
+        path == QLatin1String("/export/status")) {
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), exportStatusJson());
+        return;
+    }
+    if (method == QLatin1String("POST") && path == QLatin1String("/export/cancel")) {
+        EditorExportController *exp = m_owner ? m_owner->exporter() : nullptr;
+        if (!exp) {
+            writeJsonResponse(socket, 503, QStringLiteral("Service Unavailable"),
+                              {{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("导出控制器不可用")}});
+            return;
+        }
+        exp->cancelExport();
+        QJsonObject res = exportStatusJson();
+        res.insert(QStringLiteral("cancelled"), true);
+        writeJsonResponse(socket, 200, QStringLiteral("OK"), res);
         return;
     }
 
@@ -630,6 +948,136 @@ void EditorAgentBridge::processHttpRequest(QTcpSocket *socket, const QByteArray 
                       {{QStringLiteral("error"), QStringLiteral("Unknown route: %1 %2").arg(method, path)}});
 }
 
+QJsonObject EditorAgentBridge::appStatusJson() const {
+    const EditorExportController *exp = m_owner ? m_owner->exporter() : nullptr;
+    QJsonObject res{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("running"), true},
+        {QStringLiteral("version"), QStringLiteral(DOGSC_VERSION)},
+        {QStringLiteral("pid"), qint64(QCoreApplication::applicationPid())},
+        {QStringLiteral("port"), port()},
+        {QStringLiteral("endpoint"), endpointUrl()},
+        {QStringLiteral("hasProject"), m_store != nullptr},
+        {QStringLiteral("projectTitle"), m_store ? m_store->project().title : QString{}},
+        {QStringLiteral("packagePath"), m_packagePath},
+        {QStringLiteral("editorPhase"), m_owner ? m_owner->phase() : QString{}},
+        {QStringLiteral("recorderPhase"), m_recorder ? m_recorder->phase() : QString{}},
+        {QStringLiteral("isExporting"), exp ? exp->isExporting() : false},
+        {QStringLiteral("exportProgress"), exp ? exp->exportProgress() : 0.0},
+    };
+    return res;
+}
+
+QJsonObject EditorAgentBridge::projectListJson() const {
+    QJsonArray recentArr;
+    QJsonArray recoverableArr;
+    QString projectsDir;
+    if (m_appShell) {
+        if (m_appShell->preferences())
+            projectsDir = m_appShell->preferences()->savedProjectsFolder();
+        for (const auto &v : m_appShell->recentProjects())
+            recentArr.append(QJsonObject::fromVariantMap(v.toMap()));
+        for (const auto &v : m_appShell->recoverableProjects())
+            recoverableArr.append(QJsonObject::fromVariantMap(v.toMap()));
+    } else if (m_owner) {
+        projectsDir = m_owner->resolvedProjectsFolderPath();
+        for (const auto &v : m_owner->recentProjects())
+            recentArr.append(QJsonObject::fromVariantMap(v.toMap()));
+    }
+    QJsonArray diskProjects;
+    if (!projectsDir.isEmpty() && QDir(projectsDir).exists()) {
+        const QFileInfoList entries =
+            QDir(projectsDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+        for (const QFileInfo &fi : entries) {
+            if (fi.fileName().endsWith(QStringLiteral(".dogsc"), Qt::CaseInsensitive) ||
+                QFileInfo::exists(QDir(fi.absoluteFilePath()).filePath(QStringLiteral("project.json")))) {
+                diskProjects.append(QJsonObject{
+                    {QStringLiteral("name"), fi.completeBaseName()},
+                    {QStringLiteral("path"), fi.absoluteFilePath()},
+                    {QStringLiteral("modifiedAt"), fi.lastModified().toUTC().toString(Qt::ISODate)},
+                });
+            }
+        }
+    }
+    return {
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("projectsDirectory"), projectsDir},
+        {QStringLiteral("openPackagePath"), m_packagePath},
+        {QStringLiteral("recentProjects"), recentArr},
+        {QStringLiteral("recoverableProjects"), recoverableArr},
+        {QStringLiteral("projects"), diskProjects},
+    };
+}
+
+QJsonObject EditorAgentBridge::recordingStatusJson() const {
+    if (!m_recorder) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("录制控制器不可用")}};
+    }
+    QJsonArray displaysArr, windowsArr, camerasArr, micsArr;
+    if (m_recorder->selector()) {
+        for (const auto &v : m_recorder->selector()->displays())
+            displaysArr.append(QJsonObject::fromVariantMap(v.toMap()));
+        for (const auto &v : m_recorder->selector()->windows())
+            windowsArr.append(QJsonObject::fromVariantMap(v.toMap()));
+    }
+    for (const auto &v : m_recorder->cameras())
+        camerasArr.append(QJsonObject::fromVariantMap(v.toMap()));
+    for (const auto &v : m_recorder->microphones())
+        micsArr.append(QJsonObject::fromVariantMap(v.toMap()));
+    return {
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("phase"), m_recorder->phase()},
+        {QStringLiteral("mode"), m_recorder->mode()},
+        {QStringLiteral("selectedSource"), m_recorder->selectedSource()},
+        {QStringLiteral("confirmedSource"), m_recorder->confirmedSource()},
+        {QStringLiteral("canStartRecording"), m_recorder->canStartRecording()},
+        {QStringLiteral("startAvailability"), m_recorder->startAvailabilityName()},
+        {QStringLiteral("paused"), m_recorder->paused()},
+        {QStringLiteral("countingDown"), m_recorder->countingDown()},
+        {QStringLiteral("countdownSeconds"), m_recorder->countdownSeconds()},
+        {QStringLiteral("elapsedText"), m_recorder->elapsedText()},
+        {QStringLiteral("markerCount"), m_recorder->markerCount()},
+        {QStringLiteral("titleDraft"), m_recorder->titleDraft()},
+        {QStringLiteral("completedTitle"), m_recorder->completedTitle()},
+        {QStringLiteral("projectPath"), m_recorder->projectPath()},
+        {QStringLiteral("errorMessage"), m_recorder->errorMessage()},
+        {QStringLiteral("displays"), displaysArr},
+        {QStringLiteral("windows"), windowsArr},
+        {QStringLiteral("cameras"), camerasArr},
+        {QStringLiteral("microphones"), micsArr},
+    };
+}
+
+QJsonObject EditorAgentBridge::exportStatusJson() const {
+    const EditorExportController *exp = m_owner ? m_owner->exporter() : nullptr;
+    if (!exp) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("error"), QStringLiteral("导出控制器不可用")}};
+    }
+    QString state = QStringLiteral("idle");
+    if (exp->isExporting())
+        state = QStringLiteral("running");
+    else if (!exp->errorMessage().isEmpty())
+        state = QStringLiteral("failed");
+    else if (!exp->completedExportPath().isEmpty())
+        state = QStringLiteral("completed");
+    return {
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("exportId"), m_activeExportId},
+        {QStringLiteral("state"), state},
+        {QStringLiteral("outputKind"), exp->outputKind()},
+        {QStringLiteral("isExporting"), exp->isExporting()},
+        {QStringLiteral("progress"), exp->exportProgress()},
+        {QStringLiteral("statusTitle"), exp->statusTitle()},
+        {QStringLiteral("elapsedLabel"), exp->elapsedLabel()},
+        {QStringLiteral("remainingLabel"), exp->remainingLabel()},
+        {QStringLiteral("outputPath"), exp->outputPath()},
+        {QStringLiteral("completedExportPath"), exp->completedExportPath()},
+        {QStringLiteral("errorMessage"), exp->errorMessage()},
+    };
+}
+
 QJsonObject EditorAgentBridge::projectSummaryJson() const {
     if (!m_store)
         return {{QStringLiteral("open"), false}};
@@ -693,12 +1141,14 @@ QJsonObject EditorAgentBridge::timelineSnapshotJson() const {
         for (const auto &v : m_timeline->primarySegments())
             segs.append(QJsonObject::fromVariantMap(v.toMap()));
     }
-    QJsonArray zooms, subs, anims;
+    QJsonArray zooms, subs, anims, stickers, videos, audios, mosaics, screenMotions, cameraMotions;
     for (const auto &z : tl.zoomClips) {
         zooms.append(QJsonObject{{QStringLiteral("id"), z.id},
                                  {QStringLiteral("startTime"), z.startTime},
                                  {QStringLiteral("endTime"), z.endTime},
-                                 {QStringLiteral("scale"), z.scale}});
+                                 {QStringLiteral("scale"), z.scale},
+                                 {QStringLiteral("x"), z.focus.x},
+                                 {QStringLiteral("y"), z.focus.y}});
     }
     for (const auto &s : tl.subtitleCues) {
         subs.append(QJsonObject{{QStringLiteral("id"), s.id},
@@ -712,7 +1162,89 @@ QJsonObject EditorAgentBridge::timelineSnapshotJson() const {
                                  {QStringLiteral("startTime"), a.timing.startTime},
                                  {QStringLiteral("duration"), a.timing.duration},
                                  {QStringLiteral("title"), a.title},
-                                 {QStringLiteral("subtitle"), a.subtitle}});
+                                 {QStringLiteral("subtitle"), a.subtitle},
+                                 {QStringLiteral("x"), a.position.x},
+                                 {QStringLiteral("y"), a.position.y},
+                                 {QStringLiteral("width"), a.width}});
+    }
+    for (const auto &st : tl.stickerClips) {
+        QJsonObject obj{{QStringLiteral("id"), st.id},
+                        {QStringLiteral("startTime"), st.timing.startTime},
+                        {QStringLiteral("duration"), st.timing.duration},
+                        {QStringLiteral("relativePath"), st.relativePath},
+                        {QStringLiteral("x"), st.position.x},
+                        {QStringLiteral("y"), st.position.y},
+                        {QStringLiteral("width"), st.width},
+                        {QStringLiteral("opacity"), st.opacity},
+                        {QStringLiteral("rotationDegrees"), st.rotationDegrees},
+                        {QStringLiteral("cornerRadius"), st.cornerRadius},
+                        {QStringLiteral("isTitle"), st.isTitle()}};
+        if (st.titleSpec)
+            obj.insert(QStringLiteral("text"), st.titleSpec->text);
+        stickers.append(obj);
+    }
+    for (const auto &vc : tl.videoClips) {
+        QJsonObject obj{{QStringLiteral("id"), vc.id},
+                        {QStringLiteral("name"), vc.name},
+                        {QStringLiteral("sourcePath"), vc.sourcePath},
+                        {QStringLiteral("startTime"), vc.timing.startTime},
+                        {QStringLiteral("duration"), vc.timing.duration},
+                        {QStringLiteral("sourceStart"), vc.sourceStart},
+                        {QStringLiteral("playbackRate"), vc.playbackRate},
+                        {QStringLiteral("volume"), vc.volume},
+                        {QStringLiteral("isMuted"), vc.isMuted},
+                        {QStringLiteral("x"), vc.position.x},
+                        {QStringLiteral("y"), vc.position.y},
+                        {QStringLiteral("width"), vc.width},
+                        {QStringLiteral("opacity"), vc.opacity},
+                        {QStringLiteral("rotationDegrees"), vc.rotationDegrees}};
+        if (vc.mediaRotation)
+            obj.insert(QStringLiteral("mediaRotation"), vc.mediaRotation->encode());
+        videos.append(obj);
+    }
+    for (const auto &ac : tl.audioClips) {
+        audios.append(QJsonObject{{QStringLiteral("id"), ac.id},
+                                  {QStringLiteral("name"), ac.name},
+                                  {QStringLiteral("role"), ac.role},
+                                  {QStringLiteral("sourcePath"), ac.sourcePath},
+                                  {QStringLiteral("startTime"), ac.timing.startTime},
+                                  {QStringLiteral("duration"), ac.timing.duration},
+                                  {QStringLiteral("sourceStart"), ac.sourceStart},
+                                  {QStringLiteral("playbackRate"), ac.playbackRate},
+                                  {QStringLiteral("volume"), ac.volume},
+                                  {QStringLiteral("isMuted"), ac.isMuted},
+                                  {QStringLiteral("ducksUnderSpeech"), ac.ducksUnderSpeech}});
+    }
+    for (const auto &mc : tl.mosaicClips) {
+        mosaics.append(QJsonObject{{QStringLiteral("id"), mc.id},
+                                   {QStringLiteral("startTime"), mc.timing.startTime},
+                                   {QStringLiteral("duration"), mc.timing.duration},
+                                   {QStringLiteral("x"), mc.sourceRect.x},
+                                   {QStringLiteral("y"), mc.sourceRect.y},
+                                   {QStringLiteral("width"), mc.sourceRect.width},
+                                   {QStringLiteral("height"), mc.sourceRect.height},
+                                   {QStringLiteral("intensity"), mc.intensity}});
+    }
+    for (const auto &sm : tl.screenMotionClips) {
+        screenMotions.append(QJsonObject{{QStringLiteral("id"), sm.id},
+                                         {QStringLiteral("startTime"), sm.timing.startTime},
+                                         {QStringLiteral("duration"), sm.timing.duration},
+                                         {QStringLiteral("x"), sm.target.position.x},
+                                         {QStringLiteral("y"), sm.target.position.y},
+                                         {QStringLiteral("scale"), sm.target.scale},
+                                         {QStringLiteral("rotationX"), sm.target.rotationX},
+                                         {QStringLiteral("rotationY"), sm.target.rotationY},
+                                         {QStringLiteral("rotationZ"), sm.target.rotationZ}});
+    }
+    for (const auto &cm : tl.cameraMotionClips) {
+        cameraMotions.append(QJsonObject{{QStringLiteral("id"), cm.id},
+                                         {QStringLiteral("startTime"), cm.timing.startTime},
+                                         {QStringLiteral("duration"), cm.timing.duration},
+                                         {QStringLiteral("x"), cm.target.position.x},
+                                         {QStringLiteral("y"), cm.target.position.y},
+                                         {QStringLiteral("size"), cm.target.size},
+                                         {QStringLiteral("opacity"), cm.target.opacity},
+                                         {QStringLiteral("fullscreen"), cm.target.layout.fullscreen}});
     }
     return {
         {QStringLiteral("revision"), qint64(m_store->revision())},
@@ -720,8 +1252,14 @@ QJsonObject EditorAgentBridge::timelineSnapshotJson() const {
         {QStringLiteral("playhead"), m_playback ? m_playback->outputTime() : 0.0},
         {QStringLiteral("segments"), segs},
         {QStringLiteral("zoomClips"), zooms},
-        {QStringLiteral("subtitleCues"), subs},
+        {QStringLiteral("screenMotionClips"), screenMotions},
+        {QStringLiteral("cameraMotionClips"), cameraMotions},
+        {QStringLiteral("mosaicClips"), mosaics},
+        {QStringLiteral("stickerClips"), stickers},
         {QStringLiteral("animationClips"), anims},
+        {QStringLiteral("videoClips"), videos},
+        {QStringLiteral("audioClips"), audios},
+        {QStringLiteral("subtitleCues"), subs},
     };
 }
 
@@ -1920,6 +2458,396 @@ QJsonObject EditorAgentBridge::applySingleAction(const QJsonObject &action,
         return {{QStringLiteral("type"), type},
                 {QStringLiteral("ok"), true},
                 {QStringLiteral("removed"), removed}};
+    }
+    if (type == QLatin1String("timeline_add_sticker")) {
+        QString rawPath = action.value(QStringLiteral("path")).toString().trimmed();
+        if (rawPath.isEmpty())
+            rawPath = action.value(QStringLiteral("sourcePath")).toString().trimmed();
+        if (rawPath.isEmpty())
+            rawPath = action.value(QStringLiteral("relativePath")).toString().trimmed();
+        if (rawPath.isEmpty()) {
+            return {{QStringLiteral("type"), type},
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("贴纸图片路径 path 不能为空")}};
+        }
+        QString relPath = rawPath;
+        const QFileInfo fi(rawPath);
+        if (fi.isAbsolute()) {
+            if (!fi.exists() || !fi.isFile()) {
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("贴纸图片文件不存在")}};
+            }
+            if (m_packagePath.trimmed().isEmpty()) {
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("当前未打开有效项目包")}};
+            }
+            const QString relDir = QStringLiteral("media/imported");
+            const QString absDir = QDir(m_packagePath).filePath(relDir);
+            if (!QDir().mkpath(absDir)) {
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("无法创建项目导入目录")}};
+            }
+            const QString assetId = QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper();
+            const QString safeBase = ProjectMediaExchange::sanitizedFilename(fi.completeBaseName());
+            const QString suffix = fi.suffix().toLower();
+            const QString dstName = safeBase + QLatin1Char('_') + assetId.left(6).toLower() +
+                                    (suffix.isEmpty() ? QString{} : QLatin1Char('.') + suffix);
+            const QString dstPath = QDir(absDir).filePath(dstName);
+            const QString tempPath = QDir(absDir).filePath(
+                QStringLiteral(".sticker-%1.tmp").arg(assetId.left(12).toLower()));
+            if (!QFile::copy(rawPath, tempPath) ||
+                !ProjectStore::replaceFileAtomically(tempPath, dstPath)) {
+                QFile::remove(tempPath);
+                return {{QStringLiteral("type"), type},
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("复制贴纸图片失败")}};
+            }
+            relPath = relDir + QLatin1Char('/') + dstName;
+            ProjectMediaAsset asset;
+            asset.id = assetId;
+            asset.name = action.value(QStringLiteral("name")).toString(fi.fileName()).trimmed();
+            asset.relativePath = relPath;
+            asset.kind = ProjectMediaAsset::Kind::image;
+            working.timeline.mediaAssets.push_back(asset);
+        }
+        StickerClip st;
+        const double start = std::clamp(action.value(QStringLiteral("startTime")).toDouble(playhead),
+                                        0.0, std::max(dur - 0.1, 0.0));
+        const double d = std::clamp(action.value(QStringLiteral("duration")).toDouble(3.0), 0.2,
+                                    std::max(dur - start, 0.2));
+        st.timing = OverlayTiming{start, d};
+        st.relativePath = relPath;
+        st.position = {std::clamp(action.value(QStringLiteral("x")).toDouble(0.5), 0.05, 0.95),
+                       std::clamp(action.value(QStringLiteral("y")).toDouble(0.5), 0.05, 0.95)};
+        st.width = std::clamp(action.value(QStringLiteral("width")).toDouble(0.32), 0.05, 1.0);
+        st.opacity = std::clamp(action.value(QStringLiteral("opacity")).toDouble(1.0), 0.0, 1.0);
+        st.rotationDegrees = action.value(QStringLiteral("rotationDegrees")).toDouble(0.0);
+        st.cornerRadius = std::clamp(action.value(QStringLiteral("cornerRadius")).toDouble(18.0), 0.0, 120.0);
+        working.timeline.stickerClips.push_back(st);
+        inspectionTime = start;
+        appendInkRange(inkRanges, start, start + d, QStringLiteral("overlay"),
+                       QStringLiteral("edit"), QStringLiteral("添加贴纸"));
+        notes.push_back(QStringLiteral("添加图片贴纸"));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("id"), st.id},
+                {QStringLiteral("relativePath"), relPath},
+                {QStringLiteral("startTime"), start},
+                {QStringLiteral("duration"), d}};
+    }
+    if (type == QLatin1String("timeline_update")) {
+        QJsonArray changes;
+        if (action.value(QStringLiteral("changes")).isArray()) {
+            changes = action.value(QStringLiteral("changes")).toArray();
+        } else if (action.contains(QStringLiteral("id"))) {
+            changes.append(action);
+        }
+        auto patchMediaRotation = [](std::optional<MediaRotation> &slot, const QJsonObject &patch) {
+            if (patch.contains(QStringLiteral("mediaRotation"))) {
+                const QJsonValue v = patch.value(QStringLiteral("mediaRotation"));
+                if (v.isNull()) {
+                    slot.reset();
+                } else if (v.isObject()) {
+                    slot = MediaRotation::decodeOptional(v.toObject());
+                }
+            }
+            if (patch.contains(QStringLiteral("quarterTurns")) ||
+                patch.contains(QStringLiteral("levelDegrees")) ||
+                patch.contains(QStringLiteral("adjustment"))) {
+                MediaRotation mr = slot.value_or(MediaRotation{});
+                int turns = mr.quarterTurns;
+                double deg = mr.adjustment;
+                if (patch.contains(QStringLiteral("quarterTurns")))
+                    turns = patch.value(QStringLiteral("quarterTurns")).toInt(turns);
+                if (patch.contains(QStringLiteral("levelDegrees")))
+                    deg = patch.value(QStringLiteral("levelDegrees")).toDouble(deg);
+                else if (patch.contains(QStringLiteral("adjustment")))
+                    deg = patch.value(QStringLiteral("adjustment")).toDouble(deg);
+                slot = MediaRotation(turns, deg).nonIdentity();
+            }
+        };
+        int updatedCount = 0;
+        QJsonArray notFound;
+        for (const auto &cVal : changes) {
+            const QJsonObject item = cVal.toObject();
+            const QString id = item.value(QStringLiteral("id")).toString().trimmed();
+            const QJsonObject patch = item.value(QStringLiteral("patch")).isObject()
+                                          ? item.value(QStringLiteral("patch")).toObject()
+                                          : item;
+            if (id.isEmpty())
+                continue;
+            bool matched = false;
+            if (working.timeline.sourceSequence.segments) {
+                for (auto &seg : *working.timeline.sourceSequence.segments) {
+                    if (seg.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("playbackRate")))
+                        seg.playbackRate = std::clamp(patch.value(QStringLiteral("playbackRate")).toDouble(seg.playbackRate), 0.25, 16.0);
+                    patchMediaRotation(seg.mediaRotation, patch);
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &z : working.timeline.zoomClips) {
+                    if (z.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        z.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(z.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("endTime")))
+                        z.endTime = std::clamp(patch.value(QStringLiteral("endTime")).toDouble(z.endTime), z.startTime + 0.1, dur);
+                    else if (patch.contains(QStringLiteral("duration")))
+                        z.endTime = std::clamp(z.startTime + patch.value(QStringLiteral("duration")).toDouble(z.duration()), z.startTime + 0.1, dur);
+                    if (patch.contains(QStringLiteral("scale")))
+                        z.scale = std::clamp(patch.value(QStringLiteral("scale")).toDouble(z.scale), 1.0, 5.0);
+                    if (patch.contains(QStringLiteral("x")))
+                        z.focus.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(z.focus.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        z.focus.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(z.focus.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("enterDuration")))
+                        z.enterDuration = std::clamp(patch.value(QStringLiteral("enterDuration")).toDouble(z.enterDuration), 0.0, 5.0);
+                    if (patch.contains(QStringLiteral("exitDuration")))
+                        z.exitDuration = std::clamp(patch.value(QStringLiteral("exitDuration")).toDouble(z.exitDuration), 0.0, 5.0);
+                    inspectionTime = z.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &sm : working.timeline.screenMotionClips) {
+                    if (sm.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        sm.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(sm.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        sm.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(sm.timing.duration), 0.1, std::max(dur - sm.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("x")))
+                        sm.target.position.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(sm.target.position.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        sm.target.position.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(sm.target.position.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("scale")))
+                        sm.target.scale = std::clamp(patch.value(QStringLiteral("scale")).toDouble(sm.target.scale), 0.25, 4.0);
+                    if (patch.contains(QStringLiteral("rotationX")))
+                        sm.target.rotationX = std::clamp(patch.value(QStringLiteral("rotationX")).toDouble(sm.target.rotationX), -45.0, 45.0);
+                    if (patch.contains(QStringLiteral("rotationY")))
+                        sm.target.rotationY = std::clamp(patch.value(QStringLiteral("rotationY")).toDouble(sm.target.rotationY), -45.0, 45.0);
+                    if (patch.contains(QStringLiteral("rotationZ")))
+                        sm.target.rotationZ = std::clamp(patch.value(QStringLiteral("rotationZ")).toDouble(sm.target.rotationZ), -180.0, 180.0);
+                    inspectionTime = sm.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &cm : working.timeline.cameraMotionClips) {
+                    if (cm.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        cm.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(cm.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        cm.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(cm.timing.duration), 0.1, std::max(dur - cm.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("x")))
+                        cm.target.position.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(cm.target.position.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        cm.target.position.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(cm.target.position.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("size")))
+                        cm.target.size = std::clamp(patch.value(QStringLiteral("size")).toDouble(cm.target.size), 0.1, 1.0);
+                    if (patch.contains(QStringLiteral("opacity")))
+                        cm.target.opacity = std::clamp(patch.value(QStringLiteral("opacity")).toDouble(cm.target.opacity), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("fullscreen")))
+                        cm.target.layout.fullscreen = patch.value(QStringLiteral("fullscreen")).toBool(cm.target.layout.fullscreen);
+                    inspectionTime = cm.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &mc : working.timeline.mosaicClips) {
+                    if (mc.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        mc.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(mc.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        mc.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(mc.timing.duration), 0.1, std::max(dur - mc.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("x")))
+                        mc.sourceRect.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(mc.sourceRect.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        mc.sourceRect.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(mc.sourceRect.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("width")))
+                        mc.sourceRect.width = std::clamp(patch.value(QStringLiteral("width")).toDouble(mc.sourceRect.width), 0.02, 1.0);
+                    if (patch.contains(QStringLiteral("height")))
+                        mc.sourceRect.height = std::clamp(patch.value(QStringLiteral("height")).toDouble(mc.sourceRect.height), 0.02, 1.0);
+                    if (patch.contains(QStringLiteral("intensity")))
+                        mc.intensity = std::clamp(patch.value(QStringLiteral("intensity")).toDouble(mc.intensity), 0.0, 1.0);
+                    mc.sourceRect = mc.sourceRect.clamped();
+                    inspectionTime = mc.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &st : working.timeline.stickerClips) {
+                    if (st.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        st.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(st.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        st.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(st.timing.duration), 0.1, std::max(dur - st.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("x")))
+                        st.position.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(st.position.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        st.position.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(st.position.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("width")))
+                        st.width = std::clamp(patch.value(QStringLiteral("width")).toDouble(st.width), 0.04, 1.0);
+                    if (patch.contains(QStringLiteral("opacity")))
+                        st.opacity = std::clamp(patch.value(QStringLiteral("opacity")).toDouble(st.opacity), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("rotationDegrees")))
+                        st.rotationDegrees = patch.value(QStringLiteral("rotationDegrees")).toDouble(st.rotationDegrees);
+                    if (patch.contains(QStringLiteral("cornerRadius")))
+                        st.cornerRadius = std::clamp(patch.value(QStringLiteral("cornerRadius")).toDouble(st.cornerRadius), 0.0, 120.0);
+                    if (patch.contains(QStringLiteral("layerIndex")))
+                        st.layerIndex = patch.value(QStringLiteral("layerIndex")).toInteger(st.layerIndex);
+                    if (patch.contains(QStringLiteral("aboveCamera")))
+                        st.aboveCamera = patch.value(QStringLiteral("aboveCamera")).toBool(st.aboveCamera);
+                    if (st.titleSpec) {
+                        if (patch.contains(QStringLiteral("text")))
+                            st.titleSpec->text = patch.value(QStringLiteral("text")).toString();
+                        if (patch.contains(QStringLiteral("subtitle")))
+                            st.titleSpec->subtitle = patch.value(QStringLiteral("subtitle")).toString();
+                    }
+                    inspectionTime = st.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &a : working.timeline.animationClips) {
+                    if (a.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        a.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(a.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        a.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(a.timing.duration), 0.2, std::max(dur - a.timing.startTime, 0.2));
+                    if (patch.contains(QStringLiteral("x")))
+                        a.position.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(a.position.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        a.position.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(a.position.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("width")))
+                        a.width = std::clamp(patch.value(QStringLiteral("width")).toDouble(a.width), 0.1, 1.0);
+                    if (patch.contains(QStringLiteral("title")))
+                        a.title = patch.value(QStringLiteral("title")).toString();
+                    if (patch.contains(QStringLiteral("subtitle")))
+                        a.subtitle = patch.value(QStringLiteral("subtitle")).toString();
+                    if (patch.contains(QStringLiteral("htmlSource")))
+                        a.htmlSource = patch.value(QStringLiteral("htmlSource")).toString();
+                    inspectionTime = a.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &vc : working.timeline.videoClips) {
+                    if (vc.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        vc.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(vc.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        vc.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(vc.timing.duration), 0.1, std::max(dur - vc.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("sourceStart")))
+                        vc.sourceStart = std::max(0.0, patch.value(QStringLiteral("sourceStart")).toDouble(vc.sourceStart));
+                    if (patch.contains(QStringLiteral("playbackRate")))
+                        vc.playbackRate = std::clamp(patch.value(QStringLiteral("playbackRate")).toDouble(vc.playbackRate), 0.25, 8.0);
+                    if (patch.contains(QStringLiteral("volume")))
+                        vc.volume = std::clamp(patch.value(QStringLiteral("volume")).toDouble(vc.volume), 0.0, 2.0);
+                    if (patch.contains(QStringLiteral("isMuted")))
+                        vc.isMuted = patch.value(QStringLiteral("isMuted")).toBool(vc.isMuted);
+                    if (patch.contains(QStringLiteral("x")))
+                        vc.position.x = std::clamp(patch.value(QStringLiteral("x")).toDouble(vc.position.x), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("y")))
+                        vc.position.y = std::clamp(patch.value(QStringLiteral("y")).toDouble(vc.position.y), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("width")))
+                        vc.width = std::clamp(patch.value(QStringLiteral("width")).toDouble(vc.width), 0.08, 1.0);
+                    if (patch.contains(QStringLiteral("opacity")))
+                        vc.opacity = std::clamp(patch.value(QStringLiteral("opacity")).toDouble(vc.opacity), 0.0, 1.0);
+                    if (patch.contains(QStringLiteral("cornerRadius")))
+                        vc.cornerRadius = std::clamp(patch.value(QStringLiteral("cornerRadius")).toDouble(vc.cornerRadius), 0.0, 120.0);
+                    if (patch.contains(QStringLiteral("rotationDegrees")))
+                        vc.rotationDegrees = patch.value(QStringLiteral("rotationDegrees")).toDouble(vc.rotationDegrees);
+                    patchMediaRotation(vc.mediaRotation, patch);
+                    inspectionTime = vc.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &ac : working.timeline.audioClips) {
+                    if (ac.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        ac.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(ac.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        ac.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(ac.timing.duration), 0.1, std::max(dur - ac.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("sourceStart")))
+                        ac.sourceStart = std::max(0.0, patch.value(QStringLiteral("sourceStart")).toDouble(ac.sourceStart));
+                    if (patch.contains(QStringLiteral("playbackRate")))
+                        ac.playbackRate = std::clamp(patch.value(QStringLiteral("playbackRate")).toDouble(ac.playbackRate), 0.25, 8.0);
+                    if (patch.contains(QStringLiteral("volume")))
+                        ac.volume = std::clamp(patch.value(QStringLiteral("volume")).toDouble(ac.volume), 0.0, 2.0);
+                    if (patch.contains(QStringLiteral("isMuted")))
+                        ac.isMuted = patch.value(QStringLiteral("isMuted")).toBool(ac.isMuted);
+                    if (patch.contains(QStringLiteral("fadeIn")))
+                        ac.fadeIn = std::clamp(patch.value(QStringLiteral("fadeIn")).toDouble(ac.fadeIn), 0.0, 30.0);
+                    if (patch.contains(QStringLiteral("fadeOut")))
+                        ac.fadeOut = std::clamp(patch.value(QStringLiteral("fadeOut")).toDouble(ac.fadeOut), 0.0, 30.0);
+                    if (patch.contains(QStringLiteral("ducksUnderSpeech")))
+                        ac.ducksUnderSpeech = patch.value(QStringLiteral("ducksUnderSpeech")).toBool(ac.ducksUnderSpeech);
+                    if (patch.contains(QStringLiteral("name")))
+                        ac.name = patch.value(QStringLiteral("name")).toString();
+                    if (patch.contains(QStringLiteral("role")))
+                        ac.role = patch.value(QStringLiteral("role")).toString();
+                    inspectionTime = ac.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (auto &sub : working.timeline.subtitleCues) {
+                    if (sub.id != id)
+                        continue;
+                    if (patch.contains(QStringLiteral("startTime")))
+                        sub.timing.startTime = std::clamp(patch.value(QStringLiteral("startTime")).toDouble(sub.timing.startTime), 0.0, dur);
+                    if (patch.contains(QStringLiteral("duration")))
+                        sub.timing.duration = std::clamp(patch.value(QStringLiteral("duration")).toDouble(sub.timing.duration), 0.1, std::max(dur - sub.timing.startTime, 0.1));
+                    if (patch.contains(QStringLiteral("text"))) {
+                        sub.text = patch.value(QStringLiteral("text")).toString();
+                        sub.manuallyEdited = true;
+                    }
+                    if (patch.contains(QStringLiteral("secondaryText"))) {
+                        const QString sec = patch.value(QStringLiteral("secondaryText")).toString().trimmed();
+                        if (sec.isEmpty())
+                            sub.secondaryText.reset();
+                        else
+                            sub.secondaryText = sec;
+                        sub.manuallyEdited = true;
+                    }
+                    inspectionTime = sub.timing.startTime;
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched)
+                ++updatedCount;
+            else
+                notFound.append(id);
+        }
+        notes.push_back(QStringLiteral("批量更新 %1 个时间线片段").arg(updatedCount));
+        return {{QStringLiteral("type"), type},
+                {QStringLiteral("ok"), updatedCount > 0},
+                {QStringLiteral("updated"), updatedCount},
+                {QStringLiteral("notFound"), notFound}};
     }
     return {{QStringLiteral("type"), type},
             {QStringLiteral("ok"), false},

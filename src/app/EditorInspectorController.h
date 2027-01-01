@@ -246,6 +246,9 @@ class EditorInspectorController : public QObject {
                                                    const QString &actionName);
     Q_INVOKABLE void setSelectedSegmentCameraHidden(bool hidden);
     Q_INVOKABLE void setSelectedSegmentTransition(const QString &kind, double duration);
+    Q_INVOKABLE void rotateSelectedSegment(int deltaTurns);
+    Q_INVOKABLE void setSelectedSegmentLevel(double degrees, bool live);
+    Q_INVOKABLE void resetSelectedSegmentRotation();
 
     // Mosaic inspector
     Q_INVOKABLE void setMosaicStyle(const QString &style);
@@ -365,6 +368,9 @@ class EditorInspectorController : public QObject {
                                         const QString &actionName);
     Q_INVOKABLE void setVideoClipPosition(double x, double y, bool live);
     Q_INVOKABLE void setVideoClipAboveCamera(bool aboveCamera);
+    Q_INVOKABLE void rotateVideoClip(int deltaTurns);
+    Q_INVOKABLE void setVideoClipLevel(double degrees, bool live);
+    Q_INVOKABLE void resetVideoClipRotation();
     Q_INVOKABLE void setSelectedAudioClipNumber(const QString &field, double value, bool live,
                                                 const QString &actionName);
     Q_INVOKABLE void setSelectedAudioClipMuted(bool muted);

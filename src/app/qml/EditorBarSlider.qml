@@ -246,6 +246,8 @@ Item {
                 anchors.fill: parent
                 enabled: root.enabledControl
                 hoverEnabled: true
+                preventStealing: true
+                acceptedButtons: Qt.LeftButton
                 cursorShape: enabled ? Qt.SizeHorCursor : Qt.ArrowCursor
                 property bool dragging: false
 
@@ -257,12 +259,16 @@ Item {
                         consoleHud.show(root.title, root.formatValue(nextVal))
                 }
                 onPressed: mouse => {
+                    mouse.accepted = true
                     dragging = true
                     root.beginEdit()
                     emitForX(mouse.x)
                 }
                 onPositionChanged: mouse => {
-                    if (dragging) emitForX(mouse.x)
+                    if (dragging) {
+                        mouse.accepted = true
+                        emitForX(mouse.x)
+                    }
                 }
                 onReleased: mouse => {
                     if (!dragging) return

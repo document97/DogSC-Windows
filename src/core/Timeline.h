@@ -1,5 +1,6 @@
 // Adapted from DogSC RecorderCore, Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #pragma once
+#include "MediaRotation.h"
 #include <QHash>
 #include <QPointF>
 #include <QString>
@@ -25,6 +26,8 @@ struct Segment {
     // True when this primary-track segment holds a single frozen frame at sourceStart
     // for sourceDuration / playbackRate output seconds.
     bool isFreezeFrame = false;
+    // Optional clip-local 90-degree rotation + straightening (-45..+45 deg).
+    std::optional<MediaRotation> mediaRotation;
     QString resolvedSourceId() const {
         return sourceId.isEmpty() ? QString::fromLatin1(kPrimaryRecordingSourceId) : sourceId;
     }

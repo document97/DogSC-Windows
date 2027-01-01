@@ -38,6 +38,7 @@ struct FrameMosaicScene {
 struct FrameScreenScene {
     bool operator==(const FrameScreenScene &) const = default;
     NormalizedCrop sourceCrop;
+    std::optional<MediaRotation::Transform> mediaTransform;
     CompositionRect fittedRect, baseRect, finalRect;
     ProjectedScreenQuad projectedQuad;
     double cornerRadius = 0, borderWidth = 0;
@@ -56,6 +57,17 @@ struct FrameScreenScene {
     double opticsMagnification = 1.0;
     CompositionRect projectionRect() const {
         return decoration ? decoration->outerRect : finalRect;
+    }
+    CompositionPoint contentPointForSource(CompositionPoint point) const {
+        const auto crop = sourceCrop.clamped();
+        const CompositionPoint local{(point.x - crop.x) / crop.width,
+                                     (point.y - crop.y) / crop.height};
+        return mediaTransform ? mediaTransform->forward(local) : local;
+    }
+    CompositionPoint sourcePointForContent(CompositionPoint point) const {
+        const auto crop = sourceCrop.clamped();
+        const CompositionPoint local = mediaTransform ? mediaTransform->inverse(point) : point;
+        return {crop.x + local.x * crop.width, crop.y + local.y * crop.height};
     }
 };
 struct FrameCameraScene {
@@ -111,6 +123,7 @@ struct FrameVideoOverlayScene {
     double sourceTime = 0;
     CompositionPoint position{.5, .5};
     double width = .42, rotationRadians = 0, opacity = 1, cornerRadius = 18;
+    std::optional<MediaRotation> mediaRotation;
     qint64 layerIndex = 0;
     bool aboveCamera = true;
 };

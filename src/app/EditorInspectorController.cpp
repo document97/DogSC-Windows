@@ -1072,6 +1072,8 @@ QVariantMap EditorInspectorController::primarySegmentMap() const {
         {QStringLiteral("canConfigureTransition"), idx > 0},
         {QStringLiteral("transitionKind"), transitionKind},
         {QStringLiteral("transitionDuration"), transitionDuration},
+        {QStringLiteral("mediaQuarterTurns"), seg.mediaRotation ? seg.mediaRotation->quarterTurns : 0},
+        {QStringLiteral("mediaLevelDegrees"), seg.mediaRotation ? seg.mediaRotation->adjustment : 0.0},
     };
 }
 
@@ -1186,6 +1188,8 @@ QVariantMap EditorInspectorController::videoClipMap() const {
                 {QStringLiteral("opacity"), c.opacity},
                 {QStringLiteral("cornerRadius"), c.cornerRadius},
                 {QStringLiteral("rotationDegrees"), c.rotationDegrees},
+                {QStringLiteral("mediaQuarterTurns"), c.mediaRotation ? c.mediaRotation->quarterTurns : 0},
+                {QStringLiteral("mediaLevelDegrees"), c.mediaRotation ? c.mediaRotation->adjustment : 0.0},
                 {QStringLiteral("playbackRate"), c.playbackRate},
                 {QStringLiteral("volume"), c.volume},
                 {QStringLiteral("aboveCamera"), c.aboveCamera},
@@ -2997,6 +3001,129 @@ void EditorInspectorController::setVideoClipAboveCamera(bool aboveCamera) {
                 if (c.id == id) { c.aboveCamera = aboveCamera; break; }
         },
         false, aboveCamera ? QStringLiteral("置于摄像头上方") : QStringLiteral("置于摄像头下方"));
+}
+
+void EditorInspectorController::rotateSelectedSegment(int deltaTurns) {
+    const auto segId = selectedPrimarySegmentId();
+    if (!segId)
+        return;
+    const double fullDur = fullSourceDuration();
+    mutateTimelineSelection(
+        [id = *segId, deltaTurns, fullDur](ProjectTimeline &tl) {
+            if (!tl.sourceSequence.segments) {
+                Segment full;
+                full.id = id;
+                full.sourceStart = 0.0;
+                full.sourceDuration = std::max(fullDur, 0.05);
+                full.playbackRate = 1.0;
+                tl.sourceSequence.segments = QVector<Segment>{full};
+            }
+            for (auto &seg : *tl.sourceSequence.segments) {
+                if (seg.id != id)
+                    continue;
+                const auto cur = seg.mediaRotation.value_or(MediaRotation{});
+                seg.mediaRotation = MediaRotation(cur.quarterTurns + deltaTurns, cur.adjustment).nonIdentity();
+                break;
+            }
+        },
+        false, QStringLiteral("旋转画面"));
+}
+
+void EditorInspectorController::setSelectedSegmentLevel(double degrees, bool live) {
+    const auto segId = selectedPrimarySegmentId();
+    if (!segId)
+        return;
+    const double fullDur = fullSourceDuration();
+    mutateTimelineSelection(
+        [id = *segId, degrees, fullDur](ProjectTimeline &tl) {
+            if (!tl.sourceSequence.segments) {
+                Segment full;
+                full.id = id;
+                full.sourceStart = 0.0;
+                full.sourceDuration = std::max(fullDur, 0.05);
+                full.playbackRate = 1.0;
+                tl.sourceSequence.segments = QVector<Segment>{full};
+            }
+            for (auto &seg : *tl.sourceSequence.segments) {
+                if (seg.id != id)
+                    continue;
+                const auto cur = seg.mediaRotation.value_or(MediaRotation{});
+                seg.mediaRotation = MediaRotation(cur.quarterTurns, degrees).nonIdentity();
+                break;
+            }
+        },
+        live, QStringLiteral("调平画面"));
+}
+
+void EditorInspectorController::resetSelectedSegmentRotation() {
+    const auto segId = selectedPrimarySegmentId();
+    if (!segId)
+        return;
+    mutateTimelineSelection(
+        [id = *segId](ProjectTimeline &tl) {
+            if (!tl.sourceSequence.segments)
+                return;
+            for (auto &seg : *tl.sourceSequence.segments) {
+                if (seg.id == id) {
+                    seg.mediaRotation.reset();
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("重置旋转"));
+}
+
+void EditorInspectorController::rotateVideoClip(int deltaTurns) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::videoClip)
+        return;
+    const auto id = sel->id;
+    mutateTimelineSelection(
+        [id, deltaTurns](ProjectTimeline &tl) {
+            for (auto &c : tl.videoClips) {
+                if (c.id != id)
+                    continue;
+                const auto cur = c.mediaRotation.value_or(MediaRotation{});
+                c.mediaRotation = MediaRotation(cur.quarterTurns + deltaTurns, cur.adjustment).nonIdentity();
+                break;
+            }
+        },
+        false, QStringLiteral("旋转画中画视频"));
+}
+
+void EditorInspectorController::setVideoClipLevel(double degrees, bool live) {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::videoClip)
+        return;
+    const auto id = sel->id;
+    mutateTimelineSelection(
+        [id, degrees](ProjectTimeline &tl) {
+            for (auto &c : tl.videoClips) {
+                if (c.id != id)
+                    continue;
+                const auto cur = c.mediaRotation.value_or(MediaRotation{});
+                c.mediaRotation = MediaRotation(cur.quarterTurns, degrees).nonIdentity();
+                break;
+            }
+        },
+        live, QStringLiteral("调平画中画视频"));
+}
+
+void EditorInspectorController::resetVideoClipRotation() {
+    const auto sel = m_store ? m_store->selection() : std::nullopt;
+    if (!sel || sel->kind != EditorSelection::Kind::videoClip)
+        return;
+    const auto id = sel->id;
+    mutateTimelineSelection(
+        [id](ProjectTimeline &tl) {
+            for (auto &c : tl.videoClips) {
+                if (c.id == id) {
+                    c.mediaRotation.reset();
+                    break;
+                }
+            }
+        },
+        false, QStringLiteral("重置画中画旋转"));
 }
 
 void EditorInspectorController::setSelectedAudioClipNumber(const QString &field, double value,

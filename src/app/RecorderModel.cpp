@@ -1864,6 +1864,17 @@ void RecorderModel::editCompletedRecording() {
     persistCompletedRecording(true);
 }
 
+bool RecorderModel::renameCompletedRecording(const QString &newTitle) {
+    if (m_phase != Phase::recordingComplete || !m_completed || m_resolvingCompleted)
+        return false;
+    const QString trimmed = newTitle.trimmed();
+    if (trimmed.isEmpty() || trimmed == m_completed->project.title)
+        return false;
+    m_completed->project.title = trimmed;
+    emit changed();
+    return true;
+}
+
 bool RecorderModel::canDirectExportRaw() const {
     if (m_phase != Phase::recordingComplete || !m_completed || !m_completed->recordingPath)
         return false;

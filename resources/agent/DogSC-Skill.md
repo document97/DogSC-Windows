@@ -57,11 +57,14 @@ description: 用 dogsc MCP 解答 DogSC（丝滑录屏）操作问题、检查�
 
 | 类别 | 工具 | 关键约定 |
 |---|---|---|
+| 应用与项目 | `app_status`、`app_launch`、`project_list`、`project_open`、`project_create` | 无打开项目时也可调用；`app_launch`/`project_open`/`project_create` 会在未启动时自动拉起 DogSC |
+| 录制控制 | `recording_status`、`recording_prepare`、`recording_start`、`recording_control` | 支持源选择、设备配置、开始/暂停/继续/打点/停止/保存/重命名/进入编辑 |
+| 视频与音频导出 | `video_export`、`video_export_status`、`video_export_cancel`、`audio_export` | `video_export_status(waitSeconds)` 在 CLI 侧轮询，不阻塞编辑器主线程 |
 | 项目与画面 | `project_summary`、`canvas_review`、`canvas_snapshot` | `canvas_review` 一次对照 2～9 个时间点的主轨原片。 `canvas_snapshot(view: "source")` 查看未裁切原片；默认看完整合成画布 |
 | 素材管理 | `media_list`、`media_import`、`image_download`、`sound_download` | `media_list` 支持 `project` / `shared` / `library` / `all` |
 | 主轨与剪辑 | `timeline_get`、`timeline_cut`、`timeline_remove`、`timeline_insert_black` | 每次修改前先查 `timeline_get` 拿真实 `id`；支持 `revision` 防止并发错位 |
-| 精确查看与补丁 | `timeline_inspect`、`timeline_update` | 按 ID 读取和局部更新，未传字段保持原值；改叠加视频倍速需满足 `sourceStart + timing.duration * playbackRate <= sourceFileEnd` |
-| 叠加媒体 | `timeline_add_video`、`timeline_add_sticker`、`timeline_add_audio` | 叠加视频 `maskShape` 取 `矩形` / `圆角矩形` / `圆形`；`cameraMode` 取 `pictureInPicture`（摄像头在上）或 `videoInFront`（视频在上），省略则沿用上次手动选择 |
+| 精确查看与补丁 | `timeline_inspect`、`timeline_update` | 按 ID 读取和局部更新（支持主轨/画中画 `mediaRotation` / `quarterTurns` / `levelDegrees`），未传字段保持原值 |
+| 叠加媒体 | `timeline_add_video`、`timeline_add_sticker`、`timeline_add_audio` | `timeline_add_sticker` 支持直接将本地图片导入并作为原生贴纸放到时间线 |
 | 运镜与标注 | `pointer_events`、`zoom_add`、`motion3d_add`、`highlight_add` | `pointer_events` 仅属于对应录屏源，切勿套到其他录屏或叠加视频上；`zoom_add` 支持 `target: "recording"` 或 `"overlayVideo"` |
 | 语音与字幕 | `audio_transcribe`、`audio_analyze_edits`、`audio_preview_cuts`、`audio_export`、`subtitles_get`、`subtitles_set_from_words`、`subtitles_update_text`、`subtitles_align_to_speech`、`subtitles_set`、`subtitles_style` | 改字幕或剪口播前先读 `app_help` 对应专项规范 |
 | 动效与音效 | `template_read`、`html_create`、`html_update`、`html_preview`、`timeline_add_audio` | 修改已有动效一律用 `html_update(id, html)` 保留元素 ID，不要删了重建 |

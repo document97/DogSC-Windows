@@ -12,7 +12,9 @@
 #include "app/EditorVisualWidgets.h"
 #include "app/EditorWindowController.h"
 #include "app/WindowsSpeechTranscriber.h"
+#include "core/MediaRotation.h"
 #include "core/ScreenMotion.h"
+#include "editor/AudioLoudness.h"
 #include "editor/EditorExport.h"
 #include "export/PreparedVideoCache.h"
 #include "preview/PreviewSurfaceItem.h"
@@ -346,10 +348,27 @@ class EditorWindowTests : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(
             (editor.isPlaying() || (editor.togglePlayback(), editor.isPlaying())), 5000);
         QVERIFY(editor.isPlaying());
+        // v0.4.5: Under fixed 3:2 custom canvas aspect ratio, crop resize follows 3:2.
         editor.beginCrop();
         QVERIFY(editor.isCropping());
         QVERIFY(!editor.isPlaying());
         QTRY_COMPARE_WITH_TIMEOUT(editor.persistenceState(), QStringLiteral("editing"), 3000);
+        editor.beginCropDrag();
+        editor.updateCropResize(QStringLiteral("topLeft"), 0.1, 0.1);
+        editor.endCropDrag();
+        {
+            const auto draft = editor.cropDraftMap();
+            const double outAspect = (draft.value("width").toDouble() * 1920.0) /
+                                     (draft.value("height").toDouble() * 1080.0);
+            QVERIFY(std::abs(outAspect - 1.5) < 1e-3);
+        }
+        editor.discardCrop();
+        QVERIFY(!editor.isCropping());
+        QCOMPARE(editor.cropDraftMap().value("x").toDouble(), 0.0);
+
+        // Under adaptive canvas aspect ratio, crop resize remains free-form.
+        editor.setAspectRatioPreset(QStringLiteral("adaptive"));
+        editor.beginCrop();
         editor.beginCropDrag();
         editor.updateCropResize(QStringLiteral("topLeft"), 0.1, 0.1);
         editor.endCropDrag();
@@ -3358,6 +3377,138 @@ class EditorWindowTests : public QObject {
         for (double t = 0.5; t <= 8.5; t += 0.5)
             editor.seekTo(t);
         QCOMPARE(stateSpy.count(), 0);
+    }
+
+    void v045MediaRotationLoudnessAndMcpLifecycleContract() {
+        // 1. MediaRotation math, rounding, aspect swap, transform round-trip & JSON round-trip.
+        const MediaRotation rot90(1, 3.46);
+        QCOMPARE(rot90.quarterTurns, 1);
+        QVERIFY(std::abs(rot90.adjustment - 3.5) < 1e-6);
+        QVERIFY(!rot90.isIdentity());
+        QVERIFY(rot90.swapsAxes());
+        const MediaRotation::Transform xf(rot90, 16.0 / 9.0);
+        QVERIFY(std::abs(xf.outputAspect() - (9.0 / 16.0)) < 1e-6);
+        const CompositionPoint pt{0.25, 0.70};
+        const CompositionPoint fwd = xf.forward(pt);
+        const CompositionPoint inv = xf.inverse(fwd);
+        QVERIFY(std::abs(inv.x - pt.x) < 1e-4);
+        QVERIFY(std::abs(inv.y - pt.y) < 1e-4);
+
+        const auto decoded = MediaRotation::decodeOptional(rot90.encode());
+        QVERIFY(decoded.has_value());
+        QCOMPARE(decoded->quarterTurns, 1);
+        QVERIFY(std::abs(decoded->adjustment - 3.5) < 1e-6);
+        QVERIFY(!MediaRotation::decodeOptional(MediaRotation{}.encode()).has_value());
+
+        // 2. AudioLoudnessAnalyzer::Calibration::system() vs voice().
+        const auto voiceCal = AudioLoudnessAnalyzer::Calibration::voice();
+        const auto sysCal = AudioLoudnessAnalyzer::Calibration::system();
+        QVERIFY(sysCal.floorLUFS < voiceCal.floorLUFS);
+        QVERIFY(sysCal.limitDB > voiceCal.limitDB);
+
+        // 3. Full-lifecycle MCP AgentBridge: appStatusJson, projectListJson, timeline_update (incl. mediaRotation),
+        //    and timeline_add_sticker with local PNG import.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("v045-mcp"), false);
+
+        QSettings settings(dir.filePath(QStringLiteral("v045.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        prefs.setSavedProjectsFolder(savedDir);
+
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        auto *bridge = editor.aiAssistant()->bridge();
+        QVERIFY(bridge != nullptr);
+
+        // Bridge stays alive and answers appStatusJson & projectListJson even before a project opens.
+        QVERIFY(bridge->start(0));
+        QCOMPARE(bridge->appStatusJson().value(QStringLiteral("hasProject")).toBool(), false);
+        QVERIFY(bridge->projectListJson().value(QStringLiteral("projects")).toArray().size() >= 1);
+
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+        QCOMPARE(bridge->appStatusJson().value(QStringLiteral("hasProject")).toBool(), true);
+
+        // Seed a local PNG and add it via timeline_add_sticker.
+        const QString localPng = dir.filePath(QStringLiteral("badge.png"));
+        QImage img(64, 64, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::red);
+        QVERIFY(img.save(localPng, "PNG"));
+
+        const QJsonObject stickerRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("timeline_add_sticker")},
+            {QStringLiteral("path"), localPng},
+            {QStringLiteral("startTime"), 1.0},
+            {QStringLiteral("duration"), 2.5},
+            {QStringLiteral("x"), 0.75},
+            {QStringLiteral("y"), 0.25},
+            {QStringLiteral("width"), 0.2},
+        }});
+        QVERIFY(stickerRes.value(QStringLiteral("ok")).toBool());
+        const QString stickerId =
+            stickerRes.value(QStringLiteral("results")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+        QVERIFY(!stickerId.isEmpty());
+        QCOMPARE(editor.editorStore()->project().timeline.stickerClips.size(), 1);
+
+        // Seed a VideoClip and patch both the StickerClip and VideoClip (with mediaRotation) via timeline_update.
+        VideoClip vc;
+        vc.id = QStringLiteral("00000000-0000-4000-8000-000000004501");
+        vc.sourcePath = QStringLiteral("media/pip.mp4");
+        vc.timing = OverlayTiming{2.0, 4.0};
+        auto modTl = editor.editorStore()->project().timeline;
+        modTl.videoClips.push_back(vc);
+        editor.editorStore()->replaceTimeline(modTl, QStringLiteral("seed video clip"));
+
+        const QJsonObject patchRes = bridge->executeActions(QJsonArray{QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("timeline_update")},
+            {QStringLiteral("changes"),
+             QJsonArray{
+                 QJsonObject{{QStringLiteral("id"), stickerId},
+                             {QStringLiteral("patch"),
+                              QJsonObject{{QStringLiteral("opacity"), 0.65},
+                                          {QStringLiteral("rotationDegrees"), 12.0}}}},
+                 QJsonObject{{QStringLiteral("id"), vc.id},
+                             {QStringLiteral("patch"),
+                              QJsonObject{{QStringLiteral("quarterTurns"), 1},
+                                          {QStringLiteral("levelDegrees"), -4.2}}}},
+             }},
+        }});
+        QVERIFY(patchRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(patchRes.value(QStringLiteral("results")).toArray().first().toObject().value(QStringLiteral("updated")).toInt(), 2);
+        const auto &finalTl = editor.editorStore()->project().timeline;
+        QVERIFY(std::abs(finalTl.stickerClips.first().opacity - 0.65) < 1e-4);
+        QVERIFY(std::abs(finalTl.stickerClips.first().rotationDegrees - 12.0) < 1e-4);
+        QVERIFY(finalTl.videoClips.first().mediaRotation.has_value());
+        QCOMPARE(finalTl.videoClips.first().mediaRotation->quarterTurns, 1);
+        QVERIFY(std::abs(finalTl.videoClips.first().mediaRotation->adjustment - (-4.2)) < 1e-4);
+
+        // Inspector mediaRotation controls on primary segment work and undo cleanly.
+        QVERIFY(!editor.timeline()->primarySegments().isEmpty());
+        const QString primarySegId =
+            editor.timeline()->primarySegments().at(0).toMap().value(QStringLiteral("id")).toString();
+        editor.timeline()->selectPrimarySegment(primarySegId);
+        editor.inspector()->rotateSelectedSegment(1);
+        editor.inspector()->setSelectedSegmentLevel(2.5, false);
+        const QVariantMap segMap = editor.inspector()->primarySegmentMap();
+        QCOMPARE(segMap.value(QStringLiteral("mediaQuarterTurns")).toInt(), 1);
+        QVERIFY(std::abs(segMap.value(QStringLiteral("mediaLevelDegrees")).toDouble() - 2.5) < 1e-4);
+        editor.inspector()->resetSelectedSegmentRotation();
+        QCOMPARE(editor.inspector()->primarySegmentMap().value(QStringLiteral("mediaQuarterTurns")).toInt(), 0);
     }
 };
 

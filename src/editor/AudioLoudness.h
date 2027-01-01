@@ -15,9 +15,12 @@ struct AudioLoudnessProfile {
     std::optional<double> integratedLUFS;
     float calibrationGain = 1.0f;
     bool hasAudibleProgramAudio = false;
+    // Retain the original peak budget for the mix underneath narration.
+    // Limiting an amplified effect must not turn up the entire programme.
+    std::optional<float> originalPeak;
 
     static AudioLoudnessProfile unity() {
-        return {std::nullopt, 1.0f, false};
+        return {std::nullopt, 1.0f, false, std::nullopt};
     }
     bool operator==(const AudioLoudnessProfile &) const = default;
 };
@@ -30,9 +33,24 @@ class AudioLoudnessAnalyzer {
     static constexpr int analysisSampleRate = 48000;
     static constexpr int hopFrames = 4800; // 100 ms at 48 kHz (4 hops = 400 ms block)
 
+    // Digital programme audio can be very quiet without the room noise
+    // picked up by a microphone. Keep the same duration and transient gates.
+    struct Calibration {
+        double floorLUFS = minimumLUFS;
+        double limitDB = maxBoostDB;
+        static constexpr Calibration voice() {
+            return {minimumLUFS, maxBoostDB};
+        }
+        static constexpr Calibration system() {
+            return {-48.0, 24.0};
+        }
+        bool operator==(const Calibration &) const = default;
+    };
+
     // Pure BS.1770-4 gating and calibration policy over 100 ms stereo hop
     // mean-square energies (after K-weighting).
-    static AudioLoudnessProfile evaluate(const std::vector<double> &hopEnergies);
+    static AudioLoudnessProfile evaluate(const std::vector<double> &hopEnergies,
+                                         Calibration calibration = Calibration::voice());
 
     // Streaming 48 kHz stereo K-weighted BS.1770-4 meter.
     class Meter {
@@ -40,7 +58,7 @@ class AudioLoudnessAnalyzer {
         Meter();
         // Consumes interleaved stereo float32 frames at 48 kHz.
         void consumeInterleavedStereo(const float *samples, int frameCount);
-        AudioLoudnessProfile profile() const;
+        AudioLoudnessProfile profile(Calibration calibration = Calibration::voice()) const;
         const std::vector<double> &hopEnergies() const {
             return m_energies;
         }
@@ -58,7 +76,8 @@ class AudioLoudnessAnalyzer {
     };
 
     static AudioLoudnessProfile analyze48kStereoSamples(const std::vector<float> &left,
-                                                        const std::vector<float> &right);
+                                                        const std::vector<float> &right,
+                                                        Calibration calibration = Calibration::voice());
 };
 
 // Voice-activity detector (VAD) over 100 ms K-weighted hop energies so audio

@@ -4,7 +4,9 @@
 
 > **项目主页（GitHub Pages）**：[https://document97.github.io/DogSC-Windows/](https://document97.github.io/DogSC-Windows/)（[English](https://document97.github.io/DogSC-Windows/en/)）
 >
-> **当前同步基线**：已跟进上游 [laogou717/dogsc](https://github.com/laogou717/dogsc) 至 **[v0.4.3](https://github.com/laogou717/dogsc/releases/tag/v0.4.3)**（Commit [`f57b469`](https://github.com/laogou717/dogsc/commit/f57b46968b81fbf4bed287fe6e5ee68eb65639bc)）。
+> **当前同步基线**：已跟进上游 [laogou717/dogsc](https://github.com/laogou717/dogsc) 至 **v0.4.5**（Commit `648c2d7`）。
+>
+> **精简声明**：上游 v0.4.5 新增的内置装饰性图标/贴纸素材包（27 个 Ink 贴纸）及内置预制标题动效包（32 个标题模板与配套预制素材）属于用户或 AI 可自由创建/导入的内容，**本仓库刻意未加入，也不计划在后续版本中加入**；Windows 端完整保留本地图片/贴纸/视频/音频/自定义 HTML 动效/SRT 字幕/壁纸的自由导入与创作能力。
 >
 > **版权与许可声明**：上游 macOS 原版作者为 **神烦老狗**，版权声明为 **Copyright (c) 2026 神烦老狗**，采用 MIT 许可。本仓库完整保留原版权与许可文本（见 [LICENSE](LICENSE)），第三方字体许可见 [resources/Fonts/LICENSE.txt](resources/Fonts/LICENSE.txt)；Qt 6 与系统组件分别适用各自许可协议。
 

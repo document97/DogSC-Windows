@@ -24,9 +24,7 @@ std::optional<FrameCursorScene> cursorScene(const std::optional<PointerSample> &
         metrics = it.value();
     if (!metrics)
         return std::nullopt;
-    const auto crop = screen.sourceCrop.clamped();
-    const CompositionPoint local{(sample->location.x() - crop.x) / crop.width,
-                                 (sample->location.y() - crop.y) / crop.height};
+    const CompositionPoint local = screen.contentPointForSource({sample->location.x(), sample->location.y()});
     if (!(local.x >= 0 && local.x <= 1 && local.y >= 0 && local.y <= 1))
         return std::nullopt;
     const CompositionPoint point{screen.finalRect.x + local.x * screen.finalRect.width,
@@ -151,13 +149,37 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
             }
         }
     }
+    std::optional<MediaRotation> activeMediaRotation;
+    if (rawProject.timeline.sourceSequence.segments) {
+        double cursorOut = 0.0;
+        const auto &segs = *rawProject.timeline.sourceSequence.segments;
+        for (qsizetype i = 0; i < segs.size(); ++i) {
+            const double segDur = segs[i].sourceDuration / std::max(segs[i].playbackRate, 1e-4);
+            if (time < cursorOut + segDur || i + 1 == segs.size()) {
+                if (segs[i].mediaRotation && !segs[i].mediaRotation->isIdentity())
+                    activeMediaRotation = segs[i].mediaRotation;
+                break;
+            }
+            cursorOut += segDur;
+        }
+    }
+    const auto clampedCrop = p.canvas.crop.clamped();
+    const double cropRatio = clampedCrop.width / std::max(clampedCrop.height, 1e-6);
+    const double croppedSourceAspect = std::max(r.sourceAspectRatio, 1e-4) * cropRatio;
+    std::optional<MediaRotation::Transform> mediaTransform;
+    if (activeMediaRotation)
+        mediaTransform = MediaRotation::Transform(*activeMediaRotation, croppedSourceAspect);
+    const double effectiveSourceAspect =
+        (mediaTransform && mediaTransform->swapsAxes)
+            ? (1.0 / std::max(r.sourceAspectRatio * cropRatio * cropRatio, 1e-6))
+            : r.sourceAspectRatio;
     std::optional<double> cameraAspect;
     if (r.cameraSourceSize)
         cameraAspect = std::max(r.cameraSourceSize->width(), 1.0) /
                        std::max(r.cameraSourceSize->height(), 1.0);
     const double styleScale = canonicalStyleScale(width, height);
     const auto geometry = evaluateComposition(
-        p, time, width, height, r.sourceAspectRatio, cameraAspect, styleScale, automaticFocus,
+        p, time, width, height, effectiveSourceAspect, cameraAspect, styleScale, automaticFocus,
         inheritedFocus, reanchor, &zoom, screenTrack, r.cameraMotionTrack, screenAutomaticFocus,
         screenInheritedFocus);
     const bool hasSticker = std::any_of(
@@ -285,6 +307,7 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
     const double opticsMag =
         std::max(geometry.screen.viewport.scale * screenGeometry.manualScale, 1.0);
     FrameScreenScene screen{p.canvas.crop.clamped(),
+                            mediaTransform,
                             screenGeometry.fittedRect,
                             screenGeometry.baseRect,
                             screenGeometry.finalRect,
@@ -375,6 +398,7 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                                  vc.rotationDegrees * std::numbers::pi / 180,
                                  std::clamp(vc.opacity, 0.0, 1.0),
                                  std::max(vc.cornerRadius, 0.0),
+                                 vc.mediaRotation,
                                  vc.layerIndex,
                                  vc.aboveCamera});
     };
