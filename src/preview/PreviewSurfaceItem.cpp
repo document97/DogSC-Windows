@@ -1,6 +1,9 @@
 #include "PreviewSurfaceItem.h"
 #include "core/CameraLetterbox.h"
 #include "platform/windows/WindowsFaceRegionTracker.h"
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QFile>
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QSGImageNode>
@@ -435,6 +438,8 @@ PreviewSurfaceItem::PreviewSurfaceItem(QQuickItem *parent)
     // The preview is passive: the editor's overlays own every hit target.
     setAcceptedMouseButtons(Qt::NoButton);
     setAlphaBlending(true);
+    if (qgetenv("QSG_RHI_HDR").compare("scrgb", Qt::CaseInsensitive) == 0)
+        setColorBufferFormat(QQuickRhiItem::TextureFormat::RGBA16F);
     setFlag(ItemHasContents);
     m_throttleTimer.setSingleShot(true);
     m_throttleTimer.setTimerType(Qt::PreciseTimer);
@@ -517,16 +522,15 @@ void PreviewSurfaceItem::publishWindowState(bool explicitForeground) {
 void PreviewSurfaceItem::displayLinkFired() {
     if (!m_displayLinkRunning)
         return;
-    // Present at most 60 Hz: a full-resolution effects graph must not double
-    // its work on a 120/144 Hz display (the OS still owns scheduling).
+    // Present at most 60 Hz on high-refresh displays (120/144 Hz), while letting
+    // native 60 Hz displays ride VSync directly without timer jitter halving FPS to 30.
     constexpr double budget = 1.0 / PreviewAnimationCadence::framesPerSecond;
     const double refresh =
         window() && window()->screen() ? std::max(window()->screen()->refreshRate(), 1.0) : 60.0;
-    const double interval = std::max(1.0 / refresh, budget);
-    if (m_lastTick.isValid()) {
+    if (refresh > 65.0 && m_lastTick.isValid()) {
         const double elapsed = m_lastTick.nsecsElapsed() / 1e9;
-        if (elapsed < interval - .002) {
-            const int remainingMs = std::max(1, int((interval - elapsed) * 1000.0 + 0.999));
+        if (elapsed < budget - 0.004) {
+            const int remainingMs = std::max(1, int((budget - elapsed) * 1000.0));
             if (!m_throttleTimer.isActive())
                 m_throttleTimer.start(remainingMs);
             return;

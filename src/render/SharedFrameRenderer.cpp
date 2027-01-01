@@ -258,7 +258,14 @@ GpuImage SharedFrameRenderer::render(const FrameScene &scene,
         const auto lowered = backgroundImage(
             scene.background, pixels, resources.wallpaper ? &*resources.wallpaper : nullptr,
             scene.time);
-        result = m_gpu.resample(lowered, pixels, canvas);
+        // `backgroundImage` always allocates a fresh per-frame surface; reuse it directly when
+        // it already matches the output canvas to avoid an extra full-canvas GPU copy pass.
+        if (lowered.isValid() && lowered.size == pixels && lowered.extent == canvas &&
+            lowered.premultiplied) {
+            result = lowered;
+        } else {
+            result = m_gpu.resample(lowered, pixels, canvas);
+        }
     }
 
     const bool hasAttachedCursor = scene.layerOrder.contains(FrameLayerRole::cursor) &&

@@ -17,9 +17,17 @@ EditorCanvasPlaybackTrackCache::EditorCanvasPlaybackTrackCache(const RecorderPro
     : m_zoomClips(project.timeline.zoomClips), m_screenClips(project.timeline.screenMotionClips),
       m_cameraClips(project.timeline.cameraMotionClips),
       m_stickerClips(project.timeline.stickerClips),
+      m_mosaicClips(project.timeline.mosaicClips),
+      m_videoClips(project.timeline.videoClips),
+      m_animationClips(project.timeline.animationClips),
+      m_subtitleCues(project.timeline.subtitleCues),
       m_tracks(std::make_shared<EditorCanvasPlaybackTracks>(EditorCanvasPlaybackTracks{
           ZoomTrack(m_zoomClips), ScreenMotionTrack(m_screenClips),
-          CameraMotionTrack(m_cameraClips), StickerTransitionTrack(m_stickerClips)})) {}
+          CameraMotionTrack(m_cameraClips), StickerTransitionTrack(m_stickerClips),
+          SortedIntervalTrack<MosaicClip>(m_mosaicClips),
+          SortedIntervalTrack<VideoClip>(m_videoClips),
+          SortedIntervalTrack<AnimationClip>(m_animationClips),
+          SortedIntervalTrack<SubtitleCue>(m_subtitleCues)})) {}
 
 std::shared_ptr<const EditorCanvasPlaybackTracks>
 EditorCanvasPlaybackTrackCache::tracks(const RecorderProject &project, double outputDuration) {
@@ -27,8 +35,13 @@ EditorCanvasPlaybackTrackCache::tracks(const RecorderProject &project, double ou
     const bool zoomChanged = m_zoomClips != timeline.zoomClips || m_outputDuration != outputDuration,
                screenChanged = m_screenClips != timeline.screenMotionClips,
                cameraChanged = m_cameraClips != timeline.cameraMotionClips,
-               stickersChanged = m_stickerClips != timeline.stickerClips;
-    if (!zoomChanged && !screenChanged && !cameraChanged && !stickersChanged)
+               stickersChanged = m_stickerClips != timeline.stickerClips,
+               mosaicsChanged = m_mosaicClips != timeline.mosaicClips,
+               videosChanged = m_videoClips != timeline.videoClips,
+               animationsChanged = m_animationClips != timeline.animationClips,
+               subtitlesChanged = m_subtitleCues != timeline.subtitleCues;
+    if (!zoomChanged && !screenChanged && !cameraChanged && !stickersChanged &&
+        !mosaicsChanged && !videosChanged && !animationsChanged && !subtitlesChanged)
         return m_tracks;
     auto next = std::make_shared<EditorCanvasPlaybackTracks>(*m_tracks);
     if (zoomChanged) {
@@ -48,18 +61,37 @@ EditorCanvasPlaybackTrackCache::tracks(const RecorderProject &project, double ou
         m_stickerClips = timeline.stickerClips;
         next->stickers = StickerTransitionTrack(m_stickerClips);
     }
+    if (mosaicsChanged) {
+        m_mosaicClips = timeline.mosaicClips;
+        next->mosaics = SortedIntervalTrack<MosaicClip>(m_mosaicClips);
+    }
+    if (videosChanged) {
+        m_videoClips = timeline.videoClips;
+        next->videoOverlays = SortedIntervalTrack<VideoClip>(m_videoClips);
+    }
+    if (animationsChanged) {
+        m_animationClips = timeline.animationClips;
+        next->animations = SortedIntervalTrack<AnimationClip>(m_animationClips);
+    }
+    if (subtitlesChanged) {
+        m_subtitleCues = timeline.subtitleCues;
+        next->subtitles = SortedIntervalTrack<SubtitleCue>(m_subtitleCues);
+    }
     m_tracks = std::move(next);
     return m_tracks;
 }
 
 bool CanvasPlaybackEvaluationContext::operator==(const CanvasPlaybackEvaluationContext &other) const {
+    const bool sameProject = (projectRevision != 0 && projectRevision == other.projectRevision)
+                                 ? true
+                                 : (project == other.project);
     return outputDuration == other.outputDuration && frameRate == other.frameRate &&
            rasterCanvasSize == other.rasterCanvasSize &&
            sourceAspectRatio == other.sourceAspectRatio &&
            cameraSourceSize == other.cameraSourceSize && pointerTrack == other.pointerTrack &&
            cursorMetrics == other.cursorMetrics &&
            cursorMetricsByAssetId == other.cursorMetricsByAssetId &&
-           cameraPlan == other.cameraPlan && project == other.project;
+           cameraPlan == other.cameraPlan && sameProject;
 }
 
 SharedPreviewPlaybackFrame
@@ -88,6 +120,10 @@ SharedPreviewPlaybackFrame CanvasPlaybackEvaluationContext::frame(double time) c
     request.screenMotionTrack = &tracks->screenMotion;
     request.cameraMotionTrack = &tracks->cameraMotion;
     request.stickerTrack = &tracks->stickers;
+    request.mosaicTrack = &tracks->mosaics;
+    request.videoOverlayTrack = &tracks->videoOverlays;
+    request.animationTrack = &tracks->animations;
+    request.subtitleTrack = &tracks->subtitles;
     auto plan = evaluateFrameRenderPlan(project, request, outputDuration, frameRate,
                                         cameraPlan ? &*cameraPlan : nullptr);
     // Reuse the evaluated presentation scene instead of evaluating twice.

@@ -199,6 +199,9 @@ class EditorTimelineController : public QObject {
     void refreshFromProject();
     void refreshFromMedia();
     void notifyPlaybackTimeChanged();
+    bool isNotifyingPlaybackTime() const {
+        return m_inPlaybackTimeNotify;
+    }
 
     double duration() const;
     double fullSourceDuration() const;
@@ -499,6 +502,7 @@ class EditorTimelineController : public QObject {
     qint64 m_trackVisibility = EditorTimelineTrackVisibility::zoomVisible;
     bool m_audioTrackVisible = false;
     bool m_subtitleTrackVisible = false;
+    bool m_inPlaybackTimeNotify = false;
     bool m_hasCachedTimeEditability = false;
     bool m_cachedCanSplit = false;
     bool m_cachedCanFreeze = false;
@@ -564,6 +568,7 @@ class EditorTimelineController : public QObject {
 
     // In-flight filmstrip decode deduplication.
     QSet<qint64> m_inflightFilmstripTimes;
+    QSet<qint64> m_failedFilmstripTimes;
     int m_filmstripRevision = 0;
 
     // Voiceover live recording state.

@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DogSC for Windows — 移植自 DogSC 的免费开源 Windows 录屏与剪辑工具</title>
-  <meta name="description" content="DogSC for Windows — 移植自 macOS 开源项目 DogSC 的 Windows 录屏与剪辑工具。跟随点击自动运镜，录完微调取景、剪掉口误、配上双语字幕，同步上游 v0.4.3。">
-  <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, 自动跟焦录屏, Screen Studio Windows 替代">
+  <meta name="description" content="DogSC for Windows — 原生 C++20 / Direct3D 11 移植的免费开源 Windows 录屏与剪辑工具，安装包仅 23 MB，支持最高 165 fps、跟随点击自动运镜、口播精剪与双语字幕，同步上游 v0.4.3。">
+  <meta name="keywords" content="DogSC, DogSC Windows, Windows 录屏软件, 开源录屏, 自动跟焦录屏, 165fps 录屏, Direct3D 11, Screen Studio Windows 替代">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
   <link rel="canonical" href="https://document97.github.io/DogSC-Windows/">
   <link rel="alternate" hreflang="zh-CN" href="https://document97.github.io/DogSC-Windows/">
@@ -73,13 +73,13 @@
         </div>
       </div>
 
-      <p class="hero-eyebrow">移植自 macOS 开源项目 <a href="https://github.com/laogou717/dogsc">DogSC</a></p>
+      <p class="hero-eyebrow">移植自 macOS 开源项目 <a href="https://github.com/laogou717/dogsc">DogSC</a> · 同步上游更改与版本号</p>
       <h1 class="hero-title">DogSC for Windows</h1>
       <p class="hero-desc">为产品演示、软件教程与日常讲解打造的桌面录屏剪辑工具，从录制到成片一气呵成。</p>
 
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版</a>
-        <a class="btn btn-secondary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">免安装便携版</a>
+        <a class="btn btn-primary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-setup.exe">下载安装版 (23 MB)</a>
+        <a class="btn btn-secondary" href="https://github.com/document97/DogSC-Windows/releases/download/v0.4.3/DogSC-v0.4.3-win64-portable.zip">免安装便携版 (32 MB)</a>
         <a class="btn btn-secondary" href="https://github.com/document97/DogSC-Windows">GitHub</a>
       </div>
     </section>
@@ -132,6 +132,27 @@
           </div>
           <h2>智能精剪与可选 AI</h2>
           <p>基础录制与编辑无需配置 AI，本地即可识别停顿与重复一键删改；连接本机 Codex、Claude Code 或 Antigravity CLI 后，一句话就能粗剪并配字幕，随时一键撤销，并支持 MCP 扩展。</p>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#ff9500" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 2.5L4.5 13.5H12l-1 8 8.5-11H12l1-8z"/>
+            </svg>
+          </div>
+          <h2>原生 D3D11，最高 165 fps</h2>
+          <p>基于 C++20、Qt 6 Quick 与 Direct3D 11 原生构建，安装包仅 23 MB。支持 24–165 fps 七档高刷与多显卡硬编，DXGI 共享纹理零拷贝预览，配合 10 秒 GOP 分段缓存加速导出。</p>
+        </article>
+
+        <article class="bento-card">
+          <div class="bento-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7.5 3.2v5.6c0 4.6-3.2 8.4-7.5 9.7-4.3-1.3-7.5-5.1-7.5-9.7V6.2L12 3z"/>
+              <path d="M9.2 12.2l2 2 3.8-4"/>
+            </svg>
+          </div>
+          <h2>分片防丢，稳健不卡顿</h2>
+          <p>录制实时写入分片 MP4，意外断电或闪退后可自动修复工程；大素材导入与缓存拷贝全走后台异步队列，支持 dogsc-cli 与标准 MCP 协议，提供 SHA256 校验与全量 CI 测试保障。</p>
         </article>
       </div>
     </section>

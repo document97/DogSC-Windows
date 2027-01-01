@@ -181,7 +181,7 @@ ExportMediaWriter::ExportMediaWriter(const QString &path, std::optional<ExportVi
                 check(MFSetAttributeRatio(type, MF_MT_FRAME_RATE, video->frameRate, 1), "视频格式");
                 check(MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1), "视频格式");
                 check(type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709), "视频格式");
-                check(type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB), "视频格式");
+                check(type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709), "视频格式");
                 check(type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709), "视频格式");
                 check(type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235), "视频格式");
             };

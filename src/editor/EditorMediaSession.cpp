@@ -88,7 +88,7 @@ EditorMediaSession::EditorMediaSession(Preparation preparation,
     if (thumbnails) {
         m_thumbnailDecoder = std::make_shared<EditorMediaThumbnailDecoder>(thumbnails);
         m_filmstripDecoder = std::make_shared<EditorMediaThumbnailDecoder>(
-            thumbnails, filmstripFrameLimit, std::chrono::seconds(4));
+            thumbnails, filmstripFrameLimit, std::chrono::seconds(10));
     }
     // Queued requests wait for the decoder's two permits on these threads, not
     // on the shared pool used by preparation and waveform analysis.

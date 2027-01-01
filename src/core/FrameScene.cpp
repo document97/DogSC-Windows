@@ -207,14 +207,21 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
         projectScreen(projectionRect, screenGeometry.rotationX, screenGeometry.rotationY,
                       screenGeometry.rotationZ, screenGeometry.perspective, anchor);
     QVector<FrameMosaicScene> mosaics;
-    for (const auto &c : p.timeline.mosaicClips)
-        if (c.timing.contains(time))
-            mosaics.push_back(
-                {c.sourceRect.clamped(), safe(c.cornerRadius, 0, 0, .5), c.style,
-                 safe(c.intensity, .5, 0, 1), safe(c.spotlightDimming, .22, 0, .75),
-                 safe(overlayEffectProgress(c.timing, c.transitionStyle, c.transitionInDuration,
-                                            c.transitionOutDuration, time),
-                      1, 0, 1)});
+    auto appendMosaic = [&](const MosaicClip &c) {
+        mosaics.push_back(
+            {c.sourceRect.clamped(), safe(c.cornerRadius, 0, 0, .5), c.style,
+             safe(c.intensity, .5, 0, 1), safe(c.spotlightDimming, .22, 0, .75),
+             safe(overlayEffectProgress(c.timing, c.transitionStyle, c.transitionInDuration,
+                                        c.transitionOutDuration, time),
+                  1, 0, 1)});
+    };
+    if (r.mosaicTrack) {
+        r.mosaicTrack->visitActive(time, appendMosaic);
+    } else {
+        for (const auto &c : p.timeline.mosaicClips)
+            if (c.timing.contains(time))
+                appendMosaic(c);
+    }
     std::optional<CompositionPoint> pointerPosition;
     if (pointer.position)
         pointerPosition = CompositionPoint{pointer.position->x(), pointer.position->y()};
@@ -355,9 +362,7 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
         stickers.push_back(s);
     }
     QVector<FrameVideoOverlayScene> videoOverlays;
-    for (const auto &vc : p.timeline.videoClips) {
-        if (!vc.timing.contains(time))
-            continue;
+    auto appendVideoOverlay = [&](const VideoClip &vc) {
         const double elapsed = std::max(time - vc.timing.startTime, 0.0);
         const double srcTime = vc.isFreezeFrame
                                    ? std::max(vc.sourceStart, 0.0)
@@ -372,6 +377,13 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                                  std::max(vc.cornerRadius, 0.0),
                                  vc.layerIndex,
                                  vc.aboveCamera});
+    };
+    if (r.videoOverlayTrack) {
+        r.videoOverlayTrack->visitActive(time, appendVideoOverlay);
+    } else {
+        for (const auto &vc : p.timeline.videoClips)
+            if (vc.timing.contains(time))
+                appendVideoOverlay(vc);
     }
     std::stable_sort(videoOverlays.begin(), videoOverlays.end(),
                      [](const auto &a, const auto &b) {
@@ -379,9 +391,7 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                                                              : a.layerIndex < b.layerIndex;
                      });
     QVector<FrameAnimationScene> animations;
-    for (const auto &ac : p.timeline.animationClips) {
-        if (!ac.timing.contains(time))
-            continue;
+    auto appendAnimation = [&](const AnimationClip &ac) {
         const double elapsed = std::max(time - ac.timing.startTime, 0.0);
         const double remaining = std::max(ac.timing.endTime() - time, 0.0);
         const double enterDur = std::min(std::max(ac.enterDuration, 0.0), ac.timing.duration * 0.5);
@@ -411,6 +421,13 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
             ac.timing.duration,
             ac.layerIndex,
             ac.aboveCamera});
+    };
+    if (r.animationTrack) {
+        r.animationTrack->visitActive(time, appendAnimation);
+    } else {
+        for (const auto &ac : p.timeline.animationClips)
+            if (ac.timing.contains(time))
+                appendAnimation(ac);
     }
     std::stable_sort(animations.begin(), animations.end(), [](const auto &a, const auto &b) {
         return a.layerIndex == b.layerIndex ? a.id < b.id : a.layerIndex < b.layerIndex;
@@ -418,12 +435,10 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
     QVector<FrameSubtitleScene> subtitles;
     if (!p.timeline.subtitleCues.isEmpty()) {
         const SubtitleStyle style = p.timeline.subtitleStyle.value_or(SubtitleStyle{});
-        for (const auto &cue : p.timeline.subtitleCues) {
-            if (!cue.timing.contains(time))
-                continue;
+        auto appendSubtitle = [&](const SubtitleCue &cue) {
             const QString trimmed = cue.text.trimmed();
             if (trimmed.isEmpty())
-                continue;
+                return;
             const double enterDur = std::min(0.18, cue.timing.duration * 0.35);
             const double elapsed = std::max(time - cue.timing.startTime, 0.0);
             const double enterT =
@@ -462,6 +477,13 @@ FrameScene evaluateFrameScene(const RecorderProject &rawProject, const FrameScen
                 cue.id, trimmed,
                 style.showsSecondary ? cue.secondaryText : std::nullopt, style,
                 std::clamp(opacity, 0.0, 1.0), offsetY, scale, progress});
+        };
+        if (r.subtitleTrack) {
+            r.subtitleTrack->visitActive(time, appendSubtitle);
+        } else {
+            for (const auto &cue : p.timeline.subtitleCues)
+                if (cue.timing.contains(time))
+                    appendSubtitle(cue);
         }
     }
     QVector<FrameLayerRole> order{FrameLayerRole::background, FrameLayerRole::screen};

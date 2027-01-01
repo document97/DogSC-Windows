@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QObject>
 #include <QSize>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -54,8 +55,12 @@ class PreviewWallpaperVideoPlayback : public QObject {
     mutable std::mutex m_mutex;
     std::condition_variable m_wake;
     bool m_stop = false;
-    QSize m_maxOutputSize{1920, 1080};
+    QSize m_maxOutputSize;
     Request m_request;
+    quint64 m_completedSerial = 0;
+    double m_clockTarget = 0;
+    double m_phaseOffset = 0;
+    bool m_usesHardwareDecode = false;
     std::deque<Frame> m_frames;
     double m_duration = 0, m_frameInterval = 1.0 / 30;
     bool m_isPrimed = false;
@@ -63,6 +68,7 @@ class PreviewWallpaperVideoPlayback : public QObject {
     std::optional<quint64> m_lastDiscontinuityID;
     std::optional<EditorPlaybackRenderTick> m_latestTick;
     std::optional<double> m_lastCopiedTime, m_lastRequestedTarget;
+    std::chrono::steady_clock::time_point m_lastPlaybackSeekSteady{};
     bool m_running = false;
     void run(QString path);
     void applySynchronization(const EditorPlaybackRenderTick &, bool force);

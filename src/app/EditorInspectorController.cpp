@@ -14,15 +14,18 @@
 #include "core/Timeline.h"
 #include "core/TitleArtworkRenderer.h"
 #include "platform/windows/CursorAssetLibrary.h"
+#include "platform/windows/LiveDesktopWallpaperCapture.h"
 #include "render/WebView2HtmlRenderer.h"
 #include "storage/ProjectStore.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
 #ifdef _WIN32
@@ -309,6 +312,12 @@ EditorInspectorController::EditorInspectorController(EditorWindowController *own
     : QObject(parent), m_owner(owner), m_preferences(preferences),
       m_wallpapers(std::make_unique<SystemWallpaperCatalog>(std::move(wallpaperRoots), this)),
       m_presetStore(std::move(presetStore)) {
+    connect(this, &EditorInspectorController::stateChanged, this, [this] {
+        m_hasCachedPlaybackState = false;
+        emit primarySegmentChanged();
+        emit cameraSyncChanged();
+        emit audioChanged();
+    });
     connect(m_wallpapers.get(), &SystemWallpaperCatalog::changed, this, [this] {
         emit wallpapersChanged();
         emit stateChanged();
@@ -351,11 +360,14 @@ void EditorInspectorController::bind(EditorStore *store, EditorMediaSession *med
     }
     if (m_playback) {
         connect(m_playback, &EditorPlaybackController::timelineChanged, this,
-                [this](const EditorPlaybackTimelineSnapshot &) { emit stateChanged(); });
+                [this](const EditorPlaybackTimelineSnapshot &) { onPlaybackTimeChanged(); });
     }
     if (m_timeline) {
-        connect(m_timeline, &EditorTimelineController::selectionOrTimeChanged, this,
-                &EditorInspectorController::stateChanged);
+        connect(m_timeline, &EditorTimelineController::selectionOrTimeChanged, this, [this] {
+            if (m_timeline && m_timeline->isNotifyingPlaybackTime())
+                return;
+            emit stateChanged();
+        });
     }
     if (m_timeline) {
         connect(m_timeline, &EditorTimelineController::visibilityChanged, this,
@@ -385,6 +397,86 @@ void EditorInspectorController::unbind() {
     m_playback = nullptr;
     m_timeline = nullptr;
     m_packagePath.clear();
+    m_hasCachedPlaybackState = false;
+}
+
+void EditorInspectorController::onPlaybackTimeChanged() {
+    const double pt = playbackTime();
+    const auto *p = previewProject();
+    const auto *plan = m_media ? m_media->mediaPlan() : nullptr;
+
+    bool nextPrimaryCanSplit = false;
+    bool nextAudioOutsideSeg = false;
+    if (const auto segId = selectedPrimarySegmentId(); segId && plan) {
+        const double fps = std::max(double(p ? p->capture.captureFrameRate : 60), 1.0);
+        const double frameDur = 1.0 / fps;
+        const auto &segs = plan->timeline.segments();
+        for (const auto &seg : segs) {
+            if (seg.id == *segId) {
+                nextPrimaryCanSplit =
+                    (pt - seg.outputStart >= frameDur) && (seg.outputEnd() - pt >= frameDur);
+                nextAudioOutsideSeg =
+                    (pt < seg.outputStart - 0.001 || pt >= seg.outputEnd() + 0.001);
+                break;
+            }
+        }
+    }
+
+    bool nextCamHasSourceTime = m_cachedCamSyncHasSourceTime;
+    bool nextCamHasAnchor = m_cachedCamSyncHasAnchor;
+    int nextCamTotalMs = m_cachedCamSyncTotalMs;
+    const bool trackCameraSync = (activePanel() == QLatin1String("camera"));
+    if (trackCameraSync) {
+        const auto ref = (p && p->media && p->media->camera) ? p->media->camera : std::nullopt;
+        const double offset = ref ? ref->startOffset : 0.0;
+        const QVector<SyncAnchor> anchors = ref ? ref->syncAnchors : QVector<SyncAnchor>{};
+        std::optional<double> srcTime;
+        if (plan)
+            srcTime = plan->timeline.sourceTime(pt);
+        const double camFps =
+            (m_media && m_media->inventories().camera.videoFrameRate.has_value())
+                ? std::max(*m_media->inventories().camera.videoFrameRate, 1.0)
+                : 25.0;
+        const double tol = std::max(0.5 / camFps, 0.020);
+        double anchorOffset = 0.0;
+        bool hasAtPlayhead = false;
+        if (srcTime) {
+            anchorOffset = MediaSyncAnchorCurve(anchors).offset(*srcTime);
+            for (const auto &a : anchors) {
+                if (std::abs(a.sourceTime - *srcTime) <= tol) {
+                    hasAtPlayhead = true;
+                    break;
+                }
+            }
+        }
+        nextCamHasSourceTime = srcTime.has_value();
+        nextCamHasAnchor = hasAtPlayhead;
+        nextCamTotalMs = int(std::lround((offset + anchorOffset) * 1000.0));
+    }
+
+    const bool wasCached = m_hasCachedPlaybackState;
+    const bool primaryChanged = !wasCached || (nextPrimaryCanSplit != m_cachedPrimaryCanSplit);
+    const bool audioOutsideChanged = !wasCached || (nextAudioOutsideSeg != m_cachedAudioOutsideSeg);
+    const bool camChanged = trackCameraSync &&
+                            (!wasCached || nextCamHasSourceTime != m_cachedCamSyncHasSourceTime ||
+                             nextCamHasAnchor != m_cachedCamSyncHasAnchor ||
+                             nextCamTotalMs != m_cachedCamSyncTotalMs);
+
+    m_cachedPrimaryCanSplit = nextPrimaryCanSplit;
+    m_cachedAudioOutsideSeg = nextAudioOutsideSeg;
+    if (trackCameraSync) {
+        m_cachedCamSyncHasSourceTime = nextCamHasSourceTime;
+        m_cachedCamSyncHasAnchor = nextCamHasAnchor;
+        m_cachedCamSyncTotalMs = nextCamTotalMs;
+    }
+    m_hasCachedPlaybackState = true;
+
+    if (primaryChanged)
+        emit primarySegmentChanged();
+    if (audioOutsideChanged)
+        emit audioChanged();
+    if (camChanged)
+        emit cameraSyncChanged();
 }
 
 void EditorInspectorController::notifyProjectOrSelectionChanged() {
@@ -1934,6 +2026,100 @@ void EditorInspectorController::selectSystemWallpaper(const QString &path, bool 
             c.backgroundSource.value = path;
         },
         false, isVideo ? QStringLiteral("选择屏保视频") : QStringLiteral("选择系统壁纸"));
+}
+
+void EditorInspectorController::captureCurrentDesktopWallpaperStatic() {
+    if (m_capturingDesktopWallpaper || !m_store || !m_owner)
+        return;
+    m_capturingDesktopWallpaper = true;
+    m_desktopWallpaperCaptureStatus = QStringLiteral("正在捕获当前桌面壁纸…");
+    emit wallpapersChanged();
+    QPointer<EditorInspectorController> self(this);
+    (void)QtConcurrent::run([self] {
+        QString err;
+        const QImage img = LiveDesktopWallpaperCapture::captureStaticImage(&err);
+        QString tempPath;
+        if (!img.isNull()) {
+            tempPath = QDir::temp().filePath(
+                QStringLiteral("dogsc_desktop_wp_%1.png")
+                    .arg(QDateTime::currentMSecsSinceEpoch()));
+            if (!img.save(tempPath, "PNG")) {
+                tempPath.clear();
+                err = QStringLiteral("保存桌面壁纸图片失败。");
+            }
+        }
+        QMetaObject::invokeMethod(
+            self,
+            [self, tempPath, err] {
+                if (!self)
+                    return;
+                self->m_capturingDesktopWallpaper = false;
+                self->m_desktopWallpaperCaptureStatus.clear();
+                emit self->wallpapersChanged();
+                if (!tempPath.isEmpty()) {
+                    self->chooseCustomWallpaperFile(tempPath);
+                    QFile::remove(tempPath);
+                } else if (!err.isEmpty()) {
+                    emit self->errorOccurred(err);
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void EditorInspectorController::captureCurrentDesktopWallpaperDynamic() {
+    if (m_capturingDesktopWallpaper || !m_store || !m_owner)
+        return;
+    m_capturingDesktopWallpaper = true;
+    m_desktopWallpaperCaptureStatus = QStringLiteral("正在录制当前动态壁纸… 0%");
+    m_desktopCaptureCancel->store(false, std::memory_order_relaxed);
+    emit wallpapersChanged();
+    QPointer<EditorInspectorController> self(this);
+    auto cancel = m_desktopCaptureCancel;
+    (void)QtConcurrent::run([self, cancel] {
+        QString err;
+        const QString tempPath = QDir::temp().filePath(
+            QStringLiteral("dogsc_desktop_live_wp_%1.mp4")
+                .arg(QDateTime::currentMSecsSinceEpoch()));
+        int lastPct = -1;
+        const bool ok = LiveDesktopWallpaperCapture::captureDynamicVideo(
+            tempPath, 6.0, 30,
+            [self, &lastPct](double progress) {
+                const int pct = std::clamp(int(std::lround(progress * 100.0)), 0, 100);
+                if (pct == lastPct)
+                    return;
+                lastPct = pct;
+                QMetaObject::invokeMethod(
+                    self,
+                    [self, pct] {
+                        if (!self || !self->m_capturingDesktopWallpaper)
+                            return;
+                        self->m_desktopWallpaperCaptureStatus =
+                            QStringLiteral("正在录制当前动态壁纸… %1%").arg(pct);
+                        emit self->wallpapersChanged();
+                    },
+                    Qt::QueuedConnection);
+            },
+            cancel.get(), &err);
+        QMetaObject::invokeMethod(
+            self,
+            [self, ok, tempPath, err] {
+                if (!self) {
+                    QFile::remove(tempPath);
+                    return;
+                }
+                self->m_capturingDesktopWallpaper = false;
+                self->m_desktopWallpaperCaptureStatus.clear();
+                emit self->wallpapersChanged();
+                if (ok && QFileInfo::exists(tempPath)) {
+                    self->chooseCustomWallpaperFile(tempPath);
+                } else if (!err.isEmpty()) {
+                    emit self->errorOccurred(err);
+                }
+                QFile::remove(tempPath);
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void EditorInspectorController::chooseCustomWallpaperUrl(const QUrl &url) {

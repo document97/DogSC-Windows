@@ -200,7 +200,15 @@ void CaptureOutput::appendVideo(const CaptureVideoSample &sample, double receive
         const double interval = presentationTime - *m_lastReceivedVideoTime;
         if (std::isfinite(interval) && interval > 0) {
             m_maximumFrameInterval = std::max(m_maximumFrameInterval, interval);
-            m_frameIntervals.append(interval);
+            // Bound interval history to O(1) memory for multi-hour 60fps recordings.
+            constexpr qsizetype kMaxFrameIntervalSamples = 8192;
+            if (m_frameIntervals.size() < kMaxFrameIntervalSamples) {
+                m_frameIntervals.append(interval);
+            } else {
+                const qsizetype slot =
+                    static_cast<qsizetype>(m_receivedFrames % quint64(kMaxFrameIntervalSamples));
+                m_frameIntervals[slot] = interval;
+            }
         }
     }
     m_lastReceivedVideoTime = presentationTime;

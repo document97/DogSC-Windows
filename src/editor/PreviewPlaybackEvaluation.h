@@ -30,6 +30,10 @@ struct EditorCanvasPlaybackTracks {
     ScreenMotionTrack screenMotion;
     CameraMotionTrack cameraMotion;
     StickerTransitionTrack stickers;
+    SortedIntervalTrack<MosaicClip> mosaics;
+    SortedIntervalTrack<VideoClip> videoOverlays;
+    SortedIntervalTrack<AnimationClip> animations;
+    SortedIntervalTrack<SubtitleCue> subtitles;
 };
 
 // Keeps the indexed playback tracks coherent with one exact project snapshot;
@@ -45,6 +49,10 @@ class EditorCanvasPlaybackTrackCache {
     QVector<ScreenMotionClip> m_screenClips;
     QVector<CameraMotionClip> m_cameraClips;
     QVector<StickerClip> m_stickerClips;
+    QVector<MosaicClip> m_mosaicClips;
+    QVector<VideoClip> m_videoClips;
+    QVector<AnimationClip> m_animationClips;
+    QVector<SubtitleCue> m_subtitleCues;
     std::optional<double> m_outputDuration;
     std::shared_ptr<const EditorCanvasPlaybackTracks> m_tracks;
 };
@@ -59,6 +67,7 @@ struct SharedPreviewPlaybackFrame {
 // evaluates only this context instead of rebuilding interaction geometry.
 struct CanvasPlaybackEvaluationContext {
     RecorderProject project;
+    quint64 projectRevision = 0;
     double outputDuration = 0;
     int frameRate = 60;
     QSizeF rasterCanvasSize{1920, 1080};

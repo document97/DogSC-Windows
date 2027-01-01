@@ -1,7 +1,9 @@
 #include "StickerTransition.h"
 #include <QSet>
+#include <QVarLengthArray>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 namespace dogsc {
 namespace {
@@ -144,6 +146,44 @@ StickerTransitionTrack::StickerTransitionTrack(QVector<StickerClip> clips) {
                 m_bridges.push_back({start, end, treatment});
         }
     }
+
+    auto buildSpanIndex = [](QVector<SpanRef> &order, QVector<double> &prefixMax) {
+        std::stable_sort(order.begin(), order.end(), [](const SpanRef &a, const SpanRef &b) {
+            return a.start < b.start;
+        });
+        prefixMax.resize(order.size());
+        double maxEnd = -std::numeric_limits<double>::infinity();
+        for (qsizetype i = 0; i < order.size(); ++i) {
+            maxEnd = std::max(maxEnd, order[i].end);
+            prefixMax[i] = maxEnd;
+        }
+    };
+    m_bridgeOrder.reserve(m_bridges.size());
+    for (qsizetype i = 0; i < m_bridges.size(); ++i)
+        m_bridgeOrder.push_back({m_bridges[i].start, m_bridges[i].end, i});
+    buildSpanIndex(m_bridgeOrder, m_bridgePrefixMaxEnd);
+
+    m_joinOrder.reserve(m_joins.size());
+    for (qsizetype i = 0; i < m_joins.size(); ++i)
+        m_joinOrder.push_back({m_joins[i].start, m_joins[i].end, i});
+    buildSpanIndex(m_joinOrder, m_joinPrefixMaxEnd);
+
+    m_entryOrder.reserve(m_entries.size());
+    for (qsizetype i = 0; i < m_entries.size(); ++i) {
+        const auto &e = m_entries[i];
+        double s = e.clip.timing.startTime;
+        double end = e.clip.timing.endTime();
+        if (e.entryJoin) {
+            s = std::min(s, m_joins[*e.entryJoin].start);
+            end = std::max(end, m_joins[*e.entryJoin].end);
+        }
+        if (e.exitJoin) {
+            s = std::min(s, m_joins[*e.exitJoin].start);
+            end = std::max(end, m_joins[*e.exitJoin].end);
+        }
+        m_entryOrder.push_back({s, end, i});
+    }
+    buildSpanIndex(m_entryOrder, m_entryPrefixMaxEnd);
 }
 bool StickerTransitionTrack::hasJoinedEntry(const QString &id) const {
     return std::any_of(m_entries.cbegin(), m_entries.cend(),
@@ -151,21 +191,51 @@ bool StickerTransitionTrack::hasJoinedEntry(const QString &id) const {
 }
 StickerTrackSample StickerTransitionTrack::sample(double time, bool suppressesInitialEntry) const {
     StickerTrackSample result;
-    for (const auto &b : m_bridges)
+    if (!std::isfinite(time))
+        return result;
+
+    auto visitIndex = [&](const QVector<SpanRef> &order, const QVector<double> &prefixMax,
+                          auto &&fn) {
+        if (order.isEmpty())
+            return;
+        auto upper = std::upper_bound(order.begin(), order.end(), time,
+                                      [](double t, const SpanRef &s) { return t < s.start; });
+        if (upper == order.begin())
+            return;
+        qsizetype pos = upper - order.begin() - 1;
+        QVarLengthArray<qsizetype, 8> hits;
+        for (;;) {
+            if (time < order[pos].end)
+                hits.push_back(order[pos].index);
+            if (pos <= 0 || prefixMax[pos - 1] <= time)
+                break;
+            --pos;
+        }
+        std::sort(hits.begin(), hits.end());
+        for (const qsizetype idx : hits)
+            fn(idx);
+    };
+
+    visitIndex(m_bridgeOrder, m_bridgePrefixMaxEnd, [&](qsizetype idx) {
+        const auto &b = m_bridges[idx];
         if (b.contains(time))
             result.backdrop.merge(b.treatment);
-    for (const auto &j : m_joins)
+    });
+    visitIndex(m_joinOrder, m_joinPrefixMaxEnd, [&](qsizetype idx) {
+        const auto &j = m_joins[idx];
         if (j.contains(time))
             result.backdrop.merge(j.outgoing.interpolated(
                 j.incoming, elementMotionProgress(j.progress(time), j.curve)));
-    for (const auto &e : m_entries) {
+    });
+    visitIndex(m_entryOrder, m_entryPrefixMaxEnd, [&](qsizetype idx) {
+        const auto &e = m_entries[idx];
         const auto &c = e.clip;
         const Join *entry = e.entryJoin ? &m_joins[*e.entryJoin] : nullptr,
                    *exit = e.exitJoin ? &m_joins[*e.exitJoin] : nullptr;
         const bool joinedEntry = entry && entry->contains(time),
                    joinedExit = exit && exit->contains(time);
         if (!(c.timing.contains(time) || joinedEntry || joinedExit))
-            continue;
+            return;
         const double local = std::max(time - c.timing.startTime, 0.0),
                      remaining = std::max(c.timing.endTime() - time, 0.0);
         const bool suppress = suppressesInitialEntry && c.timing.startTime <= .0001;
@@ -188,7 +258,7 @@ StickerTrackSample StickerTransitionTrack::sample(double time, bool suppressesIn
             result.backdrop.merge(StickerBackdropScene::fromClip(c, visibility));
         result.stickers.push_back(
             {c, visibility, isExiting ? exitPreset : c.animation, isExiting ? exiting : entering});
-    }
+    });
     return result;
 }
 } // namespace dogsc

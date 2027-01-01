@@ -7,6 +7,8 @@
 #include "editor/EditorMediaSession.h"
 #include "editor/EditorPlaybackController.h"
 #include "editor/EditorStore.h"
+#include "editor/PreviewPlaybackEvaluation.h"
+#include <memory>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -233,6 +235,7 @@ class EditorCanvasInteractionController : public QObject {
                                           const QString &excludeId) const;
     QVariantList buildSpacingGuides(const CanvasOverlayAlignmentResult &aligned) const;
     void clearDragState();
+    void onPlaybackTimelineChanged(const EditorPlaybackTimelineSnapshot &snapshot);
     EditorCanvasEditScope activeScreenScope() const;
     EditorCanvasEditScope activeCameraScope() const;
 
@@ -296,6 +299,8 @@ class EditorCanvasInteractionController : public QObject {
     QString m_linearFocusRole;
     std::optional<FocusEffect> m_linearFocusOrigin;
     CompositionPoint m_linearFocusStartCanvas;
+    std::unique_ptr<EditorCanvasPlaybackTrackCache> m_trackCache;
+    bool m_wasPlaying = false;
 };
 
 } // namespace dogsc

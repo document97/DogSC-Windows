@@ -551,6 +551,15 @@ void EditorTimelineController::bind(std::shared_ptr<const EditorSessionContext> 
     m_store = store;
     m_mediaSession = mediaSession;
     m_playback = playback;
+    if (m_playback) {
+        connect(m_playback, &EditorPlaybackController::stateChanged, this, [this] {
+            if (m_playback && !m_playback->isPlaying() && sourceDisplaySize().width() >= 3840) {
+                m_failedFilmstripTimes.clear();
+                ++m_filmstripRevision;
+                emit filmstripChanged();
+            }
+        });
+    }
     if (m_preferences && m_store) {
         m_zoom = clampedTimelineZoom(m_preferences->timelineZoom(m_store->project()));
         m_trackVisibility = m_preferences->timelineTrackVisibility(m_store->project());
@@ -567,6 +576,8 @@ void EditorTimelineController::unbind() {
     cancelActiveGesture();
     clearAgentTimelineFeedback();
     m_previewCache.clear();
+    if (m_playback)
+        disconnect(m_playback, nullptr, this, nullptr);
     m_context.reset();
     m_store = nullptr;
     m_mediaSession = nullptr;
@@ -578,6 +589,7 @@ void EditorTimelineController::unbind() {
     m_systemWaveform.reset();
     m_micWaveform.reset();
     m_inflightFilmstripTimes.clear();
+    m_failedFilmstripTimes.clear();
     ++m_waveformGen;
     emit preRenderChanged();
     emit timelineChanged();
@@ -638,7 +650,9 @@ void EditorTimelineController::notifyPlaybackTimeChanged() {
         m_cachedCanFreeze = nextCanFreeze;
         m_cachedCanDelete = nextCanDelete;
         m_cachedActiveSegmentId = nextActiveSegmentId;
+        m_inPlaybackTimeNotify = true;
         emit selectionOrTimeChanged();
+        m_inPlaybackTimeNotify = false;
     }
 }
 
@@ -4544,15 +4558,22 @@ void EditorTimelineController::requestFilmstripTiles(double sourceStart, double 
                                                      double visibleUpper) {
     if (!m_mediaSession || sourceDuration <= 0.0 || clipSize.width() <= 0.0 || clipSize.height() <= 0.0)
         return;
+    const QSizeF displaySize = sourceDisplaySize();
+    const bool isHighRes = displaySize.width() >= 3840.0;
+    // Never let background 4K/8K filmstrip decoders contend with live 60fps NVDEC playback.
+    if (isHighRes && m_playback && m_playback->isPlaying())
+        return;
     const auto tiles = TimelineFilmstrip::visibleTiles(
-        clipSize, sourceStart, sourceDuration, visibleLower, visibleUpper, sourceDisplaySize());
+        clipSize, sourceStart, sourceDuration, visibleLower, visibleUpper, displaySize);
     const auto order = TimelineFilmstrip::loadOrder(tiles, visibleLower, visibleUpper);
     const auto cached = m_mediaSession->filmstripCachedFrames(sourceStart, sourceDuration);
+    const int batchLimit = isHighRes ? 2 : 6;
     int launched = 0;
     for (const auto &sample : order.samples) {
-        if (cached.contains(sample.timeValue) || m_inflightFilmstripTimes.contains(sample.timeValue))
+        if (cached.contains(sample.timeValue) || m_inflightFilmstripTimes.contains(sample.timeValue) ||
+            m_failedFilmstripTimes.contains(sample.timeValue))
             continue;
-        if (launched >= 6)
+        if (launched >= batchLimit)
             break;
         ++launched;
         const qint64 key = sample.timeValue;
@@ -4560,8 +4581,11 @@ void EditorTimelineController::requestFilmstripTiles(double sourceStart, double 
         auto *watcher = new QFutureWatcher<std::optional<QImage>>(this);
         connect(watcher, &QFutureWatcher<std::optional<QImage>>::finished, this,
                 [this, watcher, key] {
+                    const auto result = watcher->result();
                     watcher->deleteLater();
                     m_inflightFilmstripTimes.remove(key);
+                    if (!result || result->isNull())
+                        m_failedFilmstripTimes.insert(key);
                     ++m_filmstripRevision;
                     emit filmstripChanged();
                 });

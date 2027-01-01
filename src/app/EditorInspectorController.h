@@ -47,11 +47,13 @@ class EditorInspectorController : public QObject {
     Q_PROPERTY(QVariantList wallpaperGroups READ wallpaperGroups NOTIFY wallpapersChanged)
     Q_PROPERTY(QVariantList wallpaperVideoGroups READ wallpaperVideoGroups NOTIFY wallpapersChanged)
     Q_PROPERTY(bool wallpapersLoading READ wallpapersLoading NOTIFY wallpapersChanged)
+    Q_PROPERTY(bool capturingDesktopWallpaper READ capturingDesktopWallpaper NOTIFY wallpapersChanged)
+    Q_PROPERTY(QString desktopWallpaperCaptureStatus READ desktopWallpaperCaptureStatus NOTIFY wallpapersChanged)
     Q_PROPERTY(QString currentDesktopIssue READ currentDesktopIssue NOTIFY wallpapersChanged)
     Q_PROPERTY(QString selectedWallpaperPath READ selectedWallpaperPath NOTIFY stateChanged)
 
     // Contextual: Primary Segment / Mosaic / Sticker / Animation
-    Q_PROPERTY(QVariantMap primarySegment READ primarySegmentMap NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap primarySegment READ primarySegmentMap NOTIFY primarySegmentChanged)
     Q_PROPERTY(QVariantMap mosaic READ mosaicMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap sticker READ stickerMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap animation READ animationMap NOTIFY stateChanged)
@@ -76,11 +78,11 @@ class EditorInspectorController : public QObject {
     // Camera & Camera Motion & Camera Sync
     Q_PROPERTY(QVariantMap camera READ cameraMap NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap cameraMotion READ cameraMotionMap NOTIFY stateChanged)
-    Q_PROPERTY(QVariantMap cameraSync READ cameraSyncMap NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap cameraSync READ cameraSyncMap NOTIFY cameraSyncChanged)
     Q_PROPERTY(QVariantList cameraLayoutPresets READ cameraLayoutPresetsList NOTIFY presetsChanged)
 
     // Audio & Subtitles
-    Q_PROPERTY(QVariantMap audio READ audioMap NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap audio READ audioMap NOTIFY audioChanged)
     Q_PROPERTY(QVariantList interactionSoundVoices READ interactionSoundVoices CONSTANT)
     Q_PROPERTY(QString auditioningVoice READ auditioningVoice NOTIFY auditionChanged)
     Q_PROPERTY(double auditionProgress READ auditionProgress NOTIFY auditionChanged)
@@ -141,6 +143,12 @@ class EditorInspectorController : public QObject {
     QVariantList wallpaperGroups() const;
     QVariantList wallpaperVideoGroups() const;
     bool wallpapersLoading() const;
+    bool capturingDesktopWallpaper() const {
+        return m_capturingDesktopWallpaper;
+    }
+    QString desktopWallpaperCaptureStatus() const {
+        return m_desktopWallpaperCaptureStatus;
+    }
     QString currentDesktopIssue() const;
     QString selectedWallpaperPath() const;
     QVariantMap primarySegmentMap() const;
@@ -189,6 +197,8 @@ class EditorInspectorController : public QObject {
     Q_INVOKABLE void loadWallpapersIfNeeded();
     Q_INVOKABLE void refreshWallpapers();
     Q_INVOKABLE void selectSystemWallpaper(const QString &path, bool isVideo);
+    Q_INVOKABLE void captureCurrentDesktopWallpaperStatic();
+    Q_INVOKABLE void captureCurrentDesktopWallpaperDynamic();
     Q_INVOKABLE void chooseCustomWallpaperUrl(const QUrl &url);
     Q_INVOKABLE void chooseCustomWallpaperFile(const QString &filePath);
     Q_INVOKABLE void selectBackgroundPattern(const QString &presetName);
@@ -400,6 +410,9 @@ class EditorInspectorController : public QObject {
 
   signals:
     void stateChanged();
+    void primarySegmentChanged();
+    void cameraSyncChanged();
+    void audioChanged();
     void navChanged();
     void wallpapersChanged();
     void presetsChanged();
@@ -413,6 +426,7 @@ class EditorInspectorController : public QObject {
     double outputDuration() const;
     double playbackTime() const;
     std::optional<QString> selectedPrimarySegmentId() const;
+    void onPlaybackTimeChanged();
     void syncSubNavigationWithSelection();
     void syncBackgroundTabWithProject();
     void performCommand(const ProjectCommand &cmd, const QString &actionName);
@@ -456,6 +470,17 @@ class EditorInspectorController : public QObject {
     QTimer *m_auditionTimer = nullptr;
     double m_auditionDurationMs = 420.0;
     qint64 m_auditionStartMs = 0;
+
+    bool m_capturingDesktopWallpaper = false;
+    QString m_desktopWallpaperCaptureStatus;
+    std::shared_ptr<std::atomic<bool>> m_desktopCaptureCancel = std::make_shared<std::atomic<bool>>(false);
+
+    bool m_hasCachedPlaybackState = false;
+    bool m_cachedPrimaryCanSplit = false;
+    bool m_cachedAudioOutsideSeg = false;
+    bool m_cachedCamSyncHasSourceTime = false;
+    bool m_cachedCamSyncHasAnchor = false;
+    int m_cachedCamSyncTotalMs = 0;
 };
 
 } // namespace dogsc

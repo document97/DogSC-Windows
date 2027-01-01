@@ -11,7 +11,9 @@
 #include <condition_variable>
 #include <thread>
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <dxgi.h>
+#include <cwchar>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.h>
@@ -60,6 +62,194 @@ QSize monitorPixelSize(HMONITOR monitor) {
     return QSize(info.rcMonitor.right - info.rcMonitor.left,
                  info.rcMonitor.bottom - info.rcMonitor.top);
 }
+
+struct MonitorHdrInfo {
+    bool hdrEnabled = false;
+    float sdrWhiteScale = 1.0f; // SDRWhiteLevel / 1000.0 (1.0 == 80 nits, 3.0 == 240 nits)
+};
+
+MonitorHdrInfo queryMonitorHdrInfo(HMONITOR monitor) {
+    MonitorHdrInfo result;
+    if (!monitor)
+        return result;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(monitor, &mi))
+        return result;
+    UINT32 pathCount = 0, modeCount = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) !=
+            ERROR_SUCCESS ||
+        pathCount == 0)
+        return result;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount,
+                           modes.data(), nullptr) != ERROR_SUCCESS)
+        return result;
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName{};
+        srcName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        srcName.header.size = sizeof(srcName);
+        srcName.header.adapterId = paths[i].sourceInfo.adapterId;
+        srcName.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&srcName.header) != ERROR_SUCCESS)
+            continue;
+        if (std::wcscmp(srcName.viewGdiDeviceName, mi.szDevice) != 0)
+            continue;
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO colorInfo{};
+        colorInfo.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+        colorInfo.header.size = sizeof(colorInfo);
+        colorInfo.header.adapterId = paths[i].targetInfo.adapterId;
+        colorInfo.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&colorInfo.header) == ERROR_SUCCESS &&
+            colorInfo.advancedColorEnabled) {
+            result.hdrEnabled = true;
+            DISPLAYCONFIG_SDR_WHITE_LEVEL sdrWhite{};
+            sdrWhite.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+            sdrWhite.header.size = sizeof(sdrWhite);
+            sdrWhite.header.adapterId = paths[i].targetInfo.adapterId;
+            sdrWhite.header.id = paths[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&sdrWhite.header) == ERROR_SUCCESS &&
+                sdrWhite.SDRWhiteLevel >= 1000) {
+                result.sdrWhiteScale =
+                    std::clamp(float(sdrWhite.SDRWhiteLevel) / 1000.0f, 1.0f, 12.5f);
+            }
+        }
+        break;
+    }
+    return result;
+}
+
+class HdrToSdrToneMapper {
+  public:
+    bool ready() const {
+        return m_vs && m_ps && m_cb;
+    }
+    bool init(ID3D11Device *device) {
+        if (!device)
+            return false;
+        static constexpr const char kVs[] = R"(
+            float4 vsMain(uint vid : SV_VertexID) : SV_Position {
+                float2 pos = float2((vid == 2) ? 3.0 : -1.0, (vid == 1) ? -3.0 : 1.0);
+                return float4(pos, 0.0, 1.0);
+            }
+        )";
+        static constexpr const char kPs[] = R"(
+            Texture2D<float4> srcTex : register(t0);
+            cbuffer ToneMapParams : register(b0) {
+                float sdrWhiteScale;
+                uint srcOffsetX;
+                uint srcOffsetY;
+                uint _pad;
+            };
+            float linearToSrgb(float x) {
+                return (x <= 0.0031308) ? (12.92 * x)
+                                        : (1.055 * pow(max(x, 0.0), 1.0 / 2.4) - 0.055);
+            }
+            float4 psMain(float4 pos : SV_Position) : SV_Target {
+                int2 coord = int2(pos.xy) + int2(srcOffsetX, srcOffsetY);
+                float4 scRgb = srcTex.Load(int3(coord, 0));
+                float3 c = max(scRgb.rgb, 0.0) / max(sdrWhiteScale, 1.0);
+                float maxC = max(c.r, max(c.g, c.b));
+                if (maxC > 1.0)
+                    c *= (1.0 / maxC);
+                float3 srgb = float3(
+                    linearToSrgb(saturate(c.r)),
+                    linearToSrgb(saturate(c.g)),
+                    linearToSrgb(saturate(c.b)));
+                return float4(srgb, 1.0);
+            }
+        )";
+        com_ptr<ID3DBlob> vsBlob, psBlob, errBlob;
+        if (FAILED(D3DCompile(kVs, sizeof(kVs) - 1, nullptr, nullptr, nullptr, "vsMain", "vs_5_0",
+                              0, 0, vsBlob.put(), errBlob.put())))
+            return false;
+        if (FAILED(D3DCompile(kPs, sizeof(kPs) - 1, nullptr, nullptr, nullptr, "psMain", "ps_5_0",
+                              0, 0, psBlob.put(), errBlob.put())))
+            return false;
+        if (FAILED(device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                              nullptr, m_vs.put())))
+            return false;
+        if (FAILED(device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
+                                             nullptr, m_ps.put())))
+            return false;
+        D3D11_BUFFER_DESC cbDesc{};
+        cbDesc.ByteWidth = 16;
+        cbDesc.Usage = D3D11_USAGE_DEFAULT;
+        cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(device->CreateBuffer(&cbDesc, nullptr, m_cb.put())))
+            return false;
+        D3D11_RASTERIZER_DESC rsDesc{};
+        rsDesc.FillMode = D3D11_FILL_SOLID;
+        rsDesc.CullMode = D3D11_CULL_NONE;
+        device->CreateRasterizerState(&rsDesc, m_rs.put());
+        D3D11_BLEND_DESC blDesc{};
+        blDesc.RenderTarget[0].BlendEnable = FALSE;
+        blDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        device->CreateBlendState(&blDesc, m_blend.put());
+        D3D11_DEPTH_STENCIL_DESC dsDesc{};
+        dsDesc.DepthEnable = FALSE;
+        dsDesc.StencilEnable = FALSE;
+        device->CreateDepthStencilState(&dsDesc, m_ds.put());
+        return true;
+    }
+    bool convert(ID3D11Device *device, ID3D11DeviceContext *ctx, ID3D11Texture2D *srcFp16,
+                 ID3D11Texture2D *dstBgra, UINT srcOffsetX, UINT srcOffsetY, UINT dstW, UINT dstH,
+                 float sdrWhiteScale) {
+        if (!ready() || !device || !ctx || !srcFp16 || !dstBgra)
+            return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvDesc.Texture2D.MipLevels = 1;
+        com_ptr<ID3D11ShaderResourceView> srv;
+        if (FAILED(device->CreateShaderResourceView(srcFp16, &srvDesc, srv.put())))
+            return false;
+        D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
+        rtvDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        com_ptr<ID3D11RenderTargetView> rtv;
+        if (FAILED(device->CreateRenderTargetView(dstBgra, &rtvDesc, rtv.put())))
+            return false;
+        struct Params {
+            float sdrWhiteScale;
+            UINT srcOffsetX;
+            UINT srcOffsetY;
+            UINT pad;
+        } params{sdrWhiteScale, srcOffsetX, srcOffsetY, 0};
+        ctx->UpdateSubresource(m_cb.get(), 0, nullptr, &params, 0, 0);
+        D3D11_VIEWPORT vp{0.0f, 0.0f, float(dstW), float(dstH), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ctx->RSSetState(m_rs.get());
+        const float blendFactor[4] = {0, 0, 0, 0};
+        ctx->OMSetBlendState(m_blend.get(), blendFactor, 0xffffffffu);
+        ctx->OMSetDepthStencilState(m_ds.get(), 0);
+        ID3D11RenderTargetView *rtvs[1] = {rtv.get()};
+        ctx->OMSetRenderTargets(1, rtvs, nullptr);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(m_vs.get(), nullptr, 0);
+        ctx->PSSetShader(m_ps.get(), nullptr, 0);
+        ID3D11Buffer *cbs[1] = {m_cb.get()};
+        ctx->PSSetConstantBuffers(0, 1, cbs);
+        ID3D11ShaderResourceView *srvs[1] = {srv.get()};
+        ctx->PSSetShaderResources(0, 1, srvs);
+        ctx->Draw(3, 0);
+        ID3D11RenderTargetView *nullRtv[1] = {nullptr};
+        ctx->OMSetRenderTargets(1, nullRtv, nullptr);
+        ID3D11ShaderResourceView *nullSrv[1] = {nullptr};
+        ctx->PSSetShaderResources(0, 1, nullSrv);
+        return true;
+    }
+
+  private:
+    com_ptr<ID3D11VertexShader> m_vs;
+    com_ptr<ID3D11PixelShader> m_ps;
+    com_ptr<ID3D11Buffer> m_cb;
+    com_ptr<ID3D11RasterizerState> m_rs;
+    com_ptr<ID3D11BlendState> m_blend;
+    com_ptr<ID3D11DepthStencilState> m_ds;
+};
 } // namespace
 
 struct WindowsScreenRecorder::Run {
@@ -77,6 +267,13 @@ struct WindowsScreenRecorder::Run {
     HMONITOR monitor = nullptr;
     QRect monitorRect;
     bool isWindowCapture = false;
+    bool captureHdr = false;
+    float hdrSdrWhiteScale = 1.0f;
+    HdrToSdrToneMapper hdrToneMapper;
+    wdx::DirectXPixelFormat capturePixelFormat() const {
+        return captureHdr ? wdx::DirectXPixelFormat::R16G16B16A16Float
+                          : wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+    }
     std::atomic<bool> hidesDesktopFiles = false;
     std::atomic<bool> hidesDock = false;
     std::atomic<bool> maskDirty = true;
@@ -341,8 +538,7 @@ struct WindowsScreenRecorder::Run {
                     frame.Close();
                     if (needRecreate) {
                         poolSize = content;
-                        pool.Recreate(runtimeDevice,
-                                      wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, poolSize);
+                        pool.Recreate(runtimeDevice, capturePixelFormat(), 4, poolSize);
                     }
                     return;
                 }
@@ -367,12 +563,25 @@ struct WindowsScreenRecorder::Run {
             source.setWidth(source.width() & ~1);
             source.setHeight(source.height() & ~1);
             if (source.width() >= 2 && source.height() >= 2) {
-                auto target = texturePool->acquire(device.get(), desc, UINT(source.width()),
+                const bool useHdrToneMap =
+                    (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && hdrToneMapper.ready());
+                D3D11_TEXTURE2D_DESC dstDesc = desc;
+                if (useHdrToneMap)
+                    dstDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                auto target = texturePool->acquire(device.get(), dstDesc, UINT(source.width()),
                                                    UINT(source.height()));
-                const D3D11_BOX box{UINT(source.left()), UINT(source.top()), 0,
-                                    UINT(source.left() + source.width()),
-                                    UINT(source.top() + source.height()), 1};
-                context->CopySubresourceRegion(target.get(), 0, 0, 0, 0, surface.get(), 0, &box);
+                if (useHdrToneMap) {
+                    hdrToneMapper.convert(device.get(), context.get(), surface.get(), target.get(),
+                                          UINT(source.left()), UINT(source.top()),
+                                          UINT(source.width()), UINT(source.height()),
+                                          hdrSdrWhiteScale);
+                } else {
+                    const D3D11_BOX box{UINT(source.left()), UINT(source.top()), 0,
+                                        UINT(source.left() + source.width()),
+                                        UINT(source.top() + source.height()), 1};
+                    context->CopySubresourceRegion(target.get(), 0, 0, 0, 0, surface.get(), 0,
+                                                   &box);
+                }
                 // Release the WGC swapchain buffer immediately after the GPU copy.
                 frame.Close();
                 applySurfaceMask(target.get(), source);
@@ -394,8 +603,7 @@ struct WindowsScreenRecorder::Run {
             }
             if (needRecreate) {
                 poolSize = content;
-                pool.Recreate(runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4,
-                              poolSize);
+                pool.Recreate(runtimeDevice, capturePixelFormat(), 4, poolSize);
             }
         } catch (const winrt::hresult_error &) {
             // A lost frame is measured by the output's interval diagnostics.
@@ -604,10 +812,15 @@ ScreenRecordingStart WindowsScreenRecorder::start(const RecordingRun &recording,
             std::move(sink), configuration.captureFrameRate, token,
             [terminal](const CaptureOutputTerminalEvent &event) { terminal(event.message); });
 
+        const MonitorHdrInfo hdrInfo = queryMonitorHdrInfo(targetMonitor);
+        if (hdrInfo.hdrEnabled && run->hdrToneMapper.init(run->device.get())) {
+            run->captureHdr = true;
+            run->hdrSdrWhiteScale = hdrInfo.sdrWhiteScale;
+        }
         run->targetFrameRate = std::max(configuration.captureFrameRate, 1);
         run->poolSize = run->item.Size();
         run->pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            run->runtimeDevice, wdx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 4, run->poolSize);
+            run->runtimeDevice, run->capturePixelFormat(), 4, run->poolSize);
         std::weak_ptr<Run> weak = run;
         run->pool.FrameArrived([weak](auto &&, auto &&) {
             if (auto strong = weak.lock()) strong->receive();

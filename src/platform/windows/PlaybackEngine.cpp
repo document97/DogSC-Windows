@@ -34,6 +34,29 @@ void keepMultithreadedApartment() {
     }();
     (void)kept;
 }
+QSize displayPreviewMaxSize() {
+    // Two-tier display-adaptive preview decode ceiling:
+    // - Standard displays (< 3840 physical px long edge): 1920x1080 (1K tier)
+    // - 4K/5K/6K/8K displays (>= 3840 physical px long edge): 3840x2160 (4K tier)
+    DWORD maxPhysEdge = 0;
+    auto checkMonitor = [](HMONITOR hMon, HDC, LPRECT, LPARAM lParam) -> BOOL {
+        auto *best = reinterpret_cast<DWORD *>(lParam);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi)) {
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+                const DWORD edge = (std::max)(dm.dmPelsWidth, dm.dmPelsHeight);
+                if (edge > *best)
+                    *best = edge;
+            }
+        }
+        return TRUE;
+    };
+    EnumDisplayMonitors(nullptr, nullptr, checkMonitor, reinterpret_cast<LPARAM>(&maxPhysEdge));
+    return (maxPhysEdge >= 3840) ? QSize(3840, 2160) : QSize(1920, 1080);
+}
 struct MediaFoundationRuntime {
     MediaFoundationRuntime() {
         keepMultithreadedApartment();
@@ -353,6 +376,9 @@ class VideoStream {
         }
         m_changed.notify_all();
     }
+    double lastLandedTime() const {
+        return m_lastLandedTime.load(std::memory_order_relaxed);
+    }
     void setPlaying(bool playing) {
         {
             std::lock_guard lock(m_mutex);
@@ -379,10 +405,9 @@ class VideoStream {
         double time = 0, tolerance = 0;
         Landed landed;
     };
-    static constexpr double horizon = 0.18;
+    static constexpr double horizon = 0.40;
     static constexpr size_t queueLimit = 8;
-    static constexpr size_t sharedQueueLimit = 2;
-    static constexpr QSize previewMaxSize{1920, 1080};
+    static constexpr size_t sharedQueueLimit = 6;
 
     bool needsMore() const {
         const size_t limit = m_useSharedGpu ? sharedQueueLimit : queueLimit;
@@ -420,7 +445,7 @@ class VideoStream {
             auto entry = std::make_shared<ReaderEntry>();
             entry->transform = preferredTransform(targetPath);
             entry->reader = std::make_unique<VideoReader>(targetPath);
-            entry->reader->setMaxOutputSize(previewMaxSize);
+            entry->reader->setMaxOutputSize(displayPreviewMaxSize());
             if (entry->transform.isIdentity())
                 entry->reader->setSharedGpuOutputEnabled(true);
             it = m_readers.insert(targetPath, std::move(entry));
@@ -434,7 +459,12 @@ class VideoStream {
         if (!m_reader)
             return std::nullopt;
         const double end = std::max(m_reader->duration() - 1e-4, 0.0);
-        return m_reader->frameAt(std::min(std::max(fileTime, 0.0), end), tolerance);
+        const double clamped = std::min(std::max(fileTime, 0.0), end);
+        // Scrubbing seeks (tolerance >= 0.4s) or 4K/8K playback jumps (tolerance >= 0.2s)
+        // land directly on the nearest keyframe in O(1) decode like PotPlayer Fast Seek.
+        if (tolerance >= 0.4 || (tolerance >= 0.2 && m_reader->size().width() >= 3840))
+            return m_reader->seekKeyframeAt(clamped);
+        return m_reader->frameAt(clamped, tolerance);
     }
     void push(const DecodedVideoFrame &frame, double outputTime) {
         PlaybackVideoFrame picture;
@@ -451,6 +481,7 @@ class VideoStream {
     void land(Command command) {
         bool finished = false;
         std::optional<PlaybackVideoFrame> picture;
+        double landedOutputTime = command.time;
         try {
             m_exhausted = false;
             m_segment = segmentIndex(command.time);
@@ -458,8 +489,18 @@ class VideoStream {
                 switchReaderForSegment(m_segment);
             if (const auto fileTime = m_track.sourceTime(command.time); fileTime && m_reader)
                 if (const auto frame = decodeAt(*fileTime, command.tolerance)) {
+                    const auto &segments = m_track.segments();
+                    if (command.tolerance >= 0.2 && m_reader->size().width() >= 3840 &&
+                        m_segment >= 0 && m_segment < segments.size() &&
+                        segments[m_segment].sourceTimeScale > 1e-6) {
+                        const auto &seg = segments[m_segment];
+                        const double actualFile = frame->presentationTime100ns / 1e7;
+                        landedOutputTime =
+                            seg.outputStart +
+                            std::max(actualFile - seg.sourceStart, 0.0) / seg.sourceTimeScale;
+                    }
                     PlaybackVideoFrame landedPic;
-                    landedPic.outputTime = command.time;
+                    landedPic.outputTime = landedOutputTime;
                     if (frame->gpuFrame && frame->gpuFrame->isValid() && m_transform.isIdentity()) {
                         landedPic.gpuFrame = frame->gpuFrame;
                     } else {
@@ -467,6 +508,7 @@ class VideoStream {
                     }
                     picture = std::move(landedPic);
                 }
+            m_lastLandedTime.store(landedOutputTime, std::memory_order_relaxed);
             finished = m_reader != nullptr;
         } catch (const std::exception &error) {
             m_failed(QString::fromUtf8(error.what()));
@@ -505,9 +547,16 @@ class VideoStream {
                     m_exhausted = true;
                 return;
             }
-            // For high-FPS recordings (90/120/165 fps) played in 60 Hz preview, skip
-            // GPU->CPU pixel readback for intermediate frames already behind the clock.
-            for (int skipped = 0; skipped < 8; ++skipped) {
+            // For high-FPS recordings (90/120/165 fps) played in 60 Hz preview or
+            // temporary decode lag, skip intermediate frames without GPU->BGRA conversion.
+            double lastQueuedOut = -1e9;
+            {
+                std::scoped_lock lock(m_mutex);
+                if (!m_frames.empty())
+                    lastQueuedOut = m_frames.back().outputTime;
+            }
+            int behindSkipped = 0;
+            for (int skipped = 0; skipped < 24; ++skipped) {
                 const auto peekPts = m_reader->peekNextPresentationTime100ns();
                 if (!peekPts)
                     break;
@@ -518,8 +567,15 @@ class VideoStream {
                     segment.outputStart +
                     (peekFileTime - segment.sourceStart) / segment.sourceTimeScale;
                 const double now = m_clock();
-                if (peekOutputTime >= now - 0.02 || peekOutputTime < now - 0.5)
+                const bool decimateHighFps =
+                    (lastQueuedOut > -1e8 && peekOutputTime > lastQueuedOut &&
+                     peekOutputTime - lastQueuedOut < (1.0 / 75.0));
+                const bool behindClock =
+                    (behindSkipped < 4 && peekOutputTime < now - 0.03 && peekOutputTime >= now - 0.5);
+                if (!decimateHighFps && !behindClock)
                     break;
+                if (behindClock && !decimateHighFps)
+                    ++behindSkipped;
                 if (!m_reader->skipNextFrame())
                     break;
             }
@@ -569,14 +625,15 @@ class VideoStream {
             const double outputTime =
                 segment.outputStart + (fileTime - segment.sourceStart) / segment.sourceTimeScale;
             const double now = m_clock();
-            if (outputTime < now - 0.5) {
-                // Far behind the clock (slow decode): jump ahead.
-                const double target = now + 0.1;
+            if (outputTime < now - 0.6) {
+                // Far behind the clock (severe decode stall): jump ahead via O(1) keyframe seek
+                // on 4K/8K so we never trigger a 100-frame exact-GOP scan spiral.
+                const double target = now + 0.35;
                 m_segment = segmentIndex(target);
                 if (m_segment >= 0)
                     switchReaderForSegment(m_segment);
                 if (const auto file = m_track.sourceTime(target))
-                    if (const auto frame = decodeAt(*file, 0))
+                    if (const auto frame = decodeAt(*file, 0.25))
                         push(*frame, target);
                 return;
             }
@@ -647,6 +704,7 @@ class VideoStream {
     std::vector<Landed> m_superseded;
     bool m_playing = false, m_stop = false;
     bool m_useSharedGpu = false;
+    std::atomic<double> m_lastLandedTime{0.0};
     std::deque<PlaybackVideoFrame> m_frames;
     // Worker thread only.
     QHash<QString, std::shared_ptr<ReaderEntry>> m_readers;
@@ -674,7 +732,10 @@ class StreamOutput final : public WindowsPlaybackVideoOutput {
     static void poll(std::shared_ptr<VideoStream> stream, double itemTime,
                      std::function<void(std::optional<QImage>)> completion, int attempt) {
         if (const auto picture = stream->frame(itemTime)) {
-            completion(picture->image);
+            if (!picture->image.isNull())
+                completion(picture->image);
+            else
+                completion(std::nullopt);
             return;
         }
         if (attempt >= 26) {
@@ -823,9 +884,17 @@ class WindowsPlaybackTransport final : public QObject, public EditorPlaybackTran
                 self, [self, id, target, finished] {
                     if (!self || self->m_seekID != id)
                         return;
+                    const double landed =
+                        finished ? EditorPlaybackClockPolicy::clampedTime(
+                                       self->m_stream->lastLandedTime(), self->m_duration)
+                                 : target;
+                    {
+                        std::lock_guard lock(self->m_clock->mutex);
+                        self->m_clock->anchorItem = landed;
+                    }
                     auto completion = std::exchange(self->m_pendingCompletion, {});
                     if (std::exchange(self->m_resumeAfterSeek, false))
-                        self->play(target, editorPlaybackUptime(), self->m_clock->rate);
+                        self->play(landed, editorPlaybackUptime(), self->m_clock->rate);
                     if (completion)
                         completion(finished);
                 },
@@ -1061,6 +1130,7 @@ EditorPlaybackController::PausedFrameDecoder windowsPausedFrameDecoder() {
             lease.path = targetPath;
             lease.transform = preferredTransform(targetPath);
             lease.reader = std::make_unique<VideoReader>(targetPath);
+            lease.reader->setMaxOutputSize(displayPreviewMaxSize());
         }
         lease.reader->setInterruption(cancelled);
         const double end = std::max(lease.reader->duration() - 1e-4, 0.0);

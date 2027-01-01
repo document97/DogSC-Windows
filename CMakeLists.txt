@@ -121,6 +121,7 @@ if(WIN32)
     add_library(dogsc_capture STATIC src/platform/windows/CaptureEngine.cpp src/platform/windows/CaptureEngine.h
         src/platform/windows/D3D11HardwareAdapter.cpp src/platform/windows/D3D11HardwareAdapter.h
         src/platform/windows/VideoWriter.cpp src/platform/windows/VideoWriter.h
+        src/platform/windows/LiveDesktopWallpaperCapture.cpp src/platform/windows/LiveDesktopWallpaperCapture.h
         src/platform/windows/AudioRecorder.cpp src/platform/windows/AudioRecorder.h
         src/platform/windows/VideoReader.cpp src/platform/windows/VideoReader.h
         src/platform/windows/PointerEventRecorder.cpp src/platform/windows/PointerEventRecorder.h
@@ -129,7 +130,7 @@ if(WIN32)
         src/platform/windows/WindowsFaceRegionTracker.cpp src/platform/windows/WindowsFaceRegionTracker.h)
     target_compile_definitions(dogsc_capture PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(dogsc_capture PUBLIC src)
-    target_link_libraries(dogsc_capture PUBLIC Qt6::Gui dogsc_core PRIVATE d3d11 dxgi windowsapp mfplat mfreadwrite mfuuid strmiids ole32 user32 gdi32 advapi32 dwmapi)
+    target_link_libraries(dogsc_capture PUBLIC Qt6::Gui dogsc_core PRIVATE d3d11 dxgi d3dcompiler windowsapp mfplat mfreadwrite mfuuid strmiids ole32 user32 gdi32 advapi32 dwmapi)
     add_library(dogsc_media STATIC src/platform/windows/TimelinePreviewMedia.h
         src/platform/windows/TimelinePreviewMedia.cpp
     src/platform/windows/ThumbnailFrameDecoder.h src/platform/windows/ThumbnailFrameDecoder.cpp
@@ -160,7 +161,7 @@ if(WIN32)
         src/platform/windows/CaptureCatalog.h src/platform/windows/CaptureCatalog.cpp
         src/platform/windows/FragmentedMp4Sink.h src/platform/windows/FragmentedMp4Sink.cpp)
     target_compile_definitions(dogsc_recording_win PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(dogsc_recording_win PUBLIC dogsc_recording dogsc_capture PRIVATE dogsc_media d3d11 dxgi windowsapp
+    target_link_libraries(dogsc_recording_win PUBLIC dogsc_recording dogsc_capture PRIVATE dogsc_media d3d11 dxgi d3dcompiler windowsapp
         mfplat mfreadwrite mfuuid strmiids ole32 mmdevapi user32 mf dwmapi version)
     add_library(dogsc_shell STATIC src/app/RecorderGlyph.h src/app/RecorderGlyph.cpp
         src/app/RecorderSurfaces.h src/app/RecorderSurfaces.cpp

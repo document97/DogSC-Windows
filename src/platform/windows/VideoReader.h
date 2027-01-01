@@ -39,6 +39,9 @@ class VideoReader {
     // AVAssetImageGenerator's requested tolerances, so a seek can stop at a
     // nearby key frame instead of decoding forward to the exact time.
     std::optional<DecodedVideoFrame> frameAt(double sourceTime, double tolerance = 0);
+    // Lands directly on the nearest keyframe at or before `sourceTime` in O(1) decode
+    // (no intra-GOP forward scan) for instant scrubbing / looping background jumps.
+    std::optional<DecodedVideoFrame> seekKeyframeAt(double sourceTime);
     // Polled between decoded samples; returning true throws VideoReaderInterrupted.
     void setInterruption(std::function<bool()> interrupted);
     std::optional<DecodedVideoFrame> loopingFrameAt(double outputTime);

@@ -3288,6 +3288,77 @@ class EditorWindowTests : public QObject {
         // Clean up seeded cache entry.
         QFile::remove(*cachedEntry);
     }
+
+    void streamingPlaybackPerformanceContracts() {
+        // 1. SortedIntervalTrack matches linear scan across 1,000 subtitles & 500 mosaics.
+        QVector<SubtitleCue> cues;
+        cues.reserve(1000);
+        for (int i = 0; i < 1000; ++i) {
+            SubtitleCue c;
+            c.id = QStringLiteral("sub-%1").arg(i);
+            c.timing = {i * 3.0, 2.5};
+            c.text = QStringLiteral("Cue %1").arg(i);
+            cues.push_back(c);
+        }
+        SortedIntervalTrack<SubtitleCue> subTrack(cues);
+        for (double t : {0.0, 1.2, 2.7, 1500.5, 2998.0, 3005.0}) {
+            QStringList indexedIds;
+            subTrack.visitActive(t, [&](const SubtitleCue &c) { indexedIds.push_back(c.id); });
+            QStringList linearIds;
+            for (const auto &c : cues)
+                if (c.timing.contains(t))
+                    linearIds.push_back(c.id);
+            QCOMPARE(indexedIds, linearIds);
+        }
+
+        // 2. StickerTransitionTrack indexed sample returns active sticker accurately.
+        QVector<StickerClip> stickers;
+        stickers.reserve(400);
+        for (int i = 0; i < 400; ++i) {
+            StickerClip s;
+            s.id = QStringLiteral("st-%1").arg(i);
+            s.relativePath = QStringLiteral("stickers/s.png");
+            s.timing = {i * 5.0, 3.0};
+            stickers.push_back(s);
+        }
+        StickerTransitionTrack stickerTrack(stickers);
+        const auto sampleMid = stickerTrack.sample(1001.0);
+        QCOMPARE(sampleMid.stickers.size(), 1);
+        QCOMPARE(sampleMid.stickers.first().clip.id, QStringLiteral("st-200"));
+        QVERIFY(stickerTrack.sample(1004.0).stickers.isEmpty());
+
+        // 3. Playback ticks must NOT trigger Inspector stateChanged() flood.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString savedDir = dir.filePath(QStringLiteral("saved"));
+        const QString workDir = dir.filePath(QStringLiteral("work"));
+        QDir().mkpath(savedDir);
+        QDir().mkpath(workDir);
+        const QString pkg = createTestProjectPackage(savedDir, QStringLiteral("PerfPkg"), false);
+        QSettings settings(dir.filePath(QStringLiteral("perf.ini")), QSettings::IniFormat);
+        AppPreferences prefs(&settings);
+        EditorWindowController::Dependencies deps;
+        deps.autosaveDelay = std::chrono::milliseconds(50);
+        deps.prepareMedia = [](const EditorMediaRequest &req, const std::function<bool()> &) {
+            return fakePreparedPayload(req, 10.0, false, true);
+        };
+        deps.transportFactory = [](const EditorPreparedMedia &, EditorPlaybackRole, bool)
+            -> std::optional<EditorPlaybackItem> {
+            return EditorPlaybackItem{std::make_shared<ScriptedTransport>(),
+                                      std::make_shared<ScriptedVideoOutput>()};
+        };
+        EditorWindowController editor(&prefs, workDir, std::move(deps));
+        editor.openProject(pkg);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.isOpen(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(editor.canPlay(), 5000);
+
+        auto *insp = editor.inspector();
+        QVERIFY(insp != nullptr);
+        QSignalSpy stateSpy(insp, &EditorInspectorController::stateChanged);
+        for (double t = 0.5; t <= 8.5; t += 0.5)
+            editor.seekTo(t);
+        QCOMPARE(stateSpy.count(), 0);
+    }
 };
 
 QTEST_MAIN(EditorWindowTests)

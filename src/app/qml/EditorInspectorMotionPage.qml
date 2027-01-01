@@ -211,7 +211,7 @@ Column {
                         enterDuration: insp.zoom.enterDuration || 0.7
                         exitDuration: insp.zoom.exitDuration || 0.7
                         startTime: insp.zoom.startTime || 0
-                        playbackTime: editor.outputTime
+                        playbackTime: visible ? editor.outputTime : 0
                         accentColor: theme.trackZoomFill
                         surfaceColor: theme.panelSurface
                         chromeColor: theme.chrome

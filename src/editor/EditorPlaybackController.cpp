@@ -692,6 +692,13 @@ void EditorPlaybackController::setLoopPlaybackEnabled(bool enabled) {
     emit stateChanged();
 }
 
+void EditorPlaybackController::setSeekAutoPlayEnabled(bool enabled) {
+    if (m_seekAutoPlayEnabled == enabled)
+        return;
+    m_seekAutoPlayEnabled = enabled;
+    emit stateChanged();
+}
+
 // The controller owns editing playback only; export has its own readers.
 void EditorPlaybackController::setPreviewActive(bool active) {
     if (active == m_isPreviewActive)
@@ -791,7 +798,13 @@ void EditorPlaybackController::seek(double requestedTime, bool pausing, bool res
     resetPlaybackAnchor(target);
     advanceDiscontinuity();
     QPointer<EditorPlaybackController> self(this);
-    m_primaryPlayer->seek(target, 0, 0,
+    // Allow fast O(1) keyframe seek on 4K/8K jumps:
+    // - Playing / resume jumps land immediately on the keyframe and lock A/V clock.
+    // - Paused jumps with loadsPausedFrame land immediately on the keyframe (~15ms)
+    //   and then refreshPausedFrames() refines to the exact frame asynchronously.
+    const double seekTolerance =
+        (resumeAfterCompletion || !pausing || loadsPausedFrame) ? 0.25 : 0.0;
+    m_primaryPlayer->seek(target, seekTolerance, seekTolerance,
                           [self, requestedSeek, requestedGeneration, target, resumeAfterCompletion,
                            loadsPausedFrame](bool finished) {
                               if (!self)
@@ -808,8 +821,12 @@ void EditorPlaybackController::seek(double requestedTime, bool pausing, bool res
                                   emit c.framesChanged();
                               if (!finished)
                                   return;
-                              c.setLatestOutputTime(target);
-                              c.resetPlaybackAnchor(target);
+                              const double landed =
+                                  ((resumeAfterCompletion || c.m_isPlaying) && c.m_primaryPlayer)
+                                      ? c.m_primaryPlayer->currentTime()
+                                      : target;
+                              c.setLatestOutputTime(landed);
+                              c.resetPlaybackAnchor(landed);
                               if (resumeAfterCompletion) {
                                   c.startPlaybackFromCurrentPosition();
                               } else if (!c.m_isPlaying) {
@@ -1176,7 +1193,7 @@ void EditorPlaybackController::endScrubbing() {
     const double finalTime = m_scrubSeekCoalescer.pendingTarget.value_or(m_latestOutputTime);
     m_scrubIsActive = false;
     cancelScrubScheduling();
-    seek(finalTime, true, false, true);
+    seek(finalTime, true, m_seekAutoPlayEnabled, !m_seekAutoPlayEnabled);
 }
 
 void EditorPlaybackController::scheduleScrubSeekIfNeeded() {
@@ -1191,10 +1208,10 @@ void EditorPlaybackController::scheduleScrubSeekIfNeeded() {
     m_primarySeekIsPending = true;
     m_scrubSeekInFlight = true;
     QPointer<EditorPlaybackController> self(this);
-    // At most one seek in flight; cancel-and-seek at a fixed interval starves
-    // the decoder on dense recordings.
-    m_primaryPlayer->seek(*target, 0, 0, [self, session, generation, token,
-                                          target = *target](bool finished) {
+    // At most one seek in flight; use keyframe-tolerant scrubbing so 4K/8K videos
+    // respond instantaneously while dragging, with exact frame landing on scrub end.
+    m_primaryPlayer->seek(*target, 0.5, 0.5, [self, session, generation, token,
+                                              target = *target](bool finished) {
         if (!self)
             return;
         auto &c = *self;
@@ -1265,7 +1282,7 @@ void EditorPlaybackController::endHoverPreview(bool restoreTransport) {
         m_endpoints ? std::optional(m_endpoints->generation) : std::nullopt;
     m_primaryPlayer->cancelPendingSeeks();
     QPointer<EditorPlaybackController> self(this);
-    m_primaryPlayer->seek(target, 0, 0,
+    m_primaryPlayer->seek(target, 0.25, 0.25,
                           [self, requestedSeek, requestedGeneration, target](bool finished) {
                               if (!self)
                                   return;
@@ -1309,8 +1326,8 @@ void EditorPlaybackController::performHoverSeek(double target) {
         m_cameraPlayer->cancelPendingSeeks();
     m_primaryPlayer->cancelPendingSeeks();
     QPointer<EditorPlaybackController> self(this);
-    m_primaryPlayer->seek(target, 0, 0, [self, requestedHoverGeneration, requestedSeek,
-                                         requestedGeneration, target](bool finished) {
+    m_primaryPlayer->seek(target, 0.5, 0.5, [self, requestedHoverGeneration, requestedSeek,
+                                             requestedGeneration, target](bool finished) {
         if (!self)
             return;
         auto &c = *self;

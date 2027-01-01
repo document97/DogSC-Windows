@@ -31,6 +31,10 @@
 #include <QTimer>
 #include <memory>
 #include <mutex>
+#ifdef Q_OS_WIN
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#endif
 
 namespace {
 // image://appicon/<executable path>: the icon the shell shows for a program.
@@ -117,10 +121,42 @@ std::optional<quint32> displayIdUnder(QWindow *window) {
             return display.id;
     return std::nullopt;
 }
+#ifdef Q_OS_WIN
+bool hasActiveWindowsHdrDisplay() {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory)
+        return false;
+    for (UINT ai = 0;; ++ai) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(ai, &adapter) == DXGI_ERROR_NOT_FOUND)
+            break;
+        if (!adapter)
+            continue;
+        for (UINT oi = 0;; ++oi) {
+            Microsoft::WRL::ComPtr<IDXGIOutput> output;
+            if (adapter->EnumOutputs(oi, &output) == DXGI_ERROR_NOT_FOUND)
+                break;
+            Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
+            if (output && SUCCEEDED(output.As(&output6)) && output6) {
+                DXGI_OUTPUT_DESC1 desc1{};
+                if (SUCCEEDED(output6->GetDesc1(&desc1)) &&
+                    desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+#endif
 } // namespace
 
 int main(int argc, char *argv[]) {
+#ifdef Q_OS_WIN
+    if (qEnvironmentVariableIsEmpty("QSG_RHI_HDR") && hasActiveWindowsHdrDisplay())
+        qputenv("QSG_RHI_HDR", "scrgb");
+#endif
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
+    QQuickWindow::setDefaultAlphaBuffer(true);
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("DogSC"));
     app.setOrganizationName(QStringLiteral("DogSC"));

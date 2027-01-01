@@ -392,8 +392,9 @@ void EditorCanvasInteractionController::bind(EditorStore *store, EditorMediaSess
     }
     if (m_playback) {
         connect(m_playback, &EditorPlaybackController::timelineChanged, this,
-                [this](const EditorPlaybackTimelineSnapshot &) { refreshScene(); });
+                &EditorCanvasInteractionController::onPlaybackTimelineChanged);
     }
+    m_wasPlaying = m_playback && m_playback->isPlaying();
     refreshScene();
 }
 
@@ -405,6 +406,8 @@ void EditorCanvasInteractionController::unbind() {
     m_store = nullptr;
     m_media = nullptr;
     m_playback = nullptr;
+    m_trackCache.reset();
+    m_wasPlaying = false;
     m_scene.reset();
     m_screenTarget.clear();
     m_cameraTarget.clear();
@@ -415,6 +418,16 @@ void EditorCanvasInteractionController::unbind() {
     m_linearFocusTarget.clear();
     m_quickBar.clear();
     emit overlayChanged();
+}
+
+void EditorCanvasInteractionController::onPlaybackTimelineChanged(
+    const EditorPlaybackTimelineSnapshot &snapshot) {
+    if (snapshot.isPlaying && m_activeDragKind == ActiveDragKind::none) {
+        m_wasPlaying = true;
+        return;
+    }
+    m_wasPlaying = false;
+    refreshScene();
 }
 
 void EditorCanvasInteractionController::updateViewportSize(QSizeF canvasPointSize) {
@@ -548,14 +561,24 @@ void EditorCanvasInteractionController::refreshScene() {
         return;
     }
 
+    const QVariantMap prevScreen = m_screenTarget;
+    const QVariantMap prevCamera = m_cameraTarget;
+    const QVariantList prevMosaics = m_mosaicTargets;
+    const QVariantList prevStickers = m_stickerTargets;
+    const QVariantList prevVideos = m_videoOverlayTargets;
+    const QVariantList prevAnimations = m_animationTargets;
+    const QVariantMap prevLinearFocus = m_linearFocusTarget;
+    const QVariantMap prevFocusPuck = m_focusPuckTarget;
+    const QVariantMap prevReadout = m_dragReadout;
+    const QVariantMap prevQuickBar = m_quickBar;
+
     const auto &project = m_store->previewProject();
     const double t = m_playback ? m_playback->outputTime() : 0.0;
     const double dur = m_media ? m_media->outputDuration() : 0.0;
 
-    ZoomTrack zoomTrack(project.timeline.zoomClips, dur > 0 ? std::optional(dur) : std::nullopt);
-    ScreenMotionTrack screenTrack(project.timeline.screenMotionClips);
-    CameraMotionTrack cameraTrack(project.timeline.cameraMotionClips);
-    StickerTransitionTrack stickerTrack(project.timeline.stickerClips);
+    if (!m_trackCache)
+        m_trackCache = std::make_unique<EditorCanvasPlaybackTrackCache>(project);
+    const auto tracks = m_trackCache->tracks(project, dur);
 
     FrameSceneRequest req;
     req.time = t;
@@ -564,10 +587,14 @@ void EditorCanvasInteractionController::refreshScene() {
     req.sourceAspectRatio = m_owner->sourceAspectRatio();
     if (m_media && m_media->cameraDisplaySize())
         req.cameraSourceSize = m_media->cameraDisplaySize();
-    req.zoomTrack = &zoomTrack;
-    req.screenMotionTrack = &screenTrack;
-    req.cameraMotionTrack = &cameraTrack;
-    req.stickerTrack = &stickerTrack;
+    req.zoomTrack = &tracks->zoom;
+    req.screenMotionTrack = &tracks->screenMotion;
+    req.cameraMotionTrack = &tracks->cameraMotion;
+    req.stickerTrack = &tracks->stickers;
+    req.mosaicTrack = &tracks->mosaics;
+    req.videoOverlayTrack = &tracks->videoOverlays;
+    req.animationTrack = &tracks->animations;
+    req.subtitleTrack = &tracks->subtitles;
 
     m_scene = evaluateFrameScene(project, req);
     const auto &scene = *m_scene;
@@ -1070,7 +1097,13 @@ void EditorCanvasInteractionController::refreshScene() {
         break;
     }
 
-    emit overlayChanged();
+    if (m_screenTarget != prevScreen || m_cameraTarget != prevCamera ||
+        m_mosaicTargets != prevMosaics || m_stickerTargets != prevStickers ||
+        m_videoOverlayTargets != prevVideos || m_animationTargets != prevAnimations ||
+        m_linearFocusTarget != prevLinearFocus || m_focusPuckTarget != prevFocusPuck ||
+        m_dragReadout != prevReadout || m_quickBar != prevQuickBar) {
+        emit overlayChanged();
+    }
 }
 
 EditorCanvasEditScope EditorCanvasInteractionController::activeScreenScope() const {

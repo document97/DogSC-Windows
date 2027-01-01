@@ -108,50 +108,70 @@ Item {
                     }
                 }
 
-                // Zoom batch quick controls
-                Row {
-                    visible: insp.batchSelectionKind === "zoom"
+                // Homogeneous multi-selection quick batch chips (styled to match DogSC theme)
+                Flow {
+                    width: parent.width
                     spacing: 6
-                    Button { text: "1.4×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.4) }
-                    Button { text: "1.8×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.8) }
-                    Button { text: "2.2×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 2.2) }
-                    Button { text: qsTr("景深"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("focusBlur", 0.45) }
-                }
-
-                // Screen 3D batch quick controls
-                Row {
-                    visible: insp.batchSelectionKind === "screenMotion"
-                    spacing: 6
-                    Button { text: "1.0×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.0) }
-                    Button { text: "1.2×"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("scale", 1.2) }
-                    Button { text: qsTr("倾角 12°"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("tiltY", 12.0) }
-                    Button { text: qsTr("景深"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("focusBlur", 0.4) }
-                }
-
-                // Sticker / Video batch quick controls
-                Row {
-                    visible: insp.batchSelectionKind === "sticker" || insp.batchSelectionKind === "video"
-                    spacing: 6
-                    Button { text: "50%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("opacity", 0.5) }
-                    Button { text: "100%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("opacity", 1.0) }
-                    Button { text: qsTr("圆角 16"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("cornerRadius", 16.0) }
-                }
-
-                // Audio batch quick controls
-                Row {
-                    visible: insp.batchSelectionKind === "audio"
-                    spacing: 6
-                    Button { text: "50%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("volume", 0.5) }
-                    Button { text: "100%"; font.pixelSize: 11; onClicked: insp.applyBatchProperty("volume", 1.0) }
-                    Button { text: qsTr("淡入 0.5s"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("fadeIn", 0.5) }
-                }
-
-                // Camera motion batch quick controls
-                Row {
-                    visible: insp.batchSelectionKind === "cameraMotion"
-                    spacing: 6
-                    Button { text: qsTr("小画幅"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("size", 0.24) }
-                    Button { text: qsTr("大画幅"); font.pixelSize: 11; onClicked: insp.applyBatchProperty("size", 0.42) }
+                    Repeater {
+                        model: {
+                            if (insp.batchSelectionKind === "zoom")
+                                return [
+                                    { label: "1.4×", prop: "scale", val: 1.4 },
+                                    { label: "1.8×", prop: "scale", val: 1.8 },
+                                    { label: "2.2×", prop: "scale", val: 2.2 },
+                                    { label: qsTr("景深"), prop: "focusBlur", val: 0.45 }
+                                ]
+                            if (insp.batchSelectionKind === "screenMotion")
+                                return [
+                                    { label: "1.0×", prop: "scale", val: 1.0 },
+                                    { label: "1.2×", prop: "scale", val: 1.2 },
+                                    { label: qsTr("倾角 12°"), prop: "tiltY", val: 12.0 },
+                                    { label: qsTr("景深"), prop: "focusBlur", val: 0.4 }
+                                ]
+                            if (insp.batchSelectionKind === "sticker" || insp.batchSelectionKind === "video")
+                                return [
+                                    { label: "50%", prop: "opacity", val: 0.5 },
+                                    { label: "100%", prop: "opacity", val: 1.0 },
+                                    { label: qsTr("圆角 16"), prop: "cornerRadius", val: 16.0 }
+                                ]
+                            if (insp.batchSelectionKind === "audio")
+                                return [
+                                    { label: "50%", prop: "volume", val: 0.5 },
+                                    { label: "100%", prop: "volume", val: 1.0 },
+                                    { label: qsTr("淡入 0.5s"), prop: "fadeIn", val: 0.5 }
+                                ]
+                            if (insp.batchSelectionKind === "cameraMotion")
+                                return [
+                                    { label: qsTr("小画幅"), prop: "size", val: 0.24 },
+                                    { label: qsTr("大画幅"), prop: "size", val: 0.42 }
+                                ]
+                            return []
+                        }
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: chipLbl.implicitWidth + 16
+                            height: 24
+                            radius: 7
+                            color: Qt.alpha(theme.chrome, chipMa.pressed ? 0.16 : chipMa.containsMouse ? 0.11 : 0.06)
+                            border.width: 1
+                            border.color: Qt.alpha(theme.chrome, 0.10)
+                            Text {
+                                id: chipLbl
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.family: theme.fontFamily
+                                font.pixelSize: 11
+                                color: theme.primaryText
+                            }
+                            MouseArea {
+                                id: chipMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: insp.applyBatchProperty(modelData.prop, modelData.val)
+                            }
+                        }
+                    }
                 }
             }
         }

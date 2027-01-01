@@ -746,6 +746,54 @@ Column {
                     }
                 }
 
+                // Current live/static desktop wallpaper capture (supports Wallpaper Engine, Lively, etc.)
+                Row {
+                    width: parent.width
+                    spacing: 6
+                    Rectangle {
+                        width: Math.floor((parent.width - 6) / 2); height: 30; radius: 8
+                        color: Qt.alpha(theme.chrome, curStaticMa.containsMouse && !insp.capturingDesktopWallpaper ? 0.11 : 0.06)
+                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.10)
+                        opacity: insp.capturingDesktopWallpaper ? 0.55 : 1.0
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("当前壁纸（静态）")
+                            font.family: theme.fontFamily; font.pointSize: 8.25; color: theme.primaryText
+                        }
+                        MouseArea {
+                            id: curStaticMa; anchors.fill: parent; hoverEnabled: true
+                            enabled: !insp.capturingDesktopWallpaper
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: insp.captureCurrentDesktopWallpaperStatic()
+                        }
+                    }
+                    Rectangle {
+                        width: parent.width - Math.floor((parent.width - 6) / 2) - 6; height: 30; radius: 8
+                        color: Qt.alpha(theme.chrome, curDynMa.containsMouse && !insp.capturingDesktopWallpaper ? 0.11 : 0.06)
+                        border.width: 1; border.color: Qt.alpha(theme.chrome, 0.10)
+                        opacity: insp.capturingDesktopWallpaper ? 0.55 : 1.0
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("当前壁纸（动态）")
+                            font.family: theme.fontFamily; font.pointSize: 8.25; color: theme.primaryText
+                        }
+                        MouseArea {
+                            id: curDynMa; anchors.fill: parent; hoverEnabled: true
+                            enabled: !insp.capturingDesktopWallpaper
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: insp.captureCurrentDesktopWallpaperDynamic()
+                        }
+                    }
+                }
+
+                Text {
+                    visible: insp.desktopWallpaperCaptureStatus.length > 0
+                    width: parent.width
+                    text: insp.desktopWallpaperCaptureStatus
+                    font.family: theme.fontFamily; font.pointSize: 8; color: theme.platinumAccent
+                    wrapMode: Text.WordWrap
+                }
+
                 // Signature expanding wallpaper slice accordion (EditorWallpaperAccordion.swift).
                 EditorWallpaperAccordion {
                     visible: !root.showAllWallpapers && insp.wallpaperGroups.length > 0

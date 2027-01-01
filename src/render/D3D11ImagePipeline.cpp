@@ -593,10 +593,14 @@ struct D3D11ImagePipeline::Impl {
         bool inUse = false;
     };
     std::vector<UploadSlot> uploads;
-    // Reused DEFAULT B8G8R8A8_UNORM_SRGB textures for GPU-to-GPU CopyResource from shared frames.
+    // Reused DEFAULT textures (B8G8R8A8_UNORM_SRGB or R16G16B16A16_FLOAT) for GPU-to-GPU CopyResource.
     struct SharedCopySlot {
         GpuImage image;
+        DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
         bool inUse = false;
+        quint64 surfaceId = 0;
+        quint64 frameSerial = 0;
+        quint64 lastUsedFrame = 0;
     };
     std::vector<SharedCopySlot> sharedCopies;
     // Bounded cache of OpenSharedResource handles keyed by producer surfaceId.
@@ -1011,9 +1015,14 @@ void D3D11ImagePipeline::beginFrame() {
     }
     if (d->uploads.size() > 8)
         d->uploads.erase(d->uploads.begin(), d->uploads.begin() + qsizetype(d->uploads.size() - 8));
-    if (d->sharedCopies.size() > 8)
+    if (d->sharedCopies.size() > 12) {
+        std::stable_sort(d->sharedCopies.begin(), d->sharedCopies.end(),
+                         [](const Impl::SharedCopySlot &a, const Impl::SharedCopySlot &b) {
+                             return a.lastUsedFrame < b.lastUsedFrame;
+                         });
         d->sharedCopies.erase(d->sharedCopies.begin(),
-                              d->sharedCopies.begin() + qsizetype(d->sharedCopies.size() - 8));
+                              d->sharedCopies.begin() + qsizetype(d->sharedCopies.size() - 12));
+    }
     constexpr quint64 maxSharedIdleFrames = 60;
     d->sharedImports.erase(
         std::remove_if(d->sharedImports.begin(), d->sharedImports.end(),
@@ -1084,7 +1093,7 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
             return {};
         ComPtr<IDXGIKeyedMutex> keyedMutex;
         (void)tex.As(&keyedMutex);
-        constexpr size_t maxSharedImports = 16;
+        constexpr size_t maxSharedImports = 32;
         if (d->sharedImports.size() >= maxSharedImports) {
             auto oldest = std::min_element(
                 d->sharedImports.begin(), d->sharedImports.end(),
@@ -1099,14 +1108,39 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
         opened = tex.Get();
         openedMutex = keyedMutex.Get();
     }
+    D3D11_TEXTURE2D_DESC openedDesc{};
+    opened->GetDesc(&openedDesc);
+    const DXGI_FORMAT copyFormat = (openedDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+                                       ? DXGI_FORMAT_R16G16B16A16_FLOAT
+                                       : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     GpuImage copy;
     Impl::SharedCopySlot *copySlot = nullptr;
-    for (auto &slot : d->sharedCopies) {
-        if (!slot.inUse && slot.image.size == frame.size) {
-            slot.inUse = true;
-            copy = slot.image;
-            copySlot = &slot;
-            break;
+    bool cacheHit = false;
+    if (frame.frameSerial != 0) {
+        for (auto &slot : d->sharedCopies) {
+            if (slot.image.view && slot.image.size == frame.size && slot.format == copyFormat &&
+                slot.surfaceId == frame.surfaceId && slot.frameSerial == frame.frameSerial) {
+                slot.inUse = true;
+                slot.lastUsedFrame = d->frameGeneration;
+                copy = slot.image;
+                copySlot = &slot;
+                cacheHit = true;
+                break;
+            }
+        }
+    }
+    if (!cacheHit) {
+        Impl::SharedCopySlot *lru = nullptr;
+        for (auto &slot : d->sharedCopies) {
+            if (!slot.inUse && slot.image.size == frame.size && slot.format == copyFormat) {
+                if (!lru || slot.lastUsedFrame < lru->lastUsedFrame)
+                    lru = &slot;
+            }
+        }
+        if (lru) {
+            lru->inUse = true;
+            copy = lru->image;
+            copySlot = lru;
         }
     }
     if (!copy.view) {
@@ -1115,7 +1149,7 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
         desc.Height = UINT(frame.size.height());
         desc.MipLevels = 1;
         desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        desc.Format = copyFormat;
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1123,21 +1157,31 @@ GpuImage D3D11ImagePipeline::importSharedFrame(const SharedGpuFrame &frame) {
         checked(d->device->CreateTexture2D(&desc, nullptr, &copy.texture), "SharedCopyTexture");
         checked(d->device->CreateShaderResourceView(copy.texture.Get(), nullptr, &copy.view),
                 "SharedCopyView");
-        d->sharedCopies.push_back({copy, true});
+        d->sharedCopies.push_back({copy, copyFormat, true, 0, 0, d->frameGeneration});
         copySlot = &d->sharedCopies.back();
     }
-    if (openedMutex) {
-        const HRESULT acquireHr = openedMutex->AcquireSync(0, 100);
-        if (acquireHr != S_OK) {
-            if (copySlot)
-                copySlot->inUse = false;
-            return {};
+    if (!cacheHit) {
+        if (openedMutex) {
+            const HRESULT acquireHr = openedMutex->AcquireSync(0, 100);
+            if (acquireHr != S_OK) {
+                if (copySlot) {
+                    copySlot->inUse = false;
+                    copySlot->surfaceId = 0;
+                    copySlot->frameSerial = 0;
+                }
+                return {};
+            }
+            d->context->CopyResource(copy.texture.Get(), opened);
+            d->context->Flush();
+            openedMutex->ReleaseSync(0);
+        } else {
+            d->context->CopyResource(copy.texture.Get(), opened);
         }
-        d->context->CopyResource(copy.texture.Get(), opened);
-        d->context->Flush();
-        openedMutex->ReleaseSync(0);
-    } else {
-        d->context->CopyResource(copy.texture.Get(), opened);
+        if (copySlot) {
+            copySlot->surfaceId = frame.surfaceId;
+            copySlot->frameSerial = frame.frameSerial;
+            copySlot->lastUsedFrame = d->frameGeneration;
+        }
     }
     auto target = d->pooled(copy.size, {});
     auto p = params(target);
@@ -1290,6 +1334,7 @@ void D3D11ImagePipeline::present(const GpuImage &source, ID3D11Texture2D *textur
     target.texture = texture;
     const bool srgb = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                       desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    const bool linearFloat = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     D3D11_RENDER_TARGET_VIEW_DESC rtv{};
     rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     rtv.Format = desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM
@@ -1299,9 +1344,9 @@ void D3D11ImagePipeline::present(const GpuImage &source, ID3D11Texture2D *textur
     const QRect area(QPoint(), target.size);
     target.premultiplied = true;
     auto p = params(target);
-    p.options[3] = srgb ? readbackMode : presentMode;
-    if (srgb) {
-        // An sRGB view encodes; keep premultiplied output for the scene graph.
+    p.options[3] = (srgb || linearFloat) ? readbackMode : presentMode;
+    if (srgb || linearFloat) {
+        // An sRGB view encodes and an RGBA16F scRGB target expects linear extended values directly.
         p.options[3] = layerMode;
         rect(p.rect, {0, 0, double(area.width()), double(area.height())});
         rect(p.source, {0, 0, 1, 1});

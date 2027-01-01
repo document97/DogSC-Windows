@@ -119,16 +119,20 @@ Item {
     }
 
     // Viewport state synchronized with the horizontal Flickable.
+    // Left/right breathing room makes selecting the exact head (00:00.00) and tail effortless.
     readonly property real viewportW: Math.max(trackScroll.width, 1)
+    readonly property real trackPadLeft: 20
+    readonly property real trackPadRight: 28
     readonly property real docWidth: Math.max(Math.round(viewportW * tl.zoom), viewportW)
+    readonly property real trackSpanW: Math.max(docWidth - trackPadLeft - trackPadRight, 1)
     readonly property real visStartFrac: docWidth > 0 ? Math.min(Math.max(trackScroll.contentX / docWidth, 0), 1) : 0
     readonly property real visWidthFrac: docWidth > 0 ? Math.min(Math.max(viewportW / docWidth, 0), 1) : 1
 
     function timeForDocX(x) {
-        return Math.min(Math.max(x / Math.max(docWidth, 1), 0), 1) * tl.duration
+        return Math.min(Math.max((x - trackPadLeft) / Math.max(trackSpanW, 1), 0), 1) * tl.duration
     }
     function docXForTime(t) {
-        return Math.min(Math.max(t / duration, 0), 1) * docWidth
+        return trackPadLeft + Math.min(Math.max(t / duration, 0), 1) * trackSpanW
     }
     function hitTestClip(list, docX) {
         if (!list || list.length === 0) return null
@@ -234,8 +238,7 @@ Item {
                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: tl.freezeAtPlayhead()
                     }
-                    ToolTip.visible: freezeArea.containsMouse
-                    ToolTip.text: qsTr("在播放头处定格")
+                    ToolTipText { hovered: freezeArea.containsMouse; text: qsTr("在播放头处定格") }
                 }
                 // Trim before (Q).
                 Item {
@@ -269,8 +272,7 @@ Item {
                     Rectangle { anchors.fill: parent; radius: 7; color: Qt.alpha(theme.chrome, mkAddArea.pressed ? 0.12 : mkAddArea.containsMouse ? 0.07 : 0) }
                     AppLineIcon { anchors.centerIn: parent; width: 14; height: 14; kind: "pin"; color: theme.secondaryText }
                     MouseArea { id: mkAddArea; anchors.fill: parent; hoverEnabled: true; enabled: tl.duration > 0; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: tl.addSourceAwareMarkerAtPlayhead() }
-                    ToolTip.visible: mkAddArea.containsMouse
-                    ToolTip.text: qsTr("在播放头添加源感知标记")
+                    ToolTipText { hovered: mkAddArea.containsMouse; text: qsTr("在播放头添加源感知标记") }
                 }
 
                 // Voiceover record / stop toggle.
@@ -294,8 +296,7 @@ Item {
                         id: voArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: tl.voiceoverRecording ? tl.stopVoiceoverRecording() : tl.startVoiceoverRecording()
                     }
-                    ToolTip.visible: voArea.containsMouse
-                    ToolTip.text: tl.voiceoverRecording ? qsTr("停止录制并生成旁白片段") : qsTr("边看画面边补录旁白")
+                    ToolTipText { hovered: voArea.containsMouse; text: tl.voiceoverRecording ? qsTr("停止录制并生成旁白片段") : qsTr("边看画面边补录旁白") }
                 }
 
                 Item { width: 10; height: 28; Rectangle { anchors.centerIn: parent; width: 1; height: 14; color: theme.hairline } }
@@ -832,10 +833,13 @@ Item {
                             property string renameInitialText: ""
 
                             TimelineRulerItem {
-                                anchors.fill: parent
+                                x: root.trackPadLeft
+                                y: 0
+                                width: root.trackSpanW
+                                height: parent.height
                                 duration: tl.duration
-                                visibleStart: trackScroll.contentX
-                                visibleEnd: trackScroll.contentX + trackScroll.width
+                                visibleStart: Math.max(0, trackScroll.contentX - root.trackPadLeft)
+                                visibleEnd: Math.max(0, trackScroll.contentX + trackScroll.width - root.trackPadLeft)
                                 tickColor: Qt.alpha(theme.chrome, 0.25)
                                 textColor: theme.tertiaryText
                                 markers: tl.recordingMarkers
@@ -1027,20 +1031,42 @@ Item {
                                     TextField {
                                         id: markerRenameInput
                                         width: 146
+                                        height: 28
                                         placeholderText: qsTr("输入标记名称…")
+                                        placeholderTextColor: theme.tertiaryText
+                                        color: theme.primaryText
+                                        selectionColor: Qt.alpha(theme.platinumAccent, 0.35)
+                                        selectedTextColor: theme.primaryText
                                         font.family: theme.fontFamily
                                         font.pixelSize: 11
+                                        leftPadding: 8
+                                        rightPadding: 8
+                                        background: Rectangle {
+                                            radius: 6
+                                            color: theme.controlWell
+                                            border.width: 1
+                                            border.color: markerRenameInput.activeFocus ? theme.platinumAccent : theme.controlBorder
+                                        }
                                         onAccepted: {
                                             tl.renameMarker(rulerBand.renameMarkerId, text)
                                             markerRenamePopup.close()
                                         }
                                     }
-                                    Button {
-                                        text: qsTr("确定")
-                                        font.pixelSize: 11
-                                        onClicked: {
-                                            tl.renameMarker(rulerBand.renameMarkerId, markerRenameInput.text)
-                                            markerRenamePopup.close()
+                                    Rectangle {
+                                        width: 48; height: 28; radius: 6
+                                        color: markerOkMa.containsMouse ? Qt.alpha(theme.platinumAccent, 0.90) : theme.platinumAccent
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: qsTr("确定")
+                                            font.family: theme.fontFamily; font.pixelSize: 11; font.weight: Font.Medium
+                                            color: theme.panelRaised
+                                        }
+                                        MouseArea {
+                                            id: markerOkMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                tl.renameMarker(rulerBand.renameMarkerId, markerRenameInput.text)
+                                                markerRenamePopup.close()
+                                            }
                                         }
                                     }
                                 }
@@ -1092,16 +1118,20 @@ Item {
                                         revision: tl.filmstripRevision
                                     }
 
-                                    // Merged audio waveform strip.
+                                    // Merged audio waveform strip (viewport-clipped so FBO width stays O(viewport)).
                                     TimelineWaveformItem {
-                                        visible: tl.hasAudioWaveforms
-                                        x: 1
+                                        readonly property real fullW: Math.max(parent.width - 2, 0)
+                                        readonly property real visL: Math.min(Math.max(trackScroll.contentX - segItem.x - 1, 0), fullW)
+                                        readonly property real visU: Math.min(Math.max(trackScroll.contentX + trackScroll.width - segItem.x - 1, visL), fullW)
+                                        readonly property real visW: Math.max(visU - visL, 0)
+                                        visible: tl.hasAudioWaveforms && visW > 0.5
+                                        x: 1 + visL
                                         y: tl.usesWaveformClips ? 2 : parent.height - 21
-                                        width: Math.max(parent.width - 2, 0)
+                                        width: visW
                                         height: tl.usesWaveformClips ? Math.max(parent.height - 4, 0) : 20
                                         controller: tl
-                                        outputStart: segItem.modelData.outputStart
-                                        outputDuration: segItem.modelData.outputDuration
+                                        outputStart: segItem.modelData.outputStart + (fullW > 0 ? segItem.modelData.outputDuration * (visL / fullW) : 0)
+                                        outputDuration: fullW > 0 ? segItem.modelData.outputDuration * (visW / fullW) : 0
                                         expansion: tl.usesWaveformClips ? 1.0 : 0.0
                                         waveColor: theme.waveformInk
                                         revision: tl.waveformRevision
@@ -2119,6 +2149,7 @@ Item {
                                     y: 4
                                     width: Math.max(root.docXForTime(modelData.endTime) - x0, 14)
                                     height: root.laneH - 8
+                                    visible: (x0 + width >= trackScroll.contentX - 160) && (x0 <= trackScroll.contentX + trackScroll.width + 160)
                                     z: modelData.selected ? 5 : 2
 
                                     Rectangle {

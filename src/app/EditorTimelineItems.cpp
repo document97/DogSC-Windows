@@ -48,23 +48,32 @@ void TimelineRulerItem::paint(QPainter *painter) {
     painter->setFont(font);
 
     const auto layers = EditorTimelineRuler::scaleLayers(m_duration, w, 128.0);
-    for (const auto &layer : layers) {
+    if (!layers.isEmpty()) {
+        // Render only the single dominant scale layer so adjacent 1/2/5 steps (e.g. 20s vs 50s)
+        // never crossfade colliding labels like 00:40.00 / 00:50.00 / 01:00.00.
+        const auto &dominant =
+            (layers.size() >= 2 && layers[1].opacity > layers[0].opacity) ? layers[1] : layers[0];
         const auto ticks = EditorTimelineRuler::visibleTicks(
-            layer.majorStep, m_duration, w, m_visibleStart, m_visibleEnd);
+            dominant.majorStep, m_duration, w, m_visibleStart, m_visibleEnd);
+        const QFontMetricsF fm(font);
+        double lastLabelRight = -1e9;
         for (const auto &tick : ticks) {
             const double x = std::clamp(tick.time / m_duration, 0.0, 1.0) * w;
             QColor tc = m_tickColor;
-            tc.setAlphaF(float(tc.alphaF() * layer.opacity * (tick.isMajor ? 1.0 : 0.55)));
+            tc.setAlphaF(float(tc.alphaF() * (tick.isMajor ? 1.0 : 0.55)));
             painter->setPen(QPen(tc, 1.0));
             const double tickH = tick.isMajor ? 9.0 : 5.0;
             painter->drawLine(QPointF(x, h - tickH), QPointF(x, h));
             if (tick.isMajor) {
-                QColor lc = m_textColor;
-                lc.setAlphaF(float(lc.alphaF() * layer.opacity));
-                painter->setPen(lc);
                 const QString label = EditorTransportFormat::timestamp(tick.time);
-                painter->drawText(QRectF(x + 4.0, 2.0, 72.0, h - 10.0),
-                                  Qt::AlignLeft | Qt::AlignVCenter, label);
+                const double labelW = fm.horizontalAdvance(label);
+                const double labelX = x + 4.0;
+                if (labelX >= lastLabelRight + 10.0 && labelX + labelW <= w + 24.0) {
+                    painter->setPen(m_textColor);
+                    painter->drawText(QRectF(labelX, 2.0, labelW + 6.0, h - 10.0),
+                                      Qt::AlignLeft | Qt::AlignVCenter, label);
+                    lastLabelRight = labelX + labelW;
+                }
             }
         }
     }
@@ -174,7 +183,7 @@ void TimelineFilmstripItem::setVisibleUpper(double v) {
 }
 void TimelineFilmstripItem::setRevision(int r) {
     if (m_revision == r) return;
-    m_revision = r; update(); emit changed();
+    m_revision = r; scheduleDecode(); update(); emit changed();
 }
 
 void TimelineFilmstripItem::scheduleDecode() {
@@ -207,26 +216,43 @@ void TimelineFilmstripItem::paint(QPainter *painter) {
     const auto &frames = liveFrames.isEmpty() ? m_fallbackFrames : liveFrames;
     const auto keys = frames.keys();
     const auto fallbackKeys = m_fallbackFrames.keys();
+    const double tileSpan =
+        (tiles.size() >= 2) ? std::abs(tiles[1].sample.timeValue - tiles[0].sample.timeValue)
+                            : m_sourceDuration;
+    const double maxLiveDelta = std::max(tileSpan * 0.65, 0.25);
+    const double maxFallbackDelta = std::max(tileSpan * 1.25, 0.5);
     painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
     for (const auto &tile : tiles) {
         const QRectF target(tile.origin, 0.0, tile.width + 0.5, height());
         auto nearest = TimelineFilmstrip::nearestTime(tile.sample.timeValue, keys);
         const QImage *imgPtr = nullptr;
-        if (nearest) {
+        if (nearest && std::abs(*nearest - tile.sample.timeValue) <= maxLiveDelta) {
             if (auto it = frames.constFind(*nearest); it != frames.cend() && !it.value().isNull())
                 imgPtr = &it.value();
         }
         if (!imgPtr) {
-            if (auto fb = TimelineFilmstrip::nearestTime(tile.sample.timeValue, fallbackKeys)) {
+            if (auto fb = TimelineFilmstrip::nearestTime(tile.sample.timeValue, fallbackKeys);
+                fb && std::abs(*fb - tile.sample.timeValue) <= maxFallbackDelta) {
                 if (auto it = m_fallbackFrames.constFind(*fb);
                     it != m_fallbackFrames.cend() && !it.value().isNull()) {
                     imgPtr = &it.value();
                 }
             }
         }
-        if (!imgPtr)
+        if (!imgPtr) {
+            painter->fillRect(target, QColor(28, 30, 34));
             continue;
-        painter->drawImage(target, *imgPtr);
+        }
+        const double imgAspect =
+            imgPtr->height() > 0 ? double(imgPtr->width()) / double(imgPtr->height()) : 1.0;
+        const double expectedWidth = height() * imgAspect;
+        if (expectedWidth > 1.0 && target.width() < expectedWidth - 1.0) {
+            const double cropFraction = std::clamp(target.width() / expectedWidth, 0.01, 1.0);
+            const QRectF src(0.0, 0.0, imgPtr->width() * cropFraction, imgPtr->height());
+            painter->drawImage(target, *imgPtr, src);
+        } else {
+            painter->drawImage(target, *imgPtr);
+        }
     }
 }
 

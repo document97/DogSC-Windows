@@ -208,6 +208,9 @@ class EditorPlaybackController : public QObject {
     bool loopPlaybackEnabled() const {
         return m_loopPlaybackEnabled;
     }
+    bool seekAutoPlayEnabled() const {
+        return m_seekAutoPlayEnabled;
+    }
     bool canPlay() const;
     bool scrubIsActive() const {
         return m_scrubIsActive;
@@ -233,6 +236,7 @@ class EditorPlaybackController : public QObject {
     void play();
     void setPlaybackRate(float rate);
     void setLoopPlaybackEnabled(bool enabled);
+    void setSeekAutoPlayEnabled(bool enabled);
     void setPreviewActive(bool active);
     void pause(bool revealingPlayhead = true);
     void seek(double time, bool pausing = true, bool resumeAfterCompletion = false,
@@ -344,5 +348,6 @@ class EditorPlaybackController : public QObject {
     bool m_isPreviewActive = true;
     float m_playbackRate = 1.0f;
     bool m_loopPlaybackEnabled = false;
+    bool m_seekAutoPlayEnabled = false;
 };
 } // namespace dogsc

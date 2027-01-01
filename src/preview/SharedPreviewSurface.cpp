@@ -365,13 +365,15 @@ void SharedPreviewSurface::renderCurrentFrame(std::optional<double> presentation
         }
     // An exact paused decode stays the live-output fallback: the controller
     // releases its picture at Play, and this bridges to the first resumed one.
-    if (m_usesPausedFrame && m_pausedScreenImage) {
+    const bool hasPausedScreen = m_usesPausedFrame && m_pausedScreenImage &&
+                                 !m_pausedScreenImage->isNull();
+    if (hasPausedScreen) {
         m_screenFrame = m_pausedScreenImage;
         m_screenGpuFrame.reset();
     }
     std::optional<QImage> screen;
     std::optional<SharedGpuFrame> screenGpu;
-    if (m_usesPausedFrame && m_pausedScreenImage) {
+    if (hasPausedScreen) {
         screen = m_pausedScreenImage;
     } else if (m_screenGpuFrame && m_screenGpuFrame->isValid()) {
         screenGpu = m_screenGpuFrame;

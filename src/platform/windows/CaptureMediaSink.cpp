@@ -32,9 +32,9 @@ LONGLONG ticks(double seconds) {
     return LONGLONG(std::llround(seconds * 1e7));
 }
 void tagColor(IMFMediaType *type) {
-    // Desktop SDR: BT.709 primaries and matrix with the sRGB transfer curve.
+    // Standard Rec.709 SDR (1-1-1) so players do not apply mismatched sRGB gamma curves.
     type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-    type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
+    type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
     type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
     type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
 }
@@ -395,13 +395,20 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
                            "无法转换视频帧"))
                 return false;
             m_processorInput = QSize(int(in.Width), int(in.Height));
-            D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{};
-            rgb.RGB_Range = 0; // full-range desktop RGB
-            D3D11_VIDEO_PROCESSOR_COLOR_SPACE yuv{};
-            yuv.YCbCr_Matrix = 1; // BT.709
-            yuv.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
-            m_videoContext->VideoProcessorSetStreamColorSpace(m_processor.get(), 0, &rgb);
-            m_videoContext->VideoProcessorSetOutputColorSpace(m_processor.get(), &yuv);
+            if (auto vc1 = m_videoContext.try_as<ID3D11VideoContext1>()) {
+                vc1->VideoProcessorSetStreamColorSpace1(m_processor.get(), 0,
+                                                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                vc1->VideoProcessorSetOutputColorSpace1(
+                    m_processor.get(), DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+            } else {
+                D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{};
+                rgb.RGB_Range = 0; // full-range desktop RGB
+                D3D11_VIDEO_PROCESSOR_COLOR_SPACE yuv{};
+                yuv.YCbCr_Matrix = 1; // BT.709
+                yuv.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+                m_videoContext->VideoProcessorSetStreamColorSpace(m_processor.get(), 0, &rgb);
+                m_videoContext->VideoProcessorSetOutputColorSpace(m_processor.get(), &yuv);
+            }
             m_videoContext->VideoProcessorSetStreamFrameFormat(m_processor.get(), 0,
                                                                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
             // Disable vendor driver auto-enhancement (sharpening/contrast/denoise on Intel/AMD)
@@ -440,13 +447,13 @@ class MediaFoundationCaptureSink final : public CaptureSampleSink {
                            "无法转换视频帧"))
                 return false;
             inputViewPtr = created.get();
-            if (m_inputViews.size() < 48) {
-                winrt::com_ptr<ID3D11Texture2D> ref;
-                ref.copy_from(source);
-                m_inputViews.push_back({std::move(ref), std::move(created)});
-            } else {
-                transientInputView = std::move(created);
-            }
+            // Match TexturePool's 24-texture cap with FIFO eviction so stale GPU textures
+            // are never pinned in VRAM across long recording sessions.
+            if (m_inputViews.size() >= 24)
+                m_inputViews.erase(m_inputViews.begin());
+            winrt::com_ptr<ID3D11Texture2D> ref;
+            ref.copy_from(source);
+            m_inputViews.push_back({std::move(ref), std::move(created)});
         }
         ID3D11VideoProcessorOutputView *outputViewPtr = nullptr;
         for (const auto &entry : m_outputViews) {

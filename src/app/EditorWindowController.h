@@ -91,6 +91,7 @@ class EditorWindowController : public QObject {
     Q_PROPERTY(bool canPlay READ canPlay NOTIFY playbackChanged)
     Q_PROPERTY(double monitorPlaybackRate READ monitorPlaybackRate WRITE setMonitorPlaybackRate NOTIFY playbackChanged)
     Q_PROPERTY(bool loopPlaybackEnabled READ loopPlaybackEnabled WRITE setLoopPlaybackEnabled NOTIFY playbackChanged)
+    Q_PROPERTY(bool seekAutoPlayEnabled READ seekAutoPlayEnabled WRITE setSeekAutoPlayEnabled NOTIFY playbackChanged)
     Q_PROPERTY(double outputTime READ outputTime NOTIFY timeChanged)
     Q_PROPERTY(double outputDuration READ outputDuration NOTIFY mediaChanged)
     Q_PROPERTY(QString currentTimeText READ currentTimeText NOTIFY timeChanged)
@@ -209,10 +210,13 @@ class EditorWindowController : public QObject {
     bool canPlay() const;
     double monitorPlaybackRate() const;
     bool loopPlaybackEnabled() const;
+    bool seekAutoPlayEnabled() const;
     Q_INVOKABLE void setMonitorPlaybackRate(double rate);
     Q_INVOKABLE void cycleMonitorPlaybackRate();
     Q_INVOKABLE void setLoopPlaybackEnabled(bool enabled);
     Q_INVOKABLE void toggleLoopPlayback();
+    Q_INVOKABLE void setSeekAutoPlayEnabled(bool enabled);
+    Q_INVOKABLE void toggleSeekAutoPlay();
     double outputTime() const;
     double outputDuration() const;
     QString currentTimeText() const;
@@ -478,6 +482,7 @@ class EditorWindowController : public QObject {
     std::shared_ptr<CanvasPlaybackEvaluationContext> m_latestEvaluation;
     std::optional<EditorCanvasPlaybackPlanCache::Handle> m_latestPlanCacheHandle;
     std::optional<SharedPreviewPlaybackFrame> m_latestCropFrame;
+    quint64 m_evalProjectRevision = 1;
 
     std::optional<BackgroundSource> m_loadedWallpaperSource;
     QImage m_resolvedWallpaperImage;

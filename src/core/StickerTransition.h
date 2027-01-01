@@ -49,8 +49,18 @@ class StickerTransitionTrack {
             return time >= start && time < end;
         }
     };
+    struct SpanRef {
+        double start = 0, end = 0;
+        qsizetype index = 0;
+    };
     QVector<Entry> m_entries;
     QVector<Join> m_joins;
     QVector<Bridge> m_bridges;
+    QVector<SpanRef> m_entryOrder;
+    QVector<double> m_entryPrefixMaxEnd;
+    QVector<SpanRef> m_joinOrder;
+    QVector<double> m_joinPrefixMaxEnd;
+    QVector<SpanRef> m_bridgeOrder;
+    QVector<double> m_bridgePrefixMaxEnd;
 };
 } // namespace dogsc

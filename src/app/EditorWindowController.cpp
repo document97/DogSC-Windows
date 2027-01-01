@@ -15,6 +15,7 @@
 #include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QMimeData>
+#include <QScreen>
 #include <QThread>
 #include <QtConcurrentRun>
 #include <algorithm>
@@ -508,6 +509,10 @@ bool EditorWindowController::loopPlaybackEnabled() const {
     return m_playbackController && m_playbackController->loopPlaybackEnabled();
 }
 
+bool EditorWindowController::seekAutoPlayEnabled() const {
+    return m_playbackController && m_playbackController->seekAutoPlayEnabled();
+}
+
 void EditorWindowController::setMonitorPlaybackRate(double rate) {
     if (!m_playbackController)
         return;
@@ -537,6 +542,17 @@ void EditorWindowController::setLoopPlaybackEnabled(bool enabled) {
 
 void EditorWindowController::toggleLoopPlayback() {
     setLoopPlaybackEnabled(!loopPlaybackEnabled());
+}
+
+void EditorWindowController::setSeekAutoPlayEnabled(bool enabled) {
+    if (!m_playbackController)
+        return;
+    m_playbackController->setSeekAutoPlayEnabled(enabled);
+    emit playbackChanged();
+}
+
+void EditorWindowController::toggleSeekAutoPlay() {
+    setSeekAutoPlayEnabled(!seekAutoPlayEnabled());
 }
 
 double EditorWindowController::outputTime() const {
@@ -1516,7 +1532,8 @@ void EditorWindowController::seekTo(double seconds) {
     if (!m_playbackController || isCropping())
         return;
     const double target = std::clamp(seconds, 0.0, std::max(outputDuration(), 0.0));
-    m_playbackController->seek(target, true);
+    const bool autoPlay = seekAutoPlayEnabled();
+    m_playbackController->seek(target, true, autoPlay, !autoPlay);
 }
 
 void EditorWindowController::beginScrubbing() {
@@ -1956,7 +1973,9 @@ void EditorWindowController::onContextChanged() {
 }
 
 void EditorWindowController::attachStore(EditorStore *store) {
+    ++m_evalProjectRevision;
     connect(store, &EditorStore::committed, this, [this, store] {
+        ++m_evalProjectRevision;
         if (m_workspace)
             m_workspace->persistence()->scheduleAutosave(store->project());
         emit projectChanged();
@@ -1972,6 +1991,7 @@ void EditorWindowController::attachStore(EditorStore *store) {
         syncPreviewSurface();
     });
     connect(store, &EditorStore::previewChanged, this, [this] {
+        ++m_evalProjectRevision;
         emit projectChanged();
         emit persistenceChanged();
         if (m_timeline)
@@ -1981,6 +2001,7 @@ void EditorWindowController::attachStore(EditorStore *store) {
         syncPreviewSurface();
     });
     connect(store, &EditorStore::selectionChanged, this, [this, store] {
+        ++m_evalProjectRevision;
         m_explicitInspectorTab = EditorInspectorRouting::explicitTabAfterSelectionChange(
             store->selection(), m_explicitInspectorTab);
         emit selectionChanged();
@@ -2284,12 +2305,40 @@ void EditorWindowController::syncPreviewSurface() {
                   std::max(int(std::lround(srcPixels.height())), 2)));
         const auto mode = m_preferences ? m_preferences->previewResolutionMode()
                                         : EditorPreviewResolutionMode::full;
+        QSizeF fullPreviewCap(sourceCanvasDim.width(), sourceCanvasDim.height());
+        // Two-tier display-adaptive preview ceiling:
+        // - Standard displays (< 3840px physical long edge): 1K tier (cap 1920px)
+        // - 4K/5K/6K/8K displays (>= 3840px physical long edge): 4K tier (cap 3840px)
+        // Within the active tier, rasterize 1:1 to the physical preview viewport size.
+        double maxScreenPhysEdge = 0.0;
+        for (QScreen *screen : QGuiApplication::screens()) {
+            if (!screen)
+                continue;
+            const QSize sz = screen->size();
+            const double dpr = std::max(screen->devicePixelRatio(), 1.0);
+            maxScreenPhysEdge = std::max(maxScreenPhysEdge, std::max(sz.width(), sz.height()) * dpr);
+        }
+        const double displayTierCap = (maxScreenPhysEdge >= 3839.0) ? 3840.0 : 1920.0;
+        const double viewportPhysMax =
+            std::max(m_canvasPointSize.width(), m_canvasPointSize.height()) *
+            std::max(m_displayScale, 1.0);
+        const double previewMaxDim = std::clamp(std::ceil(viewportPhysMax), 1280.0, displayTierCap);
+        const double srcMaxDim = std::max(fullPreviewCap.width(), fullPreviewCap.height());
+        if (srcMaxDim > previewMaxDim && srcMaxDim > 0.0) {
+            const double scale = previewMaxDim / srcMaxDim;
+            fullPreviewCap = QSizeF(std::max(std::round(fullPreviewCap.width() * scale), 2.0),
+                                    std::max(std::round(fullPreviewCap.height() * scale), 2.0));
+        }
         const QSizeF rasterSize = previewRasterSize(
-            m_canvasPointSize, m_displayScale, mode,
-            QSizeF(sourceCanvasDim.width(), sourceCanvasDim.height()));
+            m_canvasPointSize, m_displayScale, mode, fullPreviewCap);
 
         auto eval = std::make_shared<CanvasPlaybackEvaluationContext>();
         eval->project = evaluated;
+        const auto curSel = editorStore() ? editorStore()->selection() : std::nullopt;
+        const bool timeDependentAuthoring =
+            curSel && (curSel->kind == EditorSelection::Kind::sticker ||
+                       curSel->kind == EditorSelection::Kind::mosaic);
+        eval->projectRevision = timeDependentAuthoring ? 0 : m_evalProjectRevision;
         eval->outputDuration = duration;
         eval->frameRate = evaluated.exportSettings.frameRate;
         eval->rasterCanvasSize = rasterSize;

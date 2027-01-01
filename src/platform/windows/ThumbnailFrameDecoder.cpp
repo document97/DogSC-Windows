@@ -31,6 +31,8 @@ class WindowsThumbnailFrameDecoder final : public EditorThumbnailFrameDecoder {
             const auto &m = probe.video->transform;
             m_transform = QTransform(m[0], m[1], m[2], m[3], 0, 0);
             m_reader = std::make_unique<VideoReader>(m_path);
+            if (m_maximumSize.isValid() && m_maximumSize.width() > 0 && m_maximumSize.height() > 0)
+                m_reader->setMaxOutputSize(m_maximumSize);
         }
         // The predicate refers to the caller's stack; never keep it.
         m_reader->setInterruption(interrupted);
@@ -43,7 +45,14 @@ class WindowsThumbnailFrameDecoder final : public EditorThumbnailFrameDecoder {
         // A request at the very end shows the last picture.
         const double duration = m_reader->duration();
         const double time = std::min(std::max(assetTime, 0.0), std::max(duration - 1e-4, 0.0));
-        const auto frame = m_reader->frameAt(time, m_tolerance);
+        // Timeline filmstrip thumbnails pass a small tile-width tolerance (<= 0.12s) and small
+        // output size (<= 320px): use O(1) keyframe seek so 4K/8K/16K thumbnails decode in
+        // 1 frame instead of scanning 200+ frames per tile and starving live preview NVDEC.
+        const bool fastKeyframe =
+            m_tolerance >= 0.05 ||
+            (m_maximumSize.isValid() && m_maximumSize.width() <= 320 && m_maximumSize.height() <= 320);
+        const auto frame = fastKeyframe ? m_reader->seekKeyframeAt(time)
+                                        : m_reader->frameAt(time, m_tolerance);
         if (!frame)
             throw std::runtime_error("无法解码缩略图。");
         QImage picture = m_transform.isIdentity()

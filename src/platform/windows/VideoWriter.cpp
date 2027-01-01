@@ -51,6 +51,12 @@ VideoWriter::VideoWriter(const QString &path, QSize size) : m_state(std::make_un
     check_hresult(MFCreateAttributes(attributes.put(), 2));
     check_hresult(attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE));
     check_hresult(createMfSinkWriter(path, attributes.get(), s.writer.put()));
+    auto tagColor = [](IMFMediaType *type) {
+        check_hresult(type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709));
+        check_hresult(type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709));
+        check_hresult(type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709));
+        check_hresult(type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235));
+    };
     com_ptr<IMFMediaType> output, input;
     check_hresult(MFCreateMediaType(output.put()));
     check_hresult(output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
@@ -61,13 +67,13 @@ VideoWriter::VideoWriter(const QString &path, QSize size) : m_state(std::make_un
         MFSetAttributeSize(output.get(), MF_MT_FRAME_SIZE, s.size.width(), s.size.height()));
     check_hresult(MFSetAttributeRatio(output.get(), MF_MT_FRAME_RATE, 60, 1));
     check_hresult(MFSetAttributeRatio(output.get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
+    tagColor(output.get());
     check_hresult(s.writer->AddStream(output.get(), &s.stream));
     check_hresult(MFCreateMediaType(input.put()));
     check_hresult(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
     check_hresult(input->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12));
     check_hresult(input->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
-    check_hresult(input->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601));
-    check_hresult(input->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235));
+    tagColor(input.get());
     check_hresult(
         MFSetAttributeSize(input.get(), MF_MT_FRAME_SIZE, s.size.width(), s.size.height()));
     check_hresult(MFSetAttributeRatio(input.get(), MF_MT_FRAME_RATE, 60, 1));
@@ -96,28 +102,28 @@ void VideoWriter::append(const QImage &source, qint64 time) {
     check_hresult(MFCreateMemoryBuffer(bytes, buffer.put()));
     BYTE *dest = nullptr;
     check_hresult(buffer->Lock(&dest, nullptr, nullptr));
-    // Limited-range BT.601; NV12 is top-down, avoiding RGB stride ambiguity.
+    // Limited-range BT.709; NV12 is top-down, avoiding RGB stride ambiguity.
     for (int y = 0; y < height; ++y) {
         auto row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
         for (int x = 0; x < width; ++x)
             dest[y * width + x] = static_cast<BYTE>(
-                ((66 * qRed(row[x]) + 129 * qGreen(row[x]) + 25 * qBlue(row[x]) + 128) >> 8) + 16);
+                ((47 * qRed(row[x]) + 157 * qGreen(row[x]) + 16 * qBlue(row[x]) + 128) >> 8) + 16);
     }
     BYTE *uv = dest + width * height;
     for (int y = 0; y < height; y += 2) {
         auto top = reinterpret_cast<const QRgb *>(image.constScanLine(y));
         auto bottom = reinterpret_cast<const QRgb *>(image.constScanLine(y + 1));
         for (int x = 0; x < width; x += 2) {
-            int r = (qRed(top[x]) + qRed(top[x + 1]) + qRed(bottom[x]) + qRed(bottom[x + 1])) / 4;
+            int r = (qRed(top[x]) + qRed(top[x + 1]) + qRed(bottom[x]) + qRed(bottom[x + 1]) + 2) / 4;
             int g =
-                (qGreen(top[x]) + qGreen(top[x + 1]) + qGreen(bottom[x]) + qGreen(bottom[x + 1])) /
+                (qGreen(top[x]) + qGreen(top[x + 1]) + qGreen(bottom[x]) + qGreen(bottom[x + 1]) + 2) /
                 4;
             int b =
-                (qBlue(top[x]) + qBlue(top[x + 1]) + qBlue(bottom[x]) + qBlue(bottom[x + 1])) / 4;
-            uv[(y / 2) * width + x] =
-                static_cast<BYTE>(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-            uv[(y / 2) * width + x + 1] =
-                static_cast<BYTE>(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+                (qBlue(top[x]) + qBlue(top[x + 1]) + qBlue(bottom[x]) + qBlue(bottom[x + 1]) + 2) / 4;
+            uv[(y / 2) * width + x] = static_cast<BYTE>(
+                std::clamp(((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128, 16, 240));
+            uv[(y / 2) * width + x + 1] = static_cast<BYTE>(
+                std::clamp(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128, 16, 240));
         }
     }
     check_hresult(buffer->Unlock());

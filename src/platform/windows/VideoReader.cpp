@@ -3,13 +3,19 @@
 #include "D3D11HardwareAdapter.h"
 #include "MfByteStreamUtil.h"
 #include "core/IsoMediaTracks.h"
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QRect>
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <dxgi.h>
 #include <limits>
 #include <mfapi.h>
@@ -44,6 +50,27 @@ QSize computeScaledOutputSize(QSize sourceSize, QSize maxSize) {
     return QSize(w, h);
 }
 
+DXGI_COLOR_SPACE_TYPE resolveStreamDxgiColorSpace(UINT32 primaries, UINT32 transfer, UINT32 matrix,
+                                                  UINT32 range) {
+    const bool fullRange = (range == MFNominalRange_0_255);
+    if (transfer == MFVideoTransFunc_2084)
+        return DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
+    if (transfer == MFVideoTransFunc_HLG)
+        return fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020
+                         : DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020;
+    const bool isBt2020 = (primaries == MFVideoPrimaries_BT2020 ||
+                           matrix == MFVideoTransferMatrix_BT2020_10 ||
+                           matrix == MFVideoTransferMatrix_BT2020_12);
+    if (isBt2020)
+        return fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020
+                         : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020;
+    if (matrix == MFVideoTransferMatrix_BT601)
+        return fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601
+                         : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
+    return fullRange ? DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+                     : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+}
+
 quint64 queryAdapterLuid(ID3D11Device *device) {
     if (!device)
         return 0;
@@ -59,6 +86,482 @@ quint64 queryAdapterLuid(ID3D11Device *device) {
     return (quint64(static_cast<quint32>(desc.AdapterLuid.HighPart)) << 32) |
            quint64(static_cast<quint32>(desc.AdapterLuid.LowPart));
 }
+
+// Deterministic HLSL GPU converter for NV12 (8-bit) and P010 (10-bit) DXVA surfaces.
+// Replaces driver-dependent ID3D11VideoProcessor HDR/P010 paths that can drop chroma
+// (green frames) or misapply PQ/HLG tone mapping on 4K/8K/16K streams.
+class GpuYuvShaderConverter {
+public:
+    struct alignas(16) Params {
+        float uvOffset[2];
+        float uvScale[2];
+        float yMin;
+        float yInvSpan;
+        float cMid;
+        float cInvSpan;
+        int colorMatrix;    // 0 = BT.601, 1 = BT.709, 2 = BT.2020
+        int transferFunc;   // 0 = SDR, 1 = ST.2084 PQ, 2 = HLG
+        int primaries;      // 0 = BT.709/601, 1 = BT.2020
+        int hdrPassthrough; // 0 = SDR sRGB output, 1 = linear scRGB (1.0 = 80 nits, unclamped)
+    };
+
+    void reset() {
+        m_device = nullptr;
+        m_vs = nullptr;
+        m_ps = nullptr;
+        m_sampler = nullptr;
+        m_cb = nullptr;
+        m_blend = nullptr;
+        m_raster = nullptr;
+        m_depth = nullptr;
+        m_copyTex = nullptr;
+        m_srvY = nullptr;
+        m_srvUV = nullptr;
+        m_copySize = {};
+        m_copyFormat = DXGI_FORMAT_UNKNOWN;
+        m_initFailed = false;
+    }
+
+    bool lastUsedDirectSrv() const { return m_lastDirectSrv; }
+
+    bool convert(ID3D11Device *device, ID3D11DeviceContext *ctx, ID3D11Texture2D *srcTex,
+                 UINT srcSubresource, const D3D11_TEXTURE2D_DESC &srcDesc, QRect sourceRect,
+                 ID3D11RenderTargetView *dstRtv, QSize dstSize,
+                 DXGI_COLOR_SPACE_TYPE colorSpace, bool hdrPassthrough = false,
+                 bool forceCopyBarrier = false) {
+        if (!device || !ctx || !srcTex || !dstRtv || dstSize.isEmpty())
+            return false;
+        if (srcDesc.Format != DXGI_FORMAT_NV12 && srcDesc.Format != DXGI_FORMAT_P010)
+            return false;
+        if (m_device.get() != device)
+            reset();
+        if (m_initFailed)
+            return false;
+        if (!m_vs && !initPipeline(device)) {
+            m_initFailed = true;
+            return false;
+        }
+        com_ptr<ID3D11ShaderResourceView> srvY, srvUV;
+        if (!ensureSourceSrvs(device, ctx, srcTex, srcSubresource, srcDesc, srvY, srvUV,
+                              forceCopyBarrier))
+            return false;
+
+        Params p{};
+        const float texW = float(std::max<UINT>(1, srcDesc.Width));
+        const float texH = float(std::max<UINT>(1, srcDesc.Height));
+        p.uvOffset[0] = float(sourceRect.left()) / texW;
+        p.uvOffset[1] = float(sourceRect.top()) / texH;
+        p.uvScale[0] = float(sourceRect.width()) / texW;
+        p.uvScale[1] = float(sourceRect.height()) / texH;
+
+        const bool isP010 = (srcDesc.Format == DXGI_FORMAT_P010);
+        const bool fullRange = (colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601 ||
+                                colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 ||
+                                colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020 ||
+                                colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020);
+        if (isP010) {
+            p.cMid = 32768.0f / 65535.0f;
+            if (fullRange) {
+                p.yMin = 0.0f;
+                p.yInvSpan = 65535.0f / 65472.0f;
+                p.cInvSpan = 65535.0f / 65472.0f;
+            } else {
+                p.yMin = 4096.0f / 65535.0f;
+                p.yInvSpan = 65535.0f / 56064.0f;
+                p.cInvSpan = 65535.0f / 57344.0f;
+            }
+        } else {
+            p.cMid = 128.0f / 255.0f;
+            if (fullRange) {
+                p.yMin = 0.0f;
+                p.yInvSpan = 1.0f;
+                p.cInvSpan = 1.0f;
+            } else {
+                p.yMin = 16.0f / 255.0f;
+                p.yInvSpan = 255.0f / 219.0f;
+                p.cInvSpan = 255.0f / 224.0f;
+            }
+        }
+
+        if (colorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020 ||
+            colorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020) {
+            p.colorMatrix = 2;
+            p.transferFunc = 1;
+            p.primaries = 1;
+        } else if (colorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020 ||
+                   colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020) {
+            p.colorMatrix = 2;
+            p.transferFunc = 2;
+            p.primaries = 1;
+        } else if (colorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020 ||
+                   colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020) {
+            p.colorMatrix = 2;
+            p.transferFunc = 0;
+            p.primaries = 1;
+        } else if (colorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601 ||
+                   colorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601) {
+            p.colorMatrix = 0;
+            p.transferFunc = 0;
+            p.primaries = 0;
+        } else {
+            p.colorMatrix = 1;
+            p.transferFunc = 0;
+            p.primaries = 0;
+        }
+        p.hdrPassthrough = hdrPassthrough ? 1 : 0;
+
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(m_cb.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+            return false;
+        std::memcpy(mapped.pData, &p, sizeof(p));
+        ctx->Unmap(m_cb.get(), 0);
+
+        D3D11_VIEWPORT vp{};
+        vp.Width = float(dstSize.width());
+        vp.Height = float(dstSize.height());
+        vp.MinDepth = 0.0f;
+        vp.MaxDepth = 1.0f;
+
+        ID3D11RenderTargetView *rtvs[1] = {dstRtv};
+        ID3D11ShaderResourceView *srvs[2] = {srvY.get(), srvUV.get()};
+        ID3D11SamplerState *samplers[1] = {m_sampler.get()};
+        ID3D11Buffer *cbs[1] = {m_cb.get()};
+
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(m_vs.get(), nullptr, 0);
+        ctx->PSSetShader(m_ps.get(), nullptr, 0);
+        ctx->PSSetConstantBuffers(0, 1, cbs);
+        ctx->PSSetShaderResources(0, 2, srvs);
+        ctx->PSSetSamplers(0, 1, samplers);
+        ctx->RSSetState(m_raster.get());
+        ctx->RSSetViewports(1, &vp);
+        ctx->OMSetBlendState(m_blend.get(), nullptr, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(m_depth.get(), 0);
+        ctx->OMSetRenderTargets(1, rtvs, nullptr);
+        ctx->Draw(3, 0);
+
+        ID3D11ShaderResourceView *nullSrvs[2] = {nullptr, nullptr};
+        ID3D11RenderTargetView *nullRtvs[1] = {nullptr};
+        ctx->PSSetShaderResources(0, 2, nullSrvs);
+        ctx->OMSetRenderTargets(1, nullRtvs, nullptr);
+        return true;
+    }
+
+private:
+    bool initPipeline(ID3D11Device *device) {
+        static constexpr const char *kVsSource = R"HLSL(
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+VSOut main(uint id : SV_VertexID) {
+    VSOut o;
+    float2 p = float2((id << 1) & 2, id & 2);
+    o.uv = p;
+    o.pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+    return o;
+}
+)HLSL";
+
+        static constexpr const char *kPsSource = R"HLSL(
+Texture2DArray<float>  texY  : register(t0);
+Texture2DArray<float2> texUV : register(t1);
+SamplerState           samp  : register(s0);
+
+cbuffer Params : register(b0) {
+    float2 uvOffset;
+    float2 uvScale;
+    float  yMin;
+    float  yInvSpan;
+    float  cMid;
+    float  cInvSpan;
+    int    colorMatrix;
+    int    transferFunc;
+    int    primaries;
+    int    hdrPassthrough;
+};
+
+float3 pqToNits(float3 v) {
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    float3 p = pow(max(v, 0.0), 1.0 / m2);
+    float3 num = max(p - c1, 0.0);
+    float3 den = max(c2 - c3 * p, 1e-6);
+    return pow(num / den, 1.0 / m1) * 10000.0;
+}
+
+float3 hlgToNits(float3 v) {
+    const float a = 0.17883277;
+    const float b = 0.28466892;
+    const float c = 0.55991073;
+    float3 lo = (v * v) / 3.0;
+    float3 hi = (exp((v - c) / a) + b) / 12.0;
+    float3 scene = (v <= 0.5) ? lo : hi;
+    float ys = max(dot(scene, float3(0.2627, 0.6780, 0.0593)), 1e-6);
+    return scene * pow(ys, 0.2) * 1000.0;
+}
+
+float3 bt2020ToBt709Unclamped(float3 c) {
+    float3 outC;
+    outC.r =  1.6604910 * c.r - 0.5876411 * c.g - 0.0728499 * c.b;
+    outC.g = -0.1245505 * c.r + 1.1328999 * c.g - 0.0083494 * c.b;
+    outC.b = -0.0181508 * c.r - 0.1005789 * c.g + 1.1187297 * c.b;
+    return outC;
+}
+
+float3 bt2020ToBt709GamutMap(float3 c2020) {
+    // Constant-luminance soft gamut mapping: preserves exact hue and avoids neon clipping.
+    float3 c709 = bt2020ToBt709Unclamped(c2020);
+    float luma = max(dot(c709, float3(0.2126, 0.7152, 0.0722)), 0.0);
+    float minCh = min(c709.r, min(c709.g, c709.b));
+    if (minCh < 0.0 && luma > 1e-6) {
+        float alpha = luma / (luma - minCh);
+        c709 = lerp(float3(luma, luma, luma), c709, saturate(alpha));
+    }
+    return max(c709, 0.0);
+}
+
+float3 toneMapHdrNitsToSdr(float3 nits, int isBt2020) {
+    // ITU-R BT.2408 reference white (203 nits) + Reinhard-Jodie hybrid roll-off:
+    // neutral midtones without overexposure or neon saturation, matching VLC/mpv.
+    float3 hdr = max(nits, 0.0) / 203.0;
+    float3 lumaWeights = (isBt2020 != 0) ? float3(0.2627, 0.6780, 0.0593)
+                                         : float3(0.2126, 0.7152, 0.0722);
+    float luma = dot(hdr, lumaWeights);
+    if (luma <= 1e-6)
+        return float3(0.0, 0.0, 0.0);
+    // Hybrid luma + per-channel Reinhard-Jodie curve for natural highlight desaturation.
+    float3 tv = hdr / (1.0 + hdr);
+    float3 mapped = lerp(hdr / (1.0 + luma), tv, tv);
+    return saturate(mapped);
+}
+
+float3 linearToSrgb(float3 lin) {
+    lin = saturate(lin);
+    float3 lo = lin * 12.92;
+    float3 hi = 1.055 * pow(max(lin, 1e-6), 1.0 / 2.4) - 0.055;
+    return (lin <= 0.0031308) ? lo : hi;
+}
+
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 sampleUv = uvOffset + uv * uvScale;
+    float yRaw = texY.Sample(samp, float3(sampleUv, 0.0));
+    float2 uvRaw = texUV.Sample(samp, float3(sampleUv, 0.0));
+    float y  = (yRaw - yMin) * yInvSpan;
+    float cb = (uvRaw.x - cMid) * cInvSpan;
+    float cr = (uvRaw.y - cMid) * cInvSpan;
+
+    float3 rgb;
+    if (colorMatrix == 2) {
+        rgb.r = y + 1.4746 * cr;
+        rgb.g = y - 0.164553 * cb - 0.571353 * cr;
+        rgb.b = y + 1.8814 * cb;
+    } else if (colorMatrix == 0) {
+        rgb.r = y + 1.402 * cr;
+        rgb.g = y - 0.344136 * cb - 0.714136 * cr;
+        rgb.b = y + 1.772 * cb;
+    } else {
+        rgb.r = y + 1.5748 * cr;
+        rgb.g = y - 0.187324 * cb - 0.468124 * cr;
+        rgb.b = y + 1.8556 * cb;
+    }
+    rgb = saturate(rgb);
+
+    if (hdrPassthrough != 0) {
+        // Native Windows scRGB linear output (1.0 = 80 nits, unclamped BT.2020 wide gamut).
+        float3 scRgb;
+        if (transferFunc == 1) {
+            float3 nits = pqToNits(rgb);
+            scRgb = (primaries == 1) ? bt2020ToBt709Unclamped(nits / 80.0) : (nits / 80.0);
+        } else if (transferFunc == 2) {
+            float3 nits = hlgToNits(rgb);
+            scRgb = (primaries == 1) ? bt2020ToBt709Unclamped(nits / 80.0) : (nits / 80.0);
+        } else {
+            float3 lin = pow(max(rgb, 0.0), 2.2);
+            scRgb = (primaries == 1) ? bt2020ToBt709Unclamped(lin) : lin;
+        }
+        return float4(scRgb, 1.0);
+    }
+
+    if (transferFunc == 1) {
+        float3 mapped = toneMapHdrNitsToSdr(pqToNits(rgb), primaries);
+        if (primaries == 1)
+            mapped = bt2020ToBt709GamutMap(mapped);
+        rgb = linearToSrgb(mapped);
+    } else if (transferFunc == 2) {
+        float3 mapped = toneMapHdrNitsToSdr(hlgToNits(rgb), primaries);
+        if (primaries == 1)
+            mapped = bt2020ToBt709GamutMap(mapped);
+        rgb = linearToSrgb(mapped);
+    } else if (primaries == 1) {
+        float3 lin = pow(max(rgb, 0.0), 2.2);
+        lin = bt2020ToBt709GamutMap(lin);
+        rgb = linearToSrgb(lin);
+    }
+    return float4(saturate(rgb), 1.0);
+}
+)HLSL";
+
+        com_ptr<ID3DBlob> vsBlob, psBlob;
+        if (FAILED(D3DCompile(kVsSource, std::strlen(kVsSource), nullptr, nullptr, nullptr,
+                              "main", "vs_5_0", 0, 0, vsBlob.put(), nullptr)) ||
+            !vsBlob)
+            return false;
+        if (FAILED(D3DCompile(kPsSource, std::strlen(kPsSource), nullptr, nullptr, nullptr,
+                              "main", "ps_5_0", 0, 0, psBlob.put(), nullptr)) ||
+            !psBlob)
+            return false;
+        if (FAILED(device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                              nullptr, m_vs.put())))
+            return false;
+        if (FAILED(device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
+                                             nullptr, m_ps.put())))
+            return false;
+
+        D3D11_SAMPLER_DESC sampDesc{};
+        sampDesc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampDesc.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(device->CreateSamplerState(&sampDesc, m_sampler.put())))
+            return false;
+
+        D3D11_BUFFER_DESC cbDesc{};
+        cbDesc.ByteWidth = sizeof(Params);
+        cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+        cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(device->CreateBuffer(&cbDesc, nullptr, m_cb.put())))
+            return false;
+
+        D3D11_BLEND_DESC blendDesc{};
+        blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(device->CreateBlendState(&blendDesc, m_blend.put())))
+            return false;
+
+        D3D11_RASTERIZER_DESC rastDesc{};
+        rastDesc.FillMode = D3D11_FILL_SOLID;
+        rastDesc.CullMode = D3D11_CULL_NONE;
+        rastDesc.DepthClipEnable = FALSE;
+        if (FAILED(device->CreateRasterizerState(&rastDesc, m_raster.put())))
+            return false;
+
+        D3D11_DEPTH_STENCIL_DESC depthDesc{};
+        depthDesc.DepthEnable = FALSE;
+        if (FAILED(device->CreateDepthStencilState(&depthDesc, m_depth.put())))
+            return false;
+
+        m_device.copy_from(device);
+        return true;
+    }
+
+    bool ensureSourceSrvs(ID3D11Device *device, ID3D11DeviceContext *ctx,
+                          ID3D11Texture2D *srcTex, UINT srcSubresource,
+                          const D3D11_TEXTURE2D_DESC &srcDesc,
+                          com_ptr<ID3D11ShaderResourceView> &outY,
+                          com_ptr<ID3D11ShaderResourceView> &outUV,
+                          bool forceCopyBarrier) {
+        const bool isP010 = (srcDesc.Format == DXGI_FORMAT_P010);
+        // Zero-copy fast path: bind Texture2DArray SRV directly to the DXVA decoder slice
+        // when supported, avoiding a 99.5 MB/frame 8K P010 VRAM copy.
+        // Right after a seek (forceCopyBarrier), copy through m_copyTex so D3D11 inserts
+        // a strict Video-Decode -> 3D-Engine barrier and never reads an unready zero-YUV slice.
+        if (!forceCopyBarrier && (srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC yDesc{};
+            yDesc.Format = isP010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+            yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            yDesc.Texture2DArray.MipLevels = 1;
+            yDesc.Texture2DArray.FirstArraySlice = srcSubresource;
+            yDesc.Texture2DArray.ArraySize = 1;
+
+            D3D11_SHADER_RESOURCE_VIEW_DESC uvDesc{};
+            uvDesc.Format = isP010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+            uvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            uvDesc.Texture2DArray.MipLevels = 1;
+            uvDesc.Texture2DArray.FirstArraySlice = srcSubresource;
+            uvDesc.Texture2DArray.ArraySize = 1;
+
+            if (SUCCEEDED(device->CreateShaderResourceView(srcTex, &yDesc, outY.put())) && outY &&
+                SUCCEEDED(device->CreateShaderResourceView(srcTex, &uvDesc, outUV.put())) && outUV) {
+                m_lastDirectSrv = true;
+                return true;
+            }
+            outY = nullptr;
+            outUV = nullptr;
+        }
+        m_lastDirectSrv = false;
+
+        const QSize sz(int(srcDesc.Width), int(srcDesc.Height));
+        if (!m_copyTex || m_copySize != sz || m_copyFormat != srcDesc.Format) {
+            m_srvY = nullptr;
+            m_srvUV = nullptr;
+            m_copyTex = nullptr;
+            D3D11_TEXTURE2D_DESC copyDesc{};
+            copyDesc.Width = srcDesc.Width;
+            copyDesc.Height = srcDesc.Height;
+            copyDesc.MipLevels = 1;
+            copyDesc.ArraySize = 1;
+            copyDesc.Format = srcDesc.Format;
+            copyDesc.SampleDesc.Count = 1;
+            copyDesc.Usage = D3D11_USAGE_DEFAULT;
+            copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, m_copyTex.put())) || !m_copyTex)
+                return false;
+
+            D3D11_SHADER_RESOURCE_VIEW_DESC yDesc{};
+            yDesc.Format = isP010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+            yDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            yDesc.Texture2DArray.MipLevels = 1;
+            yDesc.Texture2DArray.FirstArraySlice = 0;
+            yDesc.Texture2DArray.ArraySize = 1;
+            if (FAILED(device->CreateShaderResourceView(m_copyTex.get(), &yDesc, m_srvY.put())) ||
+                !m_srvY) {
+                m_copyTex = nullptr;
+                return false;
+            }
+
+            D3D11_SHADER_RESOURCE_VIEW_DESC uvDesc{};
+            uvDesc.Format = isP010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+            uvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            uvDesc.Texture2DArray.MipLevels = 1;
+            uvDesc.Texture2DArray.FirstArraySlice = 0;
+            uvDesc.Texture2DArray.ArraySize = 1;
+            if (FAILED(device->CreateShaderResourceView(m_copyTex.get(), &uvDesc, m_srvUV.put())) ||
+                !m_srvUV) {
+                m_srvY = nullptr;
+                m_copyTex = nullptr;
+                return false;
+            }
+            m_copySize = sz;
+            m_copyFormat = srcDesc.Format;
+        }
+        ctx->CopySubresourceRegion(m_copyTex.get(), 0, 0, 0, 0, srcTex, srcSubresource, nullptr);
+        outY = m_srvY;
+        outUV = m_srvUV;
+        return true;
+    }
+
+    com_ptr<ID3D11Device> m_device;
+    com_ptr<ID3D11VertexShader> m_vs;
+    com_ptr<ID3D11PixelShader> m_ps;
+    com_ptr<ID3D11SamplerState> m_sampler;
+    com_ptr<ID3D11Buffer> m_cb;
+    com_ptr<ID3D11BlendState> m_blend;
+    com_ptr<ID3D11RasterizerState> m_raster;
+    com_ptr<ID3D11DepthStencilState> m_depth;
+    com_ptr<ID3D11Texture2D> m_copyTex;
+    com_ptr<ID3D11ShaderResourceView> m_srvY;
+    com_ptr<ID3D11ShaderResourceView> m_srvUV;
+    QSize m_copySize;
+    DXGI_FORMAT m_copyFormat = DXGI_FORMAT_UNKNOWN;
+    bool m_initFailed = false;
+    bool m_lastDirectSrv = false;
+};
 } // namespace
 struct VideoReader::State {
     struct Runtime {
@@ -90,24 +593,30 @@ struct VideoReader::State {
         com_ptr<ID3D11Texture2D> texture;
         com_ptr<IDXGIKeyedMutex> keyedMutex;
         com_ptr<ID3D11VideoProcessorOutputView> outputView;
+        com_ptr<ID3D11RenderTargetView> rtv;
         HANDLE sharedHandle = nullptr;
         quint64 surfaceId = 0;
         std::shared_ptr<void> owner;
     };
+    GpuYuvShaderConverter yuvShader;
     QSize vpInputSize;
     QRect vpSourceRect;
     QSize vpOutputSize;
     bool vpSharedMode = false;
+    bool vpHdrFloat = false;
     UINT vpYuvMatrix = 1; // 1 = BT.709, 0 = BT.601
     UINT vpNominalRange = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    DXGI_COLOR_SPACE_TYPE vpColorSpace = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
     com_ptr<ID3D11Texture2D> vpCopySurface;
     QSize vpCopySize;
     DXGI_FORMAT vpCopyFormat = DXGI_FORMAT_UNKNOWN;
     com_ptr<ID3D11Texture2D> bgraTarget;
     com_ptr<ID3D11VideoProcessorOutputView> bgraOutputView;
+    com_ptr<ID3D11RenderTargetView> bgraRtv;
     com_ptr<ID3D11Texture2D> staging;
-    std::array<SharedSlot, 4> sharedSlots;
+    std::array<SharedSlot, 8> sharedSlots;
     bool sharedSlotsReady = false;
+    bool sharedSlotsHdrFloat = false;
     size_t nextSharedSlot = 0;
     quint64 adapterLuid = 0;
     QSize maxOutputSize;
@@ -125,6 +634,8 @@ struct VideoReader::State {
     std::optional<QSize> isoDisplaySize;
     UINT streamYuvMatrix = 1; // 1 = BT.709, 0 = BT.601
     UINT streamNominalRange = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+    DXGI_COLOR_SPACE_TYPE streamColorSpace = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+    bool streamHasExplicitColorMeta = false;
     LONG stride = 0;
     qint64 duration = 0;
     // MPEG-4 sources report media-timeline stamps; callers use the movie
@@ -134,7 +645,17 @@ struct VideoReader::State {
     std::optional<RawSample> currentRaw, nextRaw;
     double lastRequest = -1;
     bool exhausted = false;
+    int postSeekSyncFrames = 0;
     std::function<bool()> interrupted;
+    QElapsedTimer diagTimer;
+    double diagReadMsAccum = 0.0;
+    double diagMatMsAccum = 0.0;
+    int diagReadCount = 0;
+    int diagMatCount = 0;
+    DXGI_FORMAT diagLastFmt = DXGI_FORMAT_UNKNOWN;
+    bool diagLastShader = false;
+    bool diagLastDirectSrv = false;
+    bool diagLastShared = false;
 
     ~State() {
         releaseReaderAndDevice();
@@ -142,6 +663,7 @@ struct VideoReader::State {
 
     void releaseVideoProcessor() {
         for (auto &slot : sharedSlots) {
+            slot.rtv = nullptr;
             slot.outputView = nullptr;
             slot.keyedMutex = nullptr;
             slot.texture = nullptr;
@@ -151,6 +673,7 @@ struct VideoReader::State {
         }
         sharedSlotsReady = false;
         nextSharedSlot = 0;
+        bgraRtv = nullptr;
         bgraOutputView = nullptr;
         bgraTarget = nullptr;
         staging = nullptr;
@@ -159,6 +682,7 @@ struct VideoReader::State {
         vpCopyFormat = DXGI_FORMAT_UNKNOWN;
         videoProc = nullptr;
         vpEnum = nullptr;
+        yuvShader.reset();
         vpInputSize = {};
         vpSourceRect = {};
         vpOutputSize = {};
@@ -235,27 +759,36 @@ struct VideoReader::State {
             size.height() - isoDisplaySize->height() < 32) {
             aperture = QRect(QPoint(), *isoDisplaySize);
         }
-        // Read actual stream YUV matrix & nominal range so both BT.709 and BT.601 /
-        // full-range clips convert accurately on NVIDIA, Intel, and AMD GPUs.
-        UINT32 matrix = MFVideoTransferMatrix_Unknown;
-        if (FAILED(type->GetUINT32(MF_MT_YUV_MATRIX, &matrix)) ||
-            matrix == MFVideoTransferMatrix_Unknown) {
-            com_ptr<IMFMediaType> native;
-            if (SUCCEEDED(reader->GetNativeMediaType(videoStream, 0, native.put())))
-                native->GetUINT32(MF_MT_YUV_MATRIX, &matrix);
-        }
+        // Read actual stream primaries, transfer function, YUV matrix & nominal range so
+        // BT.709, BT.601, full-range, and 10-bit HDR (BT.2020 PQ / HLG) clips convert accurately.
+        com_ptr<IMFMediaType> nativeType;
+        (void)reader->GetNativeMediaType(videoStream, 0, nativeType.put());
+        const auto queryColorAttr = [&](const GUID &key, UINT32 unknownVal) -> UINT32 {
+            UINT32 value = unknownVal;
+            if (FAILED(type->GetUINT32(key, &value)) || value == unknownVal) {
+                if (nativeType)
+                    nativeType->GetUINT32(key, &value);
+            }
+            return value;
+        };
+        const UINT32 primaries = queryColorAttr(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_Unknown);
+        const UINT32 transfer = queryColorAttr(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_Unknown);
+        const UINT32 matrix = queryColorAttr(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_Unknown);
+        const UINT32 range = queryColorAttr(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_Unknown);
+        streamHasExplicitColorMeta =
+            (primaries != MFVideoPrimaries_Unknown || transfer != MFVideoTransFunc_Unknown);
+        GUID currentSub{};
+        (void)type->GetGUID(MF_MT_SUBTYPE, &currentSub);
         streamYuvMatrix = (matrix == MFVideoTransferMatrix_BT601) ? 0u : 1u;
-
-        UINT32 range = MFNominalRange_Unknown;
-        if (FAILED(type->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range)) ||
-            range == MFNominalRange_Unknown) {
-            com_ptr<IMFMediaType> native;
-            if (SUCCEEDED(reader->GetNativeMediaType(videoStream, 0, native.put())))
-                native->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &range);
-        }
         streamNominalRange = (range == MFNominalRange_0_255)
                                  ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255
                                  : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+        if (currentSub == MFVideoFormat_P010 && !streamHasExplicitColorMeta) {
+            // 10-bit P010 streams whose container/MFT omitted VUI metadata default to HDR10.
+            streamColorSpace = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
+        } else {
+            streamColorSpace = resolveStreamDxgiColorSpace(primaries, transfer, matrix, range);
+        }
         UINT32 encodedStride = 0;
         if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &encodedStride)))
             stride = static_cast<LONG>(encodedStride);
@@ -267,6 +800,8 @@ struct VideoReader::State {
     std::optional<RawSample> readRaw() {
         if (exhausted)
             return std::nullopt;
+        QElapsedTimer readTimer;
+        readTimer.start();
         for (unsigned attempts = 0; attempts < 65536; ++attempts) {
             checkInterruption();
             DWORD stream = 0, flags = 0;
@@ -285,19 +820,24 @@ struct VideoReader::State {
                     return std::nullopt;
                 continue;
             }
+            diagReadMsAccum += double(readTimer.nsecsElapsed()) / 1e6;
+            ++diagReadCount;
             return RawSample{std::move(sample), timestamp + mediaOffset, size, aperture, stride};
         }
         throw std::runtime_error("视频解码没有产生有效帧");
     }
 
-    void ensureVideoProcessor(QSize inputSize, QRect sourceRect) {
+    void ensureVideoProcessor(QSize inputSize, QRect sourceRect, bool wantHdrFloat = false) {
         const QSize outputSize = computeScaledOutputSize(sourceRect.size(), maxOutputSize);
         const bool wantShared = sharedGpuOutputEnabled;
-        const bool ready = wantShared ? (sharedSlotsReady || (bgraTarget && bgraOutputView && staging))
+        const bool ready = wantShared ? ((sharedSlotsReady && bgraTarget && bgraOutputView) ||
+                                         (bgraTarget && bgraOutputView && staging))
                                       : (bgraTarget && bgraOutputView && staging);
         if (videoProc && vpInputSize == inputSize && vpSourceRect == sourceRect &&
             vpOutputSize == outputSize && vpSharedMode == wantShared &&
-            vpYuvMatrix == streamYuvMatrix && vpNominalRange == streamNominalRange && ready)
+            vpHdrFloat == wantHdrFloat &&
+            vpYuvMatrix == streamYuvMatrix && vpNominalRange == streamNominalRange &&
+            vpColorSpace == streamColorSpace && ready)
             return;
         releaseVideoProcessor();
         adapterLuid = queryAdapterLuid(d3dDevice.get());
@@ -311,13 +851,19 @@ struct VideoReader::State {
         check_hresult(videoDevice->CreateVideoProcessorEnumerator(&content, vpEnum.put()));
         check_hresult(videoDevice->CreateVideoProcessor(vpEnum.get(), 0, videoProc.put()));
 
-        D3D11_VIDEO_PROCESSOR_COLOR_SPACE yuv{};
-        yuv.YCbCr_Matrix = streamYuvMatrix;
-        yuv.Nominal_Range = streamNominalRange;
-        D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{};
-        rgb.RGB_Range = 0; // Full-range desktop RGB
-        videoContext->VideoProcessorSetStreamColorSpace(videoProc.get(), 0, &yuv);
-        videoContext->VideoProcessorSetOutputColorSpace(videoProc.get(), &rgb);
+        if (auto vc1 = videoContext.try_as<ID3D11VideoContext1>()) {
+            vc1->VideoProcessorSetStreamColorSpace1(videoProc.get(), 0, streamColorSpace);
+            vc1->VideoProcessorSetOutputColorSpace1(videoProc.get(),
+                                                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+        } else {
+            D3D11_VIDEO_PROCESSOR_COLOR_SPACE yuv{};
+            yuv.YCbCr_Matrix = streamYuvMatrix;
+            yuv.Nominal_Range = streamNominalRange;
+            D3D11_VIDEO_PROCESSOR_COLOR_SPACE rgb{};
+            rgb.RGB_Range = 0; // Full-range desktop RGB
+            videoContext->VideoProcessorSetStreamColorSpace(videoProc.get(), 0, &yuv);
+            videoContext->VideoProcessorSetOutputColorSpace(videoProc.get(), &rgb);
+        }
         videoContext->VideoProcessorSetStreamFrameFormat(videoProc.get(), 0,
                                                          D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
         // Disable vendor driver auto-enhancement (Intel/AMD sharpening/contrast filters)
@@ -333,16 +879,28 @@ struct VideoReader::State {
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outDesc{};
         outDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
 
+        // Always render VideoProcessorBlt into a non-shared DEFAULT BGRA target first:
+        // several GPU drivers produce green frames (zeroed UV chroma) when VideoProcessorBlt
+        // converts 10-bit P010 HDR directly into a D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX surface.
+        D3D11_TEXTURE2D_DESC rtDesc{};
+        rtDesc.Width = UINT(outputSize.width());
+        rtDesc.Height = UINT(outputSize.height());
+        rtDesc.MipLevels = 1;
+        rtDesc.ArraySize = 1;
+        rtDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        rtDesc.SampleDesc.Count = 1;
+        rtDesc.Usage = D3D11_USAGE_DEFAULT;
+        rtDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        check_hresult(d3dDevice->CreateTexture2D(&rtDesc, nullptr, bgraTarget.put()));
+        check_hresult(d3dDevice->CreateRenderTargetView(bgraTarget.get(), nullptr, bgraRtv.put()));
+        check_hresult(videoDevice->CreateVideoProcessorOutputView(
+            bgraTarget.get(), vpEnum.get(), &outDesc, bgraOutputView.put()));
+
+        sharedSlotsHdrFloat = false;
         if (wantShared) {
             bool allOk = true;
-            D3D11_TEXTURE2D_DESC shDesc{};
-            shDesc.Width = UINT(outputSize.width());
-            shDesc.Height = UINT(outputSize.height());
-            shDesc.MipLevels = 1;
-            shDesc.ArraySize = 1;
-            shDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            shDesc.SampleDesc.Count = 1;
-            shDesc.Usage = D3D11_USAGE_DEFAULT;
+            D3D11_TEXTURE2D_DESC shDesc = rtDesc;
+            shDesc.Format = wantHdrFloat ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
             shDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
             shDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
             for (auto &slot : sharedSlots) {
@@ -351,14 +909,14 @@ struct VideoReader::State {
                     allOk = false;
                     break;
                 }
-                if (FAILED(slot.texture->QueryInterface(IID_PPV_ARGS(slot.keyedMutex.put()))) ||
-                    !slot.keyedMutex) {
+                if (FAILED(d3dDevice->CreateRenderTargetView(slot.texture.get(), nullptr,
+                                                             slot.rtv.put())) ||
+                    !slot.rtv) {
                     allOk = false;
                     break;
                 }
-                if (FAILED(videoDevice->CreateVideoProcessorOutputView(
-                        slot.texture.get(), vpEnum.get(), &outDesc, slot.outputView.put())) ||
-                    !slot.outputView) {
+                if (FAILED(slot.texture->QueryInterface(IID_PPV_ARGS(slot.keyedMutex.put()))) ||
+                    !slot.keyedMutex) {
                     allOk = false;
                     break;
                 }
@@ -378,9 +936,11 @@ struct VideoReader::State {
             }
             if (allOk) {
                 sharedSlotsReady = true;
+                sharedSlotsHdrFloat = wantHdrFloat;
                 nextSharedSlot = 0;
             } else {
                 for (auto &slot : sharedSlots) {
+                    slot.rtv = nullptr;
                     slot.outputView = nullptr;
                     slot.keyedMutex = nullptr;
                     slot.texture = nullptr;
@@ -393,20 +953,6 @@ struct VideoReader::State {
         }
 
         if (!sharedSlotsReady) {
-            D3D11_TEXTURE2D_DESC rtDesc{};
-            rtDesc.Width = UINT(outputSize.width());
-            rtDesc.Height = UINT(outputSize.height());
-            rtDesc.MipLevels = 1;
-            rtDesc.ArraySize = 1;
-            rtDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            rtDesc.SampleDesc.Count = 1;
-            rtDesc.Usage = D3D11_USAGE_DEFAULT;
-            rtDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
-            check_hresult(d3dDevice->CreateTexture2D(&rtDesc, nullptr, bgraTarget.put()));
-
-            check_hresult(videoDevice->CreateVideoProcessorOutputView(
-                bgraTarget.get(), vpEnum.get(), &outDesc, bgraOutputView.put()));
-
             D3D11_TEXTURE2D_DESC stDesc = rtDesc;
             stDesc.Usage = D3D11_USAGE_STAGING;
             stDesc.BindFlags = 0;
@@ -418,8 +964,10 @@ struct VideoReader::State {
         vpSourceRect = sourceRect;
         vpOutputSize = outputSize;
         vpSharedMode = wantShared;
+        vpHdrFloat = wantHdrFloat;
         vpYuvMatrix = streamYuvMatrix;
         vpNominalRange = streamNominalRange;
+        vpColorSpace = streamColorSpace;
     }
 
     com_ptr<ID3D11VideoProcessorInputView> createInputView(ID3D11Texture2D *surface,
@@ -519,18 +1067,70 @@ struct VideoReader::State {
                             if (copyRect.isEmpty())
                                 copyRect = QRect(0, 0, texW, texH);
 
-                            ensureVideoProcessor({texW, texH}, copyRect);
+                            DXGI_COLOR_SPACE_TYPE effectiveColorSpace = streamColorSpace;
+                            if (desc.Format == DXGI_FORMAT_P010 && !streamHasExplicitColorMeta)
+                                effectiveColorSpace = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
 
-                            auto inView = createInputView(surface.get(), subresource, desc);
-                            D3D11_VIDEO_PROCESSOR_STREAM stream{};
-                            stream.Enable = TRUE;
-                            stream.pInputSurface = inView.get();
+                            // Use deterministic HLSL shader for 10-bit P010 and HDR/BT.2020 streams
+                            // (where VideoProcessor drivers drop chroma or mis-map PQ/HLG); keep
+                            // fixed-function VideoProcessor for 8-bit SDR NV12 (zero 3D shader load).
+                            const bool useShader =
+                                (desc.Format == DXGI_FORMAT_P010 ||
+                                 effectiveColorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020 ||
+                                 effectiveColorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020 ||
+                                 effectiveColorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020 ||
+                                 effectiveColorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020 ||
+                                 effectiveColorSpace == DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020 ||
+                                 effectiveColorSpace == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020);
+                            const bool wantHdrFloat =
+                                sharedGpuOutputEnabled && useShader &&
+                                (qgetenv("QSG_RHI_HDR").compare("scrgb", Qt::CaseInsensitive) == 0);
+                            ensureVideoProcessor({texW, texH}, copyRect, wantHdrFloat);
+
+                            auto convertToTarget = [&](ID3D11RenderTargetView *rtv,
+                                                       ID3D11Texture2D *copyDst,
+                                                       bool hdrFloatTarget) {
+                                const bool forceBarrier = (postSeekSyncFrames > 0);
+                                if (useShader && rtv &&
+                                    yuvShader.convert(d3dDevice.get(), d3dContext.get(),
+                                                      surface.get(), subresource, desc,
+                                                      copyRect, rtv, vpOutputSize,
+                                                      effectiveColorSpace, hdrFloatTarget,
+                                                      forceBarrier)) {
+                                    if (postSeekSyncFrames > 0)
+                                        --postSeekSyncFrames;
+                                    diagLastShader = true;
+                                    diagLastDirectSrv = yuvShader.lastUsedDirectSrv();
+                                    return;
+                                }
+                                if (postSeekSyncFrames > 0)
+                                    --postSeekSyncFrames;
+                                diagLastShader = false;
+                                diagLastDirectSrv = false;
+                                auto inView = createInputView(surface.get(), subresource, desc);
+                                D3D11_VIDEO_PROCESSOR_STREAM stream{};
+                                stream.Enable = TRUE;
+                                stream.pInputSurface = inView.get();
+                                check_hresult(videoContext->VideoProcessorBlt(
+                                    videoProc.get(), bgraOutputView.get(), 0, 1, &stream));
+                                if (copyDst && copyDst != bgraTarget.get() && !hdrFloatTarget)
+                                    d3dContext->CopyResource(copyDst, bgraTarget.get());
+                            };
+                            diagLastFmt = desc.Format;
+                            diagLastShared = sharedSlotsReady;
+
                             if (sharedSlotsReady) {
-                                auto &slot = sharedSlots[nextSharedSlot];
-                                nextSharedSlot = (nextSharedSlot + 1) % sharedSlots.size();
-                                const HRESULT acquireHr =
-                                    slot.keyedMutex ? slot.keyedMutex->AcquireSync(0, 100) : E_FAIL;
-                                if (acquireHr == S_OK) {
+                                const size_t slotCount = sharedSlots.size();
+                                for (size_t attempt = 0; attempt < slotCount; ++attempt) {
+                                    const size_t idx = (nextSharedSlot + attempt) % slotCount;
+                                    auto &slot = sharedSlots[idx];
+                                    const DWORD waitMs = (attempt + 1 == slotCount) ? 100 : 10;
+                                    const HRESULT acquireHr =
+                                        slot.keyedMutex ? slot.keyedMutex->AcquireSync(0, waitMs)
+                                                        : E_FAIL;
+                                    if (acquireHr != S_OK)
+                                        continue;
+                                    nextSharedSlot = (idx + 1) % slotCount;
                                     struct KeyedMutexGuard {
                                         IDXGIKeyedMutex *mutex;
                                         ID3D11DeviceContext *ctx;
@@ -541,8 +1141,8 @@ struct VideoReader::State {
                                                 mutex->ReleaseSync(0);
                                         }
                                     } guard{slot.keyedMutex.get(), d3dContext.get()};
-                                    check_hresult(videoContext->VideoProcessorBlt(
-                                        videoProc.get(), slot.outputView.get(), 0, 1, &stream));
+                                    convertToTarget(slot.rtv.get(), slot.texture.get(),
+                                                    sharedSlotsHdrFloat);
                                     d3dContext->Flush();
                                     guard.ctx = nullptr;
                                     slot.keyedMutex->ReleaseSync(0);
@@ -558,16 +1158,19 @@ struct VideoReader::State {
                                     return DecodedVideoFrame{QImage{}, raw.presentationTime100ns,
                                                              std::move(gpuFrame)};
                                 }
-                                if (!bgraTarget || !bgraOutputView || !staging) {
-                                    sharedGpuOutputEnabled = false;
-                                    ensureVideoProcessor({texW, texH}, copyRect);
-                                    inView = createInputView(surface.get(), subresource, desc);
-                                    stream.pInputSurface = inView.get();
+                                // All shared slots were momentarily busy: fall back to CPU readback
+                                // for this single frame only, keeping sharedGpuOutputEnabled active.
+                                if (!staging) {
+                                    D3D11_TEXTURE2D_DESC stDesc{};
+                                    bgraTarget->GetDesc(&stDesc);
+                                    stDesc.Usage = D3D11_USAGE_STAGING;
+                                    stDesc.BindFlags = 0;
+                                    stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                                    check_hresult(d3dDevice->CreateTexture2D(&stDesc, nullptr, staging.put()));
                                 }
                             }
 
-                            check_hresult(videoContext->VideoProcessorBlt(
-                                videoProc.get(), bgraOutputView.get(), 0, 1, &stream));
+                            convertToTarget(bgraRtv.get(), bgraTarget.get(), false);
                             d3dContext->CopyResource(staging.get(), bgraTarget.get());
 
                             D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -649,7 +1252,7 @@ struct VideoReader::State {
         }
         const QSize outSize = computeScaledOutputSize(image.size(), maxOutputSize);
         if (outSize.isValid() && outSize != image.size())
-            image = image.scaled(outSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            image = image.scaled(outSize, Qt::IgnoreAspectRatio, Qt::FastTransformation);
         return DecodedVideoFrame{std::move(image), raw.presentationTime100ns, std::nullopt};
     }
 
@@ -669,12 +1272,28 @@ struct VideoReader::State {
         current.reset();
         currentRaw.reset();
         nextRaw.reset();
+        // Flush any queued DXVA decoder frames / stale DPB state before repositioning.
+        (void)reader->Flush(videoStream);
         PROPVARIANT position{};
         position.vt = VT_I8;
         position.hVal.QuadPart = std::max(time - mediaOffset, qint64(0));
         check_hresult(reader->SetCurrentPosition(GUID_NULL, position));
         exhausted = false;
+        postSeekSyncFrames = 2;
         nextRaw = readRaw();
+        // Skip explicitly non-clean-point (corrupted Open-GOP reference) frames right after seek.
+        for (int guard = 0; guard < 8 && nextRaw && nextRaw->sample; ++guard) {
+            UINT32 cleanPoint = 1;
+            if (SUCCEEDED(nextRaw->sample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint)) &&
+                cleanPoint == 0) {
+                auto candidate = readRaw();
+                if (!candidate)
+                    break;
+                nextRaw = std::move(candidate);
+                continue;
+            }
+            break;
+        }
     }
 };
 VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>()) {
@@ -741,12 +1360,31 @@ VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>(
         if (FAILED(hr))
             return hr;
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        // Hardware path decodes directly to NV12 (or P010 for 10-bit HEVC) DXVA surfaces
-        // without XVP frame-rate retiming; our D3D11 VideoProcessor handles YUV->BGRA + crop on GPU.
-        type->SetGUID(MF_MT_SUBTYPE, enableHardware ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
+        // Hardware path decodes directly to NV12 (or P010 first for 10-bit HDR HEVC/AV1)
+        // DXVA surfaces; our D3D11 VideoProcessor handles YUV/HDR->BGRA + crop on GPU.
+        bool preferP010 = false;
+        if (enableHardware) {
+            com_ptr<IMFMediaType> native;
+            if (SUCCEEDED(candidate->GetNativeMediaType(videoStream, 0, native.put()))) {
+                UINT32 transfer = MFVideoTransFunc_Unknown;
+                UINT32 primaries = MFVideoPrimaries_Unknown;
+                native->GetUINT32(MF_MT_TRANSFER_FUNCTION, &transfer);
+                native->GetUINT32(MF_MT_VIDEO_PRIMARIES, &primaries);
+                GUID nativeSub{};
+                native->GetGUID(MF_MT_SUBTYPE, &nativeSub);
+                if (transfer == MFVideoTransFunc_2084 || transfer == MFVideoTransFunc_HLG ||
+                    primaries == MFVideoPrimaries_BT2020 || nativeSub == MFVideoFormat_P010)
+                    preferP010 = true;
+            }
+        }
+        const GUID firstSub =
+            enableHardware ? (preferP010 ? MFVideoFormat_P010 : MFVideoFormat_NV12)
+                           : MFVideoFormat_RGB32;
+        const GUID fallbackSub = preferP010 ? MFVideoFormat_NV12 : MFVideoFormat_P010;
+        type->SetGUID(MF_MT_SUBTYPE, firstSub);
         hr = candidate->SetCurrentMediaType(videoStream, nullptr, type.get());
         if (FAILED(hr) && enableHardware) {
-            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_P010);
+            type->SetGUID(MF_MT_SUBTYPE, fallbackSub);
             hr = candidate->SetCurrentMediaType(videoStream, nullptr, type.get());
         }
         if (FAILED(hr))
@@ -769,9 +1407,12 @@ VideoReader::VideoReader(const QString &path) : m_state(std::make_unique<State>(
                 if (FAILED(s.nextRaw->sample->GetBufferByIndex(0, buf.put())) || !buf ||
                     !buf.try_as<IMFDXGIBuffer>())
                     return E_FAIL; // Decoder fell back to CPU YUV; switch to RGB32 software path.
-                // Verify GPU VideoProcessor conversion succeeds on this driver/surface format
-                // up front, so any vendor quirk falls back cleanly instead of throwing later.
+                // Probe GPU conversion at tiny 64x64 size so opening 8K/16K clips never
+                // allocates or reads back a 132 MB staging surface during construction.
+                const QSize prevMax = s.maxOutputSize;
+                s.maxOutputSize = QSize(64, 64);
                 auto probeFrame = s.materialize(*s.nextRaw);
+                s.maxOutputSize = prevMax;
                 if (probeFrame.image.isNull())
                     return E_FAIL;
             }
@@ -894,6 +1535,35 @@ std::optional<DecodedVideoFrame> VideoReader::frameAt(double time, double tolera
     if (s.nextRaw)
         return s.materialize(*s.nextRaw);
     return std::nullopt;
+}
+std::optional<DecodedVideoFrame> VideoReader::seekKeyframeAt(double time) {
+    auto &s = *m_state;
+    if (!std::isfinite(time) || time < 0 || duration() <= 0)
+        return std::nullopt;
+    const double clamped = std::clamp(time, 0.0, std::max(duration() - 1e-4, 0.0));
+    s.checkInterruption();
+    const qint64 target = std::clamp<qint64>(static_cast<qint64>(clamped * 10000000), 0,
+                                             std::max<qint64>(s.duration - 1, 0));
+    s.seek(target);
+    if (!s.nextRaw) {
+        for (const qint64 back : {qint64(5000000), qint64(20000000), qint64(60000000), target}) {
+            const qint64 fallbackPos = std::max<qint64>(target - back, 0);
+            s.seek(fallbackPos);
+            if (s.nextRaw || fallbackPos == 0)
+                break;
+        }
+    }
+    if (!s.nextRaw)
+        return std::nullopt;
+    s.current.reset();
+    s.currentRaw = std::move(s.nextRaw);
+    // Materialize the landed keyframe BEFORE prefetching the next sample so its
+    // DXVA surface is converted with its exact media type and returned to the pool first.
+    auto frame = s.ensureCurrent();
+    s.nextRaw = s.readRaw();
+    if (frame)
+        s.lastRequest = frame->presentationTime100ns / 10000000.0;
+    return frame;
 }
 std::optional<DecodedVideoFrame> VideoReader::nextFrame() {
     auto &s = *m_state;

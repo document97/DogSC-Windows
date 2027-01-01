@@ -1237,18 +1237,98 @@ Window {
 
                                 Row {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    leftPadding: 6; rightPadding: 10
+                                    leftPadding: 4; rightPadding: 10
                                     spacing: 5
-                                    Text {
-                                        width: 66
-                                        horizontalAlignment: Text.AlignRight
-                                        text: editor.currentTimeText
-                                        font.family: "Consolas"
-                                        font.pointSize: 10
-                                        font.weight: Font.DemiBold
-                                        color: theme.primaryText
+                                    property bool editingTime: false
+                                    function parseJumpTimestamp(raw) {
+                                        var s = String(raw || "").trim().replace(/：/g, ":")
+                                        if (s.length === 0) return NaN
+                                        var parts = s.split(":")
+                                        if (parts.length === 1) {
+                                            var v = Number(parts[0])
+                                            return isFinite(v) ? v : NaN
+                                        }
+                                        if (parts.length === 2) {
+                                            var m = Number(parts[0]), sec = Number(parts[1])
+                                            return (isFinite(m) && isFinite(sec)) ? (m * 60.0 + sec) : NaN
+                                        }
+                                        if (parts.length === 3) {
+                                            var h = Number(parts[0]), mm = Number(parts[1]), ss = Number(parts[2])
+                                            return (isFinite(h) && isFinite(mm) && isFinite(ss)) ? (h * 3600.0 + mm * 60.0 + ss) : NaN
+                                        }
+                                        return NaN
+                                    }
+                                    Rectangle {
+                                        id: timeJumpBox
+                                        width: 72; height: 22; radius: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: parent.editingTime
+                                            ? Qt.alpha(theme.platinumAccent, 0.16)
+                                            : Qt.alpha(theme.chrome, timeJumpMa.containsMouse ? 0.10 : 0.0)
+                                        border.width: parent.editingTime ? 1 : 0
+                                        border.color: Qt.alpha(theme.platinumAccent, 0.55)
+                                        Text {
+                                            anchors.fill: parent
+                                            anchors.rightMargin: 4
+                                            visible: !parent.parent.editingTime
+                                            horizontalAlignment: Text.AlignRight
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: editor.currentTimeText
+                                            font.family: "Consolas"
+                                            font.pointSize: 10
+                                            font.weight: Font.DemiBold
+                                            color: theme.primaryText
+                                        }
+                                        MouseArea {
+                                            id: timeJumpMa
+                                            anchors.fill: parent
+                                            visible: !parent.parent.editingTime
+                                            hoverEnabled: true
+                                            cursorShape: Qt.IBeamCursor
+                                            onClicked: {
+                                                parent.parent.editingTime = true
+                                                timeJumpInput.text = editor.currentTimeText
+                                                timeJumpInput.forceActiveFocus()
+                                                timeJumpInput.selectAll()
+                                            }
+                                        }
+                                        TextInput {
+                                            id: timeJumpInput
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 4; anchors.rightMargin: 4
+                                            visible: parent.parent.editingTime
+                                            horizontalAlignment: Text.AlignRight
+                                            verticalAlignment: Text.AlignVCenter
+                                            font.family: "Consolas"
+                                            font.pointSize: 10
+                                            font.weight: Font.DemiBold
+                                            color: theme.primaryText
+                                            selectionColor: Qt.alpha(theme.platinumAccent, 0.45)
+                                            selectByMouse: true
+                                            clip: true
+                                            onAccepted: {
+                                                var parsed = parent.parent.parseJumpTimestamp(text)
+                                                parent.parent.editingTime = false
+                                                focus = false
+                                                if (isFinite(parsed) && parsed >= 0)
+                                                    editor.seekTo(parsed)
+                                            }
+                                            Keys.onEscapePressed: {
+                                                parent.parent.editingTime = false
+                                                focus = false
+                                            }
+                                            onActiveFocusChanged: {
+                                                if (!activeFocus && parent.parent.editingTime)
+                                                    parent.parent.editingTime = false
+                                            }
+                                        }
+                                        ToolTipText {
+                                            hovered: timeJumpMa.containsMouse && !parent.parent.editingTime
+                                            text: qsTr("点击输入目标时刻精确跳转（如 01:30 或 90.5，回车确认）")
+                                        }
                                     }
                                     Text {
+                                        anchors.verticalCenter: parent.verticalCenter
                                         text: "/ " + editor.durationText
                                         font.family: "Consolas"
                                         font.pointSize: 10
@@ -1287,8 +1367,7 @@ Window {
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: editor.cycleMonitorPlaybackRate()
                                     }
-                                    ToolTip.visible: speedMa.containsMouse
-                                    ToolTip.text: qsTr("监视器预览倍速（仅影响预览，不影响导出）")
+                                    ToolTipText { hovered: speedMa.containsMouse; text: qsTr("监视器预览倍速（仅影响预览，不影响导出）") }
                                 }
 
                                 // Independent monitor loop playback toggle.
@@ -1313,8 +1392,38 @@ Window {
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: editor.toggleLoopPlayback()
                                     }
-                                    ToolTip.visible: loopMa.containsMouse
-                                    ToolTip.text: editor.loopPlaybackEnabled ? qsTr("循环播放：开") : qsTr("循环播放：关")
+                                    ToolTipText { hovered: loopMa.containsMouse; text: editor.loopPlaybackEnabled ? qsTr("循环播放：开") : qsTr("循环播放：关") }
+                                }
+
+                                // Timeline seek auto-play toggle: auto-play on timeline click vs pause.
+                                Rectangle {
+                                    width: seekPlayLbl.implicitWidth + 14; height: 24; radius: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: editor.seekAutoPlayEnabled
+                                        ? Qt.alpha(theme.platinumAccent, 0.22)
+                                        : Qt.alpha(theme.chrome, seekPlayMa.containsMouse ? 0.10 : 0.04)
+                                    border.width: 1
+                                    border.color: editor.seekAutoPlayEnabled
+                                        ? Qt.alpha(theme.platinumAccent, 0.50)
+                                        : Qt.alpha(theme.chrome, 0.08)
+                                    Text {
+                                        id: seekPlayLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("点播")
+                                        font.family: theme.fontFamily; font.pointSize: 8.5; font.weight: Font.DemiBold
+                                        color: editor.seekAutoPlayEnabled ? theme.platinumAccent : theme.secondaryText
+                                    }
+                                    MouseArea {
+                                        id: seekPlayMa; anchors.fill: parent; hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: editor.toggleSeekAutoPlay()
+                                    }
+                                    ToolTipText {
+                                        hovered: seekPlayMa.containsMouse
+                                        text: editor.seekAutoPlayEnabled
+                                            ? qsTr("点选时间自动播放：开（点击时间轴后自动开播）")
+                                            : qsTr("点选时间自动播放：关（点击时间轴后保持暂停）")
+                                    }
                                 }
                             }
                         }
@@ -1694,8 +1803,7 @@ Window {
             cursorShape: Qt.PointingHandCursor
             onClicked: editor.toggleRecorderBar()
         }
-        ToolTip.visible: bottomLeftRecorderMa.containsMouse
-        ToolTip.text: qsTr("显示或隐藏录制条（保留当前编辑项目）")
+        ToolTipText { hovered: bottomLeftRecorderMa.containsMouse; text: qsTr("显示或隐藏录制条（保留当前编辑项目）") }
     }
 
     // Selective attribute paste dialog (Ctrl+Shift+V / Ctrl+Alt+V).

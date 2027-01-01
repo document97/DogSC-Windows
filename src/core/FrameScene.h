@@ -1,5 +1,9 @@
 // RecorderCore/FrameScene.swift. Copyright (c) 2026 神烦老狗. MIT; see LICENSE.
 #pragma once
+#include <QVarLengthArray>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include "CompositionScene.h"
 #include "CursorGeometry.h"
 #include "ElementOpening.h"
@@ -158,6 +162,62 @@ struct FrameScene {
     QVector<FrameAnimationScene> animations;
     std::optional<FrameKeyboardHintScene> keyboardHint;
 };
+template <typename Clip>
+class SortedIntervalTrack {
+  public:
+    SortedIntervalTrack() = default;
+    explicit SortedIntervalTrack(QVector<Clip> clips) {
+        m_items.reserve(clips.size());
+        for (qsizetype i = 0; i < clips.size(); ++i) {
+            const double s = clips[i].timing.startTime;
+            const double e = clips[i].timing.endTime();
+            m_items.push_back({s, e, i, std::move(clips[i])});
+        }
+        std::stable_sort(m_items.begin(), m_items.end(),
+                         [](const Entry &a, const Entry &b) { return a.start < b.start; });
+        m_prefixMaxEnd.resize(m_items.size());
+        double maxEnd = -std::numeric_limits<double>::infinity();
+        for (qsizetype i = 0; i < m_items.size(); ++i) {
+            maxEnd = std::max(maxEnd, m_items[i].end);
+            m_prefixMaxEnd[i] = maxEnd;
+        }
+    }
+    template <typename Fn>
+    void visitActive(double time, Fn &&fn) const {
+        if (!std::isfinite(time) || m_items.isEmpty())
+            return;
+        auto upper = std::upper_bound(m_items.begin(), m_items.end(), time,
+                                      [](double t, const Entry &e) { return t < e.start; });
+        if (upper == m_items.begin())
+            return;
+        qsizetype pos = upper - m_items.begin() - 1;
+        QVarLengthArray<qsizetype, 8> hits;
+        for (;;) {
+            if (m_items[pos].clip.timing.contains(time))
+                hits.push_back(pos);
+            if (pos <= 0 || m_prefixMaxEnd[pos - 1] < time)
+                break;
+            --pos;
+        }
+        std::sort(hits.begin(), hits.end(), [&](qsizetype a, qsizetype b) {
+            return m_items[a].originalIndex < m_items[b].originalIndex;
+        });
+        for (const qsizetype idx : hits)
+            fn(m_items[idx].clip);
+    }
+    bool isEmpty() const { return m_items.isEmpty(); }
+    qsizetype size() const { return m_items.size(); }
+
+  private:
+    struct Entry {
+        double start = 0;
+        double end = 0;
+        qsizetype originalIndex = 0;
+        Clip clip;
+    };
+    QVector<Entry> m_items;
+    QVector<double> m_prefixMaxEnd;
+};
 struct FrameSceneRequest {
     double time = 0;
     std::optional<double> outputDuration;
@@ -172,6 +232,10 @@ struct FrameSceneRequest {
     const ScreenMotionTrack *screenMotionTrack = nullptr;
     const CameraMotionTrack *cameraMotionTrack = nullptr;
     const StickerTransitionTrack *stickerTrack = nullptr;
+    const SortedIntervalTrack<MosaicClip> *mosaicTrack = nullptr;
+    const SortedIntervalTrack<VideoClip> *videoOverlayTrack = nullptr;
+    const SortedIntervalTrack<AnimationClip> *animationTrack = nullptr;
+    const SortedIntervalTrack<SubtitleCue> *subtitleTrack = nullptr;
     FrameColorContract color;
 };
 struct FrameRenderPlan {
